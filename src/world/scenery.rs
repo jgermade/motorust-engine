@@ -493,6 +493,13 @@ pub enum Species {
     Sugi,
     /// A clump of tall bamboo.
     Bamboo,
+    /// Chinese red pine, flat-topped and windswept, its foliage in
+    /// horizontal layers: the mountains of northern China.
+    ChinesePine,
+    /// Wild apricot in pale pink blossom.
+    WildApricot,
+    /// Mongolian oak in autumn, orange, red and yellow.
+    AutumnOak,
 }
 
 /// A forest: a stretch with trees close together on both sides of the road,

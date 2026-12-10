@@ -556,6 +556,9 @@ fn foliage(species: Species) -> (Color, Color) {
         Species::BlackPine => (Color::srgb(0.03, 0.12, 0.06), Color::srgb(0.16, 0.36, 0.18)),
         Species::Sugi => (Color::srgb(0.03, 0.10, 0.05), Color::srgb(0.13, 0.30, 0.12)),
         Species::Bamboo => (Color::srgb(0.12, 0.30, 0.06), Color::srgb(0.46, 0.70, 0.22)),
+        Species::ChinesePine => (Color::srgb(0.03, 0.14, 0.05), Color::srgb(0.14, 0.38, 0.16)),
+        Species::WildApricot => (Color::srgb(0.50, 0.34, 0.38), Color::srgb(0.96, 0.78, 0.82)),
+        Species::AutumnOak => (Color::srgb(0.40, 0.12, 0.03), Color::srgb(0.94, 0.50, 0.10)),
     }
 }
 
@@ -567,14 +570,17 @@ fn in_colour(kind: Species) -> bool {
 }
 
 /// The species whose shape a classic tree of `kind` takes (in its own
-/// colours): the trees of Japan look like the nearest of the others.
+/// colours): the trees of Japan and of China look like the nearest of the
+/// others.
 fn classic_shape(kind: Species) -> Species {
     match kind {
         Species::Momiji => Species::Broadleaf,
         Species::Ginkgo | Species::Bamboo => Species::Poplar,
         Species::Sakura => Species::Almond,
-        Species::BlackPine => Species::UmbrellaPine,
+        Species::BlackPine | Species::ChinesePine => Species::UmbrellaPine,
         Species::Sugi => Species::Tall,
+        Species::WildApricot => Species::Almond,
+        Species::AutumnOak => Species::Broadleaf,
         other => other,
     }
 }
@@ -883,7 +889,10 @@ fn build_tree_variants(kind: Species, meshes: &mut Assets<Mesh>) -> Vec<TreeVari
             | Species::Sakura
             | Species::BlackPine
             | Species::Sugi
-            | Species::Bamboo => unreachable!("they take the shape of another"),
+            | Species::Bamboo
+            | Species::ChinesePine
+            | Species::WildApricot
+            | Species::AutumnOak => unreachable!("they take the shape of another"),
         };
         variants.push(TreeVariant { wood, crowns });
     }
@@ -2451,6 +2460,9 @@ pub mod tests {
             (Species::Poplar, false),
             (Species::Sugi, false),
             (Species::Bamboo, false),
+            (Species::ChinesePine, false),
+            (Species::WildApricot, true),
+            (Species::AutumnOak, true),
         ] {
             assert_eq!(in_colour(species), colour, "{species:?}");
             if !colour {
@@ -2503,6 +2515,9 @@ pub mod tests {
             Species::BlackPine,
             Species::Sugi,
             Species::Bamboo,
+            Species::ChinesePine,
+            Species::WildApricot,
+            Species::AutumnOak,
         ] {
             for variant in build_tree_variants(species, &mut meshes) {
                 let tree = merged_variant(&meshes, &variant);

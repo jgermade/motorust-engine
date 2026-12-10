@@ -49,7 +49,7 @@ pub enum TreeModel {
 
 /// Every model, in the order of their indices (and of their cells in the
 /// texture, four to a row).
-const MODELS: [TreeModel; 15] = [
+const MODELS: [TreeModel; 18] = [
     TreeModel::Of(Species::UmbrellaPine),
     TreeModel::Of(Species::Cypress),
     TreeModel::Of(Species::Olive),
@@ -65,6 +65,9 @@ const MODELS: [TreeModel; 15] = [
     TreeModel::Of(Species::BlackPine),
     TreeModel::Of(Species::Sugi),
     TreeModel::Of(Species::Bamboo),
+    TreeModel::Of(Species::ChinesePine),
+    TreeModel::Of(Species::WildApricot),
+    TreeModel::Of(Species::AutumnOak),
 ];
 /// How many cells of the texture to a row.
 #[cfg(any(test, feature = "testing"))]
@@ -99,6 +102,9 @@ impl TreeModel {
             TreeModel::Of(Species::BlackPine) => "black_pine",
             TreeModel::Of(Species::Sugi) => "sugi",
             TreeModel::Of(Species::Bamboo) => "bamboo",
+            TreeModel::Of(Species::ChinesePine) => "chinese_pine",
+            TreeModel::Of(Species::WildApricot) => "wild_apricot",
+            TreeModel::Of(Species::AutumnOak) => "oak_autumn",
         }
     }
 
