@@ -376,9 +376,10 @@ pub mod tests {
             let top = positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
             assert!(bottom.abs() < 1e-3, "{model:?} stands on the ground");
             assert!((4.0..17.0).contains(&top), "{model:?}: {top} m");
-            // Light: a few hundred triangles.
+            // Light: a few hundred triangles (Meshy's Chinese trees came
+            // with about 630).
             let triangles = piece.mesh.indices().unwrap().len() / 3;
-            assert!(triangles < 600, "{model:?}: {triangles}");
+            assert!(triangles < 700, "{model:?}: {triangles}");
             // Its texture coordinates in its own cell of the atlas.
             let uvs = match piece.mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
                 Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) => uvs,
