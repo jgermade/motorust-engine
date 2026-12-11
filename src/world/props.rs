@@ -97,14 +97,21 @@ pub fn spawn_props(
     }
     let houses = place_houses(track, terrain, &scenery.houses, &occupied);
     for house in &houses {
-        spawn_house(
-            world,
-            house,
-            scenery.houses.style,
-            assets.textures,
-            assets.meshes,
-            assets.materials,
-        );
+        // A theme's own house in its place, if one builds it.
+        let built = scenery
+            .themes
+            .iter()
+            .any(|(_, theme)| theme.spawn_house(world, house, assets));
+        if !built {
+            spawn_house(
+                world,
+                house,
+                scenery.houses.style,
+                assets.textures,
+                assets.meshes,
+                assets.materials,
+            );
+        }
         occupied.push((house.position, house.width.max(house.depth)));
     }
     for row in scenery.palms {
@@ -299,17 +306,20 @@ fn spawn_lamps(
     }
 }
 
-/// Una casa ya colocada.
-struct House {
-    position: Vec2,
-    /// Hacia dónde mira la fachada.
-    heading: f32,
-    width: f32,
-    depth: f32,
-    floors: u32,
-    /// Altura del suelo de la planta baja.
-    base: f32,
-    paint: Color,
+/// A house placed: where the engine builds one, or a theme its own in its
+/// place (see [`super::themes::Theme::spawn_house`]).
+pub struct House {
+    /// The middle of its ground floor (m).
+    pub position: Vec2,
+    /// Which way its front faces: its +Z turned this much about Y (rad).
+    pub heading: f32,
+    /// Its width, along its front, and its depth (m).
+    pub width: f32,
+    pub depth: f32,
+    pub floors: u32,
+    /// How high its ground floor is (m).
+    pub base: f32,
+    pub paint: Color,
 }
 
 /// Casas en terrenos llanos cerca del circuito, mirando a la carretera: en
