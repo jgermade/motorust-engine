@@ -28,7 +28,7 @@ use bevy::prelude::*;
 use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAccess, Visitor};
 
 use super::Assets3d;
-use super::props::Footprint;
+use super::props::{Footprint, House};
 use super::scenery::{Scenery, Side, Span};
 use super::terrain::Terrain;
 use super::textures::WorldTextures;
@@ -66,6 +66,19 @@ pub trait Theme: Any + Send + Sync {
     ) -> Vec<Footprint> {
         let _ = (world, track, terrain, scenery, assets);
         Vec::new()
+    }
+
+    /// Builds its own house where the engine has placed one (see the
+    /// circuit's `houses`), in place of the engine's, and says whether it
+    /// did: the first theme that does builds it.
+    fn spawn_house(
+        &self,
+        world: &mut ChildSpawnerCommands,
+        house: &House,
+        assets: &mut Assets3d,
+    ) -> bool {
+        let _ = (world, house, assets);
+        false
     }
 
     /// What it builds of the circuit's structures, worked out with the rest

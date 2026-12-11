@@ -33,7 +33,7 @@ pub struct Model {
     /// la horquilla soldada al carenado no se pueden separar, y no giran.
     #[serde(default = "turns")]
     pub steers: bool,
-    /// The slicks it wears.
+    /// The tyres it wears: its slicks, or `Knobby` on a motocross bike.
     #[serde(default)]
     pub tyres: tyre::Compound,
     /// If it hovers over the road instead of rolling on it (see
@@ -431,8 +431,8 @@ pub(super) fn build(parts: &mut Parts, model: &Model, materials: &Materials) {
         };
         let mesh = match wheel {
             Some((axle, radius)) => {
-                let (rim, half_width) = tyre::strip(mesh, axle, radius);
-                let round = tyre::mesh(radius, half_width).translated_by(axle);
+                let (rim, half_width) = tyre::strip(mesh, axle, radius, model.tyres.shape());
+                let round = tyre::mesh(radius, half_width, model.tyres).translated_by(axle);
                 let round = parts.meshes.add(round);
                 parts.add_textured(mount, round, materials.tyres.clone());
                 rim

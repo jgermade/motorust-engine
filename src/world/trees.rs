@@ -49,7 +49,7 @@ pub enum TreeModel {
 
 /// Every model, in the order of their indices (and of their cells in the
 /// texture, four to a row).
-const MODELS: [TreeModel; 15] = [
+const MODELS: [TreeModel; 18] = [
     TreeModel::Of(Species::UmbrellaPine),
     TreeModel::Of(Species::Cypress),
     TreeModel::Of(Species::Olive),
@@ -65,6 +65,9 @@ const MODELS: [TreeModel; 15] = [
     TreeModel::Of(Species::BlackPine),
     TreeModel::Of(Species::Sugi),
     TreeModel::Of(Species::Bamboo),
+    TreeModel::Of(Species::ChinesePine),
+    TreeModel::Of(Species::WildApricot),
+    TreeModel::Of(Species::AutumnOak),
 ];
 /// How many cells of the texture to a row.
 #[cfg(any(test, feature = "testing"))]
@@ -99,6 +102,9 @@ impl TreeModel {
             TreeModel::Of(Species::BlackPine) => "black_pine",
             TreeModel::Of(Species::Sugi) => "sugi",
             TreeModel::Of(Species::Bamboo) => "bamboo",
+            TreeModel::Of(Species::ChinesePine) => "chinese_pine",
+            TreeModel::Of(Species::WildApricot) => "wild_apricot",
+            TreeModel::Of(Species::AutumnOak) => "oak_autumn",
         }
     }
 
@@ -370,9 +376,10 @@ pub mod tests {
             let top = positions.iter().map(|p| p[1]).fold(f32::MIN, f32::max);
             assert!(bottom.abs() < 1e-3, "{model:?} stands on the ground");
             assert!((4.0..17.0).contains(&top), "{model:?}: {top} m");
-            // Light: a few hundred triangles.
+            // Light: a few hundred triangles (Meshy's Chinese trees came
+            // with about 630).
             let triangles = piece.mesh.indices().unwrap().len() / 3;
-            assert!(triangles < 600, "{model:?}: {triangles}");
+            assert!(triangles < 700, "{model:?}: {triangles}");
             // Its texture coordinates in its own cell of the atlas.
             let uvs = match piece.mesh.attribute(Mesh::ATTRIBUTE_UV_0) {
                 Some(bevy::mesh::VertexAttributeValues::Float32x2(uvs)) => uvs,
