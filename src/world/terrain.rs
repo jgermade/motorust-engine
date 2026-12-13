@@ -3230,13 +3230,15 @@ pub mod tests {
         );
     }
 
+    /// `lighthouse`: where the lighthouse stands, the scenery's own or one
+    /// a theme of the game's puts there instead.
     pub fn the_road_dives_to_the_foot_of_a_lighthouse_in_full_view_on(
         circuits: &'static crate::circuits::Circuits,
+        lighthouse: Vec2,
     ) {
         let circuit = &circuits[1];
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
-        let lighthouse = &circuit.scenery.lighthouses[0];
         let elevation = |along: f32| track.elevations()[track.index_at(along)];
         let point = |along: f32| track.centerline()[track.index_at(along)];
         // The road drops some 17 m from the top of the mountain road to the
@@ -3247,7 +3249,7 @@ pub mod tests {
         let near: Vec<f32> = (1300..1800)
             .step_by(5)
             .map(|a| a as f32)
-            .filter(|&a| point(a).distance(lighthouse.position) < 70.0)
+            .filter(|&a| point(a).distance(lighthouse) < 70.0)
             .collect();
         let foot = near.iter().map(|&a| elevation(a)).fold(f32::MAX, f32::min);
         assert!(top - foot > 16.0, "{top} m down to {foot} m");
@@ -3257,13 +3259,13 @@ pub mod tests {
             .fold(0.0, f32::max);
         assert!(steepest > 0.11, "{steepest}");
         // It stands on a low cape, a little above the road.
-        let base = terrain.height(lighthouse.position);
+        let base = terrain.height(lighthouse);
         assert!(base > foot && base < foot + 8.0, "{base} m over {foot} m");
         // All the way down the dive and round its foot, the whole tower is
         // in sight from the rider's eyes, over the ground.
         for along in (1480..1660).step_by(10).map(|a| a as f32) {
             let eye = point(along).extend(elevation(along) + 1.5);
-            let foot_of_tower = lighthouse.position.extend(base + 1.0);
+            let foot_of_tower = lighthouse.extend(base + 1.0);
             for k in 1..60 {
                 let t = k as f32 / 60.0;
                 let at = eye.lerp(foot_of_tower, t);
