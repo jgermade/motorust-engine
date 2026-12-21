@@ -432,7 +432,9 @@ pub(super) fn build(parts: &mut Parts, model: &Model, materials: &Materials) {
         let mesh = match wheel {
             Some((axle, radius)) => {
                 let (rim, half_width) = tyre::strip(mesh, axle, radius, model.tyres.shape());
-                let round = tyre::mesh(radius, half_width, model.tyres).translated_by(axle);
+                let mut round = tyre::mesh(radius, half_width, model.tyres).translated_by(axle);
+                // Kept here too, to be made lighter (see [`super::levels`]).
+                round.asset_usage = RenderAssetUsages::default();
                 let round = parts.meshes.add(round);
                 parts.add_textured(mount, round, materials.tyres.clone());
                 rim

@@ -113,6 +113,10 @@ pub struct Settings {
     /// [`crate::world::prop_pack::PropLevels`]); off, every one is drawn
     /// whole.
     pub lighter_far_props: bool,
+    /// Whether the bikes and riders made elsewhere (with Meshy) far from
+    /// the cameras are drawn with lighter meshes (see
+    /// [`crate::bike::model::levels`]); off, every one is drawn whole.
+    pub lighter_far_bikes: bool,
     /// Whether, with the screen split, the world is drawn lighter: nearer
     /// and coarser shadows, the grass, flowers and petals less far, and the
     /// lighter trees sooner.
@@ -476,6 +480,7 @@ impl Default for Settings {
             modelled_trees: true,
             lighter_far_trees: false,
             lighter_far_props: true,
+            lighter_far_bikes: true,
             lighter_split_screen: true,
             performance_log: true,
             shadows: ShadowQuality::default(),

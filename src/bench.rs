@@ -128,6 +128,9 @@ pub struct Scenario {
     /// Whether the props far away are drawn with lighter meshes, as in
     /// the game (see [`crate::world::prop_pack::PropLevels`]).
     pub far_props: bool,
+    /// Whether the bikes far away are drawn with lighter meshes, as in
+    /// the game (see [`crate::bike::model::levels`]).
+    pub far_bikes: bool,
 }
 
 /// Every scenario on each of `tracks`: one player at a fixed reference,
@@ -155,6 +158,7 @@ pub fn scenarios(tracks: &[usize]) -> Vec<Scenario> {
         ground_shadows: true,
         speed_blur: true,
         far_props: true,
+        far_bikes: true,
     };
     tracks
         .iter()
@@ -235,6 +239,10 @@ pub fn scenarios(tracks: &[usize]) -> Vec<Scenario> {
                     ..base("1p-whole-props", track)
                 },
                 Scenario {
+                    far_bikes: false,
+                    ..base("1p-whole-bikes", track)
+                },
+                Scenario {
                     players: 2,
                     ..base("2p", track)
                 },
@@ -267,6 +275,11 @@ pub fn scenarios(tracks: &[usize]) -> Vec<Scenario> {
                     players: 2,
                     far_props: false,
                     ..base("2p-whole-props", track)
+                },
+                Scenario {
+                    players: 2,
+                    far_bikes: false,
+                    ..base("2p-whole-bikes", track)
                 },
             ]
         })
@@ -790,6 +803,7 @@ fn use_setting(scenario: &Scenario, settings: &mut Settings) {
     settings.grass_tiling = scenario.grass_tiling;
     settings.speed_blur = scenario.speed_blur;
     settings.lighter_far_props = scenario.far_props;
+    settings.lighter_far_bikes = scenario.far_bikes;
 }
 
 /// The ground in the sun's shadows or out of them, as the setting on says,
@@ -1275,8 +1289,8 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
     ) {
         let all = scenarios(&tracks(None, circuits.len()));
-        assert_eq!(all.len(), 26 * circuits.len());
-        let first = &all[..26];
+        assert_eq!(all.len(), 28 * circuits.len());
+        let first = &all[..28];
         assert!(first.iter().all(|scenario| scenario.track == 0));
         // The first the reference; the others one change from it.
         let base = &first[0];
@@ -1310,6 +1324,7 @@ pub mod tests {
                 true
             )
         );
+        assert!(base.far_bikes);
         for scenario in &first[1..] {
             let changes = [
                 scenario.players != base.players,
@@ -1325,6 +1340,7 @@ pub mod tests {
                 scenario.ground_shadows != base.ground_shadows,
                 scenario.speed_blur != base.speed_blur,
                 scenario.far_props != base.far_props,
+                scenario.far_bikes != base.far_bikes,
             ]
             .iter()
             .filter(|&&changed| changed)
@@ -1417,7 +1433,7 @@ pub mod tests {
         // The laps made again: one player's one fewer, two players' as many.
         assert_eq!(
             bench.laps.iter().map(|lap| lap.len()).collect::<Vec<_>>(),
-            [18, 7]
+            [19, 8]
         );
     }
 
@@ -1486,8 +1502,8 @@ pub mod tests {
                 scenario.track == first.track && scenario.players == first.players
             }));
         }
-        assert_eq!(laps[0].len(), 19);
-        assert_eq!(laps[1].len(), 7);
+        assert_eq!(laps[0].len(), 20);
+        assert_eq!(laps[1].len(), 8);
         assert_eq!(all[laps[2].start].track, 3);
     }
 
