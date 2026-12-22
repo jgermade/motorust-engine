@@ -24,13 +24,14 @@ pub const RISES_OVER: f32 = 45.0;
 /// In how many strips across the slabs are laid, to follow the deck where
 /// it banks.
 const STRIPS: usize = 12;
-/// The parapet (m): how thick, and how high over the deck.
+/// The parapet (m): how thick, and how high over the deck, over the bikes'
+/// handlebars.
 pub const THICK: f32 = 0.55;
-pub const PARAPET: f32 = 1.0;
+pub const PARAPET: f32 = 1.25;
 /// The merlons on it: how high over the deck they stand (m), the share of
 /// each piece of the centre line one takes (a gap in the rest), and how many
 /// of them are gone.
-const MERLON: f32 = 1.85;
+const MERLON: f32 = 2.7;
 const MERLON_SHARE: f32 = 0.68;
 const GONE: f32 = 0.05;
 /// Their capstones: how far they jut out, how thick they are and how high
@@ -40,8 +41,8 @@ const CAP_THICK: f32 = 0.09;
 const CAP_RIDGE: f32 = 0.14;
 /// The loophole in each: its width, its height and how high over the deck
 /// its middle is (m).
-const LOOPHOLE: Vec2 = Vec2::new(0.17, 0.3);
-const LOOPHOLE_UP: f32 = 1.35;
+const LOOPHOLE: Vec2 = Vec2::new(0.17, 0.42);
+const LOOPHOLE_UP: f32 = 1.85;
 /// The course of stone that juts out at the deck's level: how far it does,
 /// and from where to where under the deck it goes (m).
 const LEDGE_OUT: f32 = 0.13;
@@ -52,7 +53,7 @@ const BATTER: f32 = 0.09;
 const FOOTING: f32 = 1.6;
 /// The pillar at each end of the parapet (m): how long, how high, and how
 /// much wider than it either side.
-const PILLAR: (f32, f32, f32) = (1.3, 2.3, 0.14);
+const PILLAR: (f32, f32, f32) = (1.3, 3.1, 0.14);
 
 /// The colours laid over the slabs: the lip of a ramp, and the moss by the
 /// parapets.
@@ -545,7 +546,12 @@ mod tests {
             tallest = tallest.max(up);
             lowest = lowest.min(p.y - terrain.height(ground));
         }
-        assert!(tallest > MERLON && tallest < 3.0, "{tallest}");
+        // The pillars at its ends, with their capstones, over the merlons.
+        let pillar = PILLAR.1 + 2.0 * CAP_THICK + SURFACE_Y;
+        assert!(
+            pillar > MERLON && (tallest - pillar).abs() < 0.1,
+            "{tallest}"
+        );
         assert!(lowest < -1.0, "{lowest}");
         // The body goes into the ground all along it.
         let terrain_under = |index: usize, side: f32| {
