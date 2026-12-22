@@ -22,6 +22,7 @@ pub mod imported;
 mod livery;
 pub mod pilot;
 mod rider;
+pub mod running_gear;
 pub mod tyre;
 
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -36,6 +37,7 @@ use crate::track::SURFACE_Y;
 pub use designs::Design;
 pub use livery::{COVER, DIAGONAL, FLECHA, Livery, ROSSO, TRICOLOR, VERDE};
 use rider::HIPS;
+use running_gear::RunningGear;
 
 const WHEEL_RADIUS: f32 = 0.31;
 const FRONT_AXLE: Vec3 = Vec3::new(0.0, WHEEL_RADIUS, -0.70);
@@ -142,6 +144,11 @@ impl Plugin for BikeModelPlugin {
 enum Mount {
     Chassis,
     Steering,
+    /// A motocross bike's fork's lower legs: up and down with the wheel.
+    ForkLegs,
+    /// And its swingarm, turning on its pivot, which what goes on it is
+    /// measured from.
+    Swingarm,
     FrontWheel,
     RearWheel,
     /// Tronco y brazos: se incorporan al frenar.
@@ -154,8 +161,8 @@ impl Mount {
     /// Origen del punto de montaje en el espacio de una moto.
     fn origin(self, geometry: &Geometry) -> Vec3 {
         match self {
-            Mount::Chassis => Vec3::ZERO,
-            Mount::Steering => geometry.steering_head,
+            Mount::Chassis | Mount::Swingarm => Vec3::ZERO,
+            Mount::Steering | Mount::ForkLegs => geometry.steering_head,
             Mount::FrontWheel => geometry.front_axle,
             Mount::RearWheel => geometry.rear_axle,
             Mount::UpperBody => HIPS,
@@ -290,6 +297,8 @@ struct Body {
     /// If it hovers (see [`hover`]), the material of the pools of light
     /// under its pads.
     hover: Option<Handle<StandardMaterial>>,
+    /// A motocross bike's running gear (see [`running_gear`]).
+    gear: Option<RunningGear>,
 }
 
 /// Mallas de la moto y el piloto, compartidas por todas las motos.
@@ -330,6 +339,9 @@ impl FromWorld for BikeBlueprint {
                     .add(material)
             })
             .collect();
+        let gear = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(running_gear::material());
         // Every design: the roster read first, which names the models.
         world.init_resource::<crate::bike::Roster>();
         let designs = Design::all();
@@ -362,6 +374,7 @@ impl FromWorld for BikeBlueprint {
                     let compound = tyre::Compound::of(design);
                     let materials = imported::Materials {
                         body,
+                        gear: gear.clone(),
                         exhaust: exhaust.clone(),
                         tyres: tyres[tyre::Compound::ALL
                             .iter()
@@ -391,16 +404,16 @@ impl FromWorld for BikeBlueprint {
             .into_iter()
             .zip(imports.iter_mut())
             .map(|(design, import)| {
-                let (pilot, steers, hover) = match import.take() {
+                let (pilot, steers, hover, gear) = match import.take() {
                     Some((model, materials, pilot, pads)) => {
                         parts.geometry = model.geometry;
                         imported::build(&mut parts, model, &materials);
-                        (Some(pilot), model.steers, pads)
+                        (Some(pilot), model.steers, pads, model.running_gear)
                     }
                     None => {
                         parts.geometry = STANDARD;
                         designs::build(&mut parts, design);
-                        (None, true, None)
+                        (None, true, None, None)
                     }
                 };
                 Body {
@@ -411,6 +424,7 @@ impl FromWorld for BikeBlueprint {
                     steers,
                     pilot,
                     hover,
+                    gear,
                 }
             })
             .collect();
@@ -764,6 +778,8 @@ struct ChassisRig {
     steering: Entity,
     front_wheel: Entity,
     rear_wheel: Entity,
+    /// A motocross bike's running gear, and its fork's legs and swingarm.
+    gear: Option<(RunningGear, Entity, Entity)>,
 }
 
 /// En la moto: el material de su piloto trasero, que se enciende al frenar.
@@ -814,6 +830,11 @@ pub fn spawn(
         geometry.rear_axle,
         wheel(geometry.rear_radius, false),
     );
+    let gear = bodywork.gear.map(|gear| {
+        let legs = pivot(commands, steering, Vec3::ZERO, ());
+        let swingarm = pivot(commands, body, gear.pivot, ());
+        (gear, legs, swingarm)
+    });
     commands.entity(bike).insert((
         geometry,
         ChassisRig {
@@ -823,6 +844,7 @@ pub fn spawn(
             steering,
             front_wheel,
             rear_wheel,
+            gear,
         },
     ));
     if let Some(pads) = &bodywork.hover {
@@ -872,6 +894,8 @@ pub fn spawn(
         let parent = match part.mount {
             Mount::Chassis => body,
             Mount::Steering => steering,
+            Mount::ForkLegs => gear.map_or(steering, |(_, legs, _)| legs),
+            Mount::Swingarm => gear.map_or(body, |(_, _, swingarm)| swingarm),
             Mount::FrontWheel => front_wheel,
             Mount::RearWheel => rear_wheel,
             Mount::UpperBody => match &rider {
@@ -965,9 +989,8 @@ fn move_chassis(
         // En el suelo, la suspensión sube o baja el chasis sobre las ruedas;
         // en el aire, el chasis sigue su vuelo y son las ruedas las que cuelgan.
         let lift = |s: &BikeState| if s.grounded { s.chassis.heave } else { 0.0 };
-        let droop = |s: &BikeState| if s.grounded { 0.0 } else { s.chassis.heave };
         let lift = lift(&previous.0).lerp(lift(state), alpha);
-        let droop = droop(&previous.0).lerp(droop(state), alpha);
+        let droop = previous.0.hanging().lerp(state.hanging(), alpha);
         // A hover bike bobs over the road, but lying on it after a fall.
         let lift = lift
             + hovering
@@ -996,6 +1019,27 @@ fn move_chassis(
             .with_rotation(pitch);
         if let Ok(mut transform) = transforms.get_mut(rig.body) {
             *transform = body;
+        }
+
+        // A motocross bike's wheels go up and down as its fork and its
+        // swingarm take them.
+        if let Some((gear, legs, swingarm)) = &rig.gear {
+            let stroke = gear.stroke(geometry, &body, geometry.front_axle.y - droop);
+            let slid = gear.fork() * stroke;
+            if let Ok(mut transform) = transforms.get_mut(*legs) {
+                transform.translation = slid;
+            }
+            if let Ok(mut transform) = transforms.get_mut(rig.front_wheel) {
+                transform.translation = geometry.front_axle - geometry.steering_head + slid;
+            }
+            let swing = gear.swing(geometry, &body, geometry.rear_axle.y - droop);
+            if let Ok(mut transform) = transforms.get_mut(*swingarm) {
+                transform.rotation = Quat::from_rotation_x(swing);
+            }
+            if let Ok(mut transform) = transforms.get_mut(rig.rear_wheel) {
+                transform.translation = gear.rear_axle(geometry, swing);
+            }
+            continue;
         }
 
         // Las ruedas, donde estarían sin suspensión: se ve trabajar la horquilla

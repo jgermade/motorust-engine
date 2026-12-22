@@ -135,8 +135,9 @@ pub struct SpeedBlur {
     /// From the camera's clip space (across and up its viewport, -1 to 1,
     /// and the depth) to the world.
     pub world_from_clip: Mat4,
-    /// The road under the bike, as a plane: the way up off it, and how far
-    /// along that the road is from the world's origin (m).
+    /// The road under the bike, or under its wheels as they hang in the air,
+    /// as a plane: the way up off it, and how far along that the road is
+    /// from the world's origin (m).
     pub road: Vec4,
     /// The middle of the bike and its rider (the last unused): all within
     /// reach of it stays sharp, down to its tyres on the road.
@@ -426,7 +427,7 @@ fn aim_speed_blur(
             aspect: size.x / size.y,
             padding: Vec2::ZERO,
             world_from_clip,
-            road: road_plane(chase.bike, road_up),
+            road: road_plane(chase.bike - road_up * chase.hanging, road_up),
             bike: (chase.bike + road_up * BIKE_MIDDLE).extend(0.0),
         };
     }
@@ -467,6 +468,11 @@ mod tests {
     /// A rider's camera behind a bike going `speed` (a share of the top
     /// speed), in `state`, with the setting `on`: its speed blur once aimed.
     fn aimed(state: GameState, on: bool, speed: f32) -> SpeedBlur {
+        aimed_with(state, on, speed, 0.0)
+    }
+
+    /// The same, the bike's wheels `hanging` so far under it (m).
+    fn aimed_with(state: GameState, on: bool, speed: f32, hanging: f32) -> SpeedBlur {
         let mut app = App::new();
         app.insert_resource(Settings {
             speed_blur: on,
@@ -503,6 +509,7 @@ mod tests {
                     speed,
                     bike: Vec3::ZERO,
                     ahead: Vec3::NEG_Z,
+                    hanging,
                     ..default()
                 },
                 SpeedBlur::default(),
@@ -563,6 +570,11 @@ mod tests {
         // The road under the bike, level, through it, and the middle of the
         // bike over it.
         assert_eq!(fast.road, Vec4::new(0.0, 1.0, 0.0, 0.0));
+        // Flying, it is no higher than the wheels hang, for them not to be
+        // taken for road.
+        let flying = aimed_with(GameState::Race, true, 1.0, 0.1);
+        assert_eq!(flying.road, Vec4::new(0.0, 1.0, 0.0, -0.1));
+        assert_eq!(flying.bike, fast.bike);
         assert_eq!(fast.bike, Vec4::new(0.0, BIKE_MIDDLE, 0.0, 0.0));
         assert_eq!(aimed(GameState::Race, true, 0.3).strength, 0.0);
         assert_eq!(aimed(GameState::Race, false, 1.0).strength, 0.0);

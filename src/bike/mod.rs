@@ -33,7 +33,7 @@ use crate::settings::{Action, Settings};
 use crate::track::{Nearest, SURFACE_Y, Surface, Track};
 use crate::welcome::GameMode;
 use ai::Rival;
-use chassis::{Chassis, Forces};
+use chassis::{Chassis, Forces, Suspension};
 #[cfg(any(test, feature = "testing"))]
 use curves::KeyboardShapes;
 use curves::{CurveLean, CurveProbe, KeyboardCurves, KeyboardMode};
@@ -531,6 +531,16 @@ pub struct BikeState {
 }
 
 impl BikeState {
+    /// How far under it its wheels hang (m): in the air, as far as its
+    /// suspension stretches.
+    pub fn hanging(&self) -> f32 {
+        if self.grounded {
+            0.0
+        } else {
+            self.chassis.heave
+        }
+    }
+
     pub fn parked_at((position, heading): (Vec2, f32)) -> Self {
         Self {
             position,
@@ -803,6 +813,15 @@ impl BikeTuning {
         }
     }
 
+    /// How their suspension is.
+    fn suspension(&self) -> &'static Suspension {
+        if self.motocross {
+            &chassis::MOTOCROSS
+        } else {
+            &chassis::ROAD
+        }
+    }
+
     /// How fast a road bike would be going in the same gear at the same
     /// revs as these at `speed`: a motocross bike's six gears run up to its
     /// own top speed, not to a road one's (see [`GEARS`]).
@@ -1030,7 +1049,7 @@ pub fn step(
         * if input.plain_grip {
             1.0
         } else {
-            1.0 + BRAKE_GRIP * state.chassis.front_load()
+            1.0 + BRAKE_GRIP * state.chassis.front_load(tuning.suspension())
         }
         // Banked track that grips harder (the toy cars').
         * ground.grip
@@ -1194,6 +1213,7 @@ pub fn step(
             lift: -ground.crest * speed * speed * contact,
             grounded: state.grounded,
         },
+        tuning.suspension(),
         dt,
     );
 
@@ -1277,7 +1297,9 @@ pub fn settle(
     let wheels = state.elevation - state.chassis.heave;
     if wheels <= ground_height {
         // El golpe del aterrizaje lo absorbe la suspensión.
-        state.chassis.land(state.climb - road_climb);
+        state
+            .chassis
+            .land(state.climb - road_climb, tuning.suspension());
         state.elevation = ground_height;
         state.climb = road_climb;
         state.grounded = true;
@@ -3468,9 +3490,9 @@ pub mod tests {
             );
         }
         assert!(
-            braked.chassis.front_load() > 0.5,
+            braked.chassis.front_load(tuning.suspension()) > 0.5,
             "{}",
-            braked.chassis.front_load()
+            braked.chassis.front_load(tuning.suspension())
         );
         // At the same speed, nose down as it is, it turns tighter loaded
         // than with the fork up.
@@ -3490,7 +3512,10 @@ pub mod tests {
         for _ in 0..120 {
             after = step(&after, &BikeInput::default(), &ground, &tuning, DT);
         }
-        let (was, now) = (braked.chassis.front_load(), after.chassis.front_load());
+        let (was, now) = (
+            braked.chassis.front_load(tuning.suspension()),
+            after.chassis.front_load(tuning.suspension()),
+        );
         assert!(now < 0.5 * was, "{was} -> {now}");
         // With the classic controls (plain grip), as it always has: loaded
         // or not, the same turn.
