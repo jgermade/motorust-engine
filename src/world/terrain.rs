@@ -15,7 +15,9 @@ use super::cavern::excavation_width;
 use super::dam::DamGround;
 use super::flowers::{FlowerMap, phlox_color};
 use super::realm::Realm;
-use super::scenery::{Coast, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil, Turf, span};
+use super::scenery::{
+    Coast, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil, Turf, over_bridges, span,
+};
 use super::sky::MEDITERRANEAN_SUN;
 use super::structures::{TUNNEL_SHELL, Tunnels};
 use super::textures::WorldTextures;
@@ -614,8 +616,8 @@ impl Terrain {
     /// line, to the left and to the right (m from it): the first spot, going
     /// out from the edge of the asphalt, where the terrain as drawn (the
     /// triangles of its grid, which can poke inside the walls next to a rock
-    /// face) stands [`EARTH_RISE`] above the road, or [`WALL_DISTANCE`] if it
-    /// does not before the walls. Looks half way to the next points too, so
+    /// face) stands [`EARTH_RISE`] above the road, or the walls if it
+    /// does not before them. Looks half way to the next points too, so
     /// a bump between two of them is not missed. The lap first, then each
     /// road off it, short of its own walls. See [`Track::set_edges`].
     pub fn track_edges(&self, track: &Track) -> Vec<Vec<[f32; 2]>> {
@@ -628,10 +630,10 @@ impl Terrain {
     /// Like [`Self::track_edges`], for one road.
     fn road_edges(&self, track: &Track) -> Vec<[f32; 2]> {
         let n = track.sample_count();
-        let steps = ((WALL_DISTANCE - track.half_width()) / EDGE_STEP).ceil() as usize;
         (0..n)
             .map(|index| {
                 let wall = track.wall_at(index);
+                let steps = ((wall - track.half_width()) / EDGE_STEP).ceil().max(0.0) as usize;
                 [1.0, -1.0].map(|side| {
                     (0..=steps)
                         .map(|k| (track.half_width() + k as f32 * EDGE_STEP).min(wall))
@@ -2074,12 +2076,7 @@ impl<'a> Shaper<'a> {
         height = height.lerp(pitted, smoothstep(FLAT, FLAT + 12.0, distance));
         // Bajo los puentes, el terreno sigue su forma natural (el mar de la
         // ría), siempre por debajo del tablero.
-        let bridge = self
-            .scenery
-            .bridges
-            .iter()
-            .map(|bridge| bridge.span.weight(along, self.lap, 15.0))
-            .fold(0.0, f32::max);
+        let bridge = over_bridges(self.scenery.bridges, along, self.lap, 15.0);
         if bridge > 0.0 {
             let wild = self.natural(point) + self.slopes(point) + self.rocks(point) + mountains;
             let wild = self.pit(point, wild);
@@ -3189,8 +3186,9 @@ pub mod tests {
             // Next to the rock faces, the earth comes in before the walls;
             // indoors, on a flat floor, there is none.
             // Nor on a circuit with no rock by its roads (one all on
-            // bridges).
-            let no_rock = circuit.scenery.cuttings.is_empty() && circuit.scenery.massifs.is_empty();
+            // bridges), or with its walls well short of it (a narrow one).
+            let no_rock = circuit.scenery.cuttings.is_empty() && circuit.scenery.massifs.is_empty()
+                || track.wall() < track.half_width() + 1.0 && track.wall() < WALL_DISTANCE;
             assert!(
                 inside > 0 || circuit.scenery.soil == Soil::Floor || no_rock,
                 "{}",

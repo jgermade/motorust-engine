@@ -456,6 +456,7 @@ pub(super) fn build(parts: &mut Parts, model: &Model, materials: &Materials) {
 #[cfg(any(test, feature = "testing"))]
 pub mod tests {
     use super::*;
+    use crate::bike::model::tyre::Compound;
 
     /// The roster's models.
     pub fn roster_models(roster: &'static crate::bike::Roster) -> Vec<&'static Model> {
@@ -487,15 +488,11 @@ pub mod tests {
                 assert!(!model.steers, "a hover bike has no fork to turn");
                 continue;
             }
-            assert_eq!(
-                names,
-                [
-                    "chassis",
-                    "steering",
-                    "front_wheel",
-                    "rear_wheel",
-                    "exhaust"
-                ]
+            // A motocross bike's silencer may end out of sight, with no mouth.
+            let parts = ["chassis", "steering", "front_wheel", "rear_wheel"];
+            assert_eq!(names[..4], parts);
+            assert!(
+                names[4..] == ["exhaust"] || names.len() == 4 && model.tyres == Compound::Knobby
             );
             assert!(pack.skeleton.is_empty());
             // Cada rueda está alrededor de su eje y toca el suelo.
@@ -510,7 +507,13 @@ pub mod tests {
                     panic!("sin posiciones");
                 };
                 let lowest = positions.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
-                assert!(lowest.abs() < 0.02, "apoya en el suelo: {lowest}");
+                // (A knobbly one goes into the earth further than that.)
+                let off = if model.tyres == Compound::Knobby {
+                    0.045
+                } else {
+                    0.02
+                };
+                assert!(lowest.abs() < off, "apoya en el suelo: {lowest}");
                 let farthest = positions
                     .iter()
                     .map(|&p| Vec3::from(p).distance(axle))
@@ -535,7 +538,11 @@ pub mod tests {
             .filter(|model| model.hover.is_none())
         {
             let pack = read(model.bike());
-            let exhaust = &pack.meshes[4].mesh;
+            let Some(exhaust) = pack.meshes.iter().find(|part| part.name == "exhaust") else {
+                assert_eq!(model.tyres, Compound::Knobby, "no mouth");
+                continue;
+            };
+            let exhaust = &exhaust.mesh;
             let Some(VertexAttributeValues::Float32x3(positions)) =
                 exhaust.attribute(Mesh::ATTRIBUTE_POSITION)
             else {

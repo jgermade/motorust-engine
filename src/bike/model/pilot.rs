@@ -24,7 +24,7 @@ use bevy::{
 use super::imported::{self, Joint, Model};
 use super::{ChassisRig, Design, Geometry};
 use crate::bike::{BikeInput, BikeState, BikeTuning};
-use crate::geometry::approach;
+use crate::geometry::{approach, smoothstep};
 
 /// Cuánto se inclina la pelvis hacia delante sobre el asiento (rad).
 const PELVIS_PITCH: f32 = 0.9;
@@ -206,6 +206,49 @@ impl PilotBlueprint {
     }
 }
 
+/// A bike whose bars stand higher than its seat, a motocross one, is ridden
+/// upright: how high over (or under) the seat they begin to count, and where
+/// they do altogether (m).
+const UPRIGHT_BARS: (f32, f32) = (0.0, 0.1);
+/// Upright, the back is bent this much of the way.
+const UPRIGHT_BEND: f32 = 0.45;
+/// The rider of an upright bike leans it under them, the body to the other
+/// side a little, instead of hanging off it.
+const LEANS_IT_UNDER: f32 = -0.3;
+/// Standing on the pegs, how far up and back the hips go (m), and how much
+/// of it on the ground, fast.
+const STANDING: Vec3 = Vec3::new(0.0, 0.11, 0.1);
+const STANDS_ON_THE_GROUND: f32 = 0.55;
+/// How fast the rider stands up as the bike takes off, and sits.
+const STAND_RESPONSE: f32 = 9.0;
+/// Where the foot of the inside of a bend goes, off its peg, on an upright
+/// bike leant this much of the most: out and ahead of the seat (m), and how
+/// high.
+const FOOT_OUT: Vec3 = Vec3::new(0.36, 0.52, -0.36);
+const FOOT_OUT_LEAN: (f32, f32) = (0.55, 0.9);
+
+/// How upright a bike is ridden, from its bars: 0 bent over the tank, 1 sat
+/// up behind them with the elbows out.
+fn uprightness(geometry: &Geometry) -> f32 {
+    smoothstep(
+        UPRIGHT_BARS.0,
+        UPRIGHT_BARS.1,
+        geometry.grip.y - geometry.seat.y,
+    )
+}
+
+/// How tall a bike is for its rider's legs, from 0 (a road bike) to 1.
+fn tallness(seat: Vec3) -> f32 {
+    ((seat.y - 0.97) / 0.13).clamp(0.0, 1.0)
+}
+
+/// Where the ankle goes, stopped, with the foot on the ground: on tiptoe and
+/// nearer the bike on a tall one.
+fn foot_on_the_ground(geometry: &Geometry) -> Vec3 {
+    let tall = tallness(geometry.seat);
+    Vec3::new(0.38 - 0.1 * tall, 0.19 + 0.06 * tall, geometry.seat.z)
+}
+
 /// En la moto: los huesos de su piloto y su postura suavizada.
 #[derive(Component)]
 pub(super) struct Pilot {
@@ -218,6 +261,8 @@ pub(super) struct Pilot {
     surge: f32,
     look: f32,
     foot_down: f32,
+    /// Standing on the pegs, from 0 to 1.
+    stand: f32,
 }
 
 /// Crea los huesos (hijos de `body`, en el espacio de la moto) y la malla.
@@ -262,6 +307,7 @@ pub(super) fn spawn(
         surge: 0.0,
         look: 0.0,
         foot_down: 1.0,
+        stand: 0.0,
     });
 }
 
@@ -289,6 +335,10 @@ pub(super) struct Stance {
     pub lean: f32,
     /// Bajar el pie al suelo en parado, de 0 a 1.
     pub foot_down: f32,
+    /// How upright the bike is ridden (see [`uprightness`]).
+    pub upright: f32,
+    /// Standing on the pegs, from 0 to 1.
+    pub stand: f32,
     /// Off the bike, from 0 to 1: the back straightens up over the hips, so
     /// the body lies flat once laid on its back.
     pub down: f32,
@@ -311,6 +361,7 @@ pub(super) fn pose(skeleton: &Skeleton, stance: &Stance) -> Vec<Transform> {
     let wanted = ((1.0 - SIT_UP * stance.sit_up)
         + TUCK * stance.tuck * (1.0 - stance.sit_up)
         + 0.6 * stance.wheelie.max(0.0))
+        * 1.0f32.lerp(UPRIGHT_BEND, stance.upright)
         * (1.0 - stance.down);
     let reaches = |bend: f32| {
         let (position, _) = torso(skeleton, stance, bend);
@@ -344,7 +395,8 @@ pub(super) fn pose(skeleton: &Skeleton, stance: &Stance) -> Vec<Transform> {
     // Brazos a los puños y piernas a las estriberas.
     for (side_index, side) in [1.0f32, -1.0].into_iter().enumerate() {
         let [arm, forearm, hand] = bones.arms[side_index];
-        let pole = Vec3::new(side, -0.7, 0.5);
+        // The elbows down by the tank, or out and up behind high bars.
+        let pole = Vec3::new(side, -0.7, 0.5).lerp(Vec3::new(side, 0.35, 0.45), stance.upright);
         reach(
             skeleton,
             &mut position,
@@ -402,13 +454,15 @@ fn torso(skeleton: &Skeleton, stance: &Stance, bend: f32) -> (Vec<Vec3>, Vec<Qua
     let mut position = vec![Vec3::ZERO; joints.len()];
     let mut rotation = vec![Quat::IDENTITY; joints.len()];
     let pitch = |angle: f32| Quat::from_rotation_x(-angle);
+    let tall = tallness(stance.seat);
+    let hang = stance.hang * 1.0f32.lerp(LEANS_IT_UNDER, stance.upright);
     let hip_shift = Vec3::new(
-        -HANG_OFF * stance.hang + 0.05 * stance.foot_down,
-        -0.06 * stance.foot_down,
+        -HANG_OFF * hang + (0.05 + 0.03 * tall) * stance.foot_down,
+        (-0.06 - 0.06 * tall) * stance.foot_down,
         stance.surge,
-    );
+    ) + STANDING * stance.stand;
     position[bones.hips] = stance.seat + hip_shift;
-    rotation[bones.hips] = Quat::from_rotation_z(HANG_OFF_LEAN * 0.5 * stance.hang)
+    rotation[bones.hips] = Quat::from_rotation_z(HANG_OFF_LEAN * 0.5 * hang)
         * pitch(PELVIS_PITCH * bend)
         * joints[bones.hips].rotation;
 
@@ -423,11 +477,11 @@ fn torso(skeleton: &Skeleton, stance: &Stance, bend: f32) -> (Vec<Vec3>, Vec<Qua
         if let Some(level) = bones.spine.iter().position(|&s| s == index) {
             world = pitch(SPINE_BEND[level] * bend) * world;
             if level == 2 {
-                world = Quat::from_rotation_z(HANG_OFF_LEAN * 0.5 * stance.hang) * world;
+                world = Quat::from_rotation_z(HANG_OFF_LEAN * 0.5 * hang) * world;
             }
             if level > 0 {
                 // Torsión sobre la propia espalda (el eje Y de los huesos).
-                world *= Quat::from_rotation_y(0.5 * HANG_OFF_TWIST * stance.hang);
+                world *= Quat::from_rotation_y(0.5 * HANG_OFF_TWIST * hang);
             }
         } else if index == bones.neck {
             world = pitch(-NECK_LIFT * bend) * world;
@@ -620,6 +674,16 @@ pub(super) fn pose_pilots(
             0.0
         };
         pilot.foot_down = approach(pilot.foot_down, stopped, POSE_RESPONSE, dt);
+        let upright = if hovering { 0.0 } else { uprightness(geometry) };
+        // Up on the pegs over the jumps, and half way along the straights.
+        let stand = if is_crashing {
+            0.0
+        } else if state.grounded {
+            upright * STANDS_ON_THE_GROUND * tuck
+        } else {
+            upright
+        };
+        pilot.stand = approach(pilot.stand, stand, STAND_RESPONSE, dt);
 
         let steering = transforms
             .get(rig.steering)
@@ -628,9 +692,17 @@ pub(super) fn pose_pilots(
             let mirror = Vec3::new(side, 1.0, 1.0);
             steering.transform_point((geometry.grip - geometry.steering_head) * mirror)
         };
-        let peg = |side: f32| geometry.peg * Vec3::new(side, 1.0, 1.0);
-        let foot_ground = Vec3::new(0.38, 0.19, geometry.seat.z);
-        let right_peg = peg(1.0).lerp(foot_ground, pilot.foot_down);
+        let peg = |side: f32| {
+            let out = FOOT_OUT * Vec3::new(side, 1.0, 1.0) + Vec3::Z * geometry.seat.z;
+            let inside = smoothstep(FOOT_OUT_LEAN.0, FOOT_OUT_LEAN.1, -pilot.hang * side);
+            let off = if state.grounded {
+                upright * inside
+            } else {
+                0.0
+            };
+            (geometry.peg * Vec3::new(side, 1.0, 1.0)).lerp(out, off)
+        };
+        let right_peg = peg(1.0).lerp(foot_on_the_ground(geometry), pilot.foot_down);
 
         let (grips, pegs) = if let Some(c) = crash.filter(|c| c.is_down()) {
             // Off the bike, hands and feet move as the fall goes (see
@@ -668,6 +740,8 @@ pub(super) fn pose_pilots(
             look: pilot.look,
             lean: if is_crashing { 0.0 } else { state.lean },
             foot_down: pilot.foot_down,
+            upright,
+            stand: pilot.stand,
             down: crash.map_or(0.0, |c| c.let_go()),
         };
         for (entity, transform) in pilot
@@ -722,6 +796,8 @@ pub mod tests {
             look: 0.0,
             lean: 0.0,
             foot_down: 0.0,
+            upright: uprightness(&geometry),
+            stand: 0.0,
             down: 0.0,
         }
     }
@@ -746,6 +822,20 @@ pub mod tests {
                     ..stance_on(model)
                 };
                 hands_and_feet_reach(&skeleton, &stance);
+                // Stood up on the pegs of an upright one, and with the foot
+                // of the inside out in a bend.
+                let standing = Stance {
+                    stand: stance.upright,
+                    ..stance
+                };
+                hands_and_feet_reach(&skeleton, &standing);
+                let mut foot_out = stance;
+                for (side, peg) in [1.0f32, -1.0].into_iter().zip(&mut foot_out.pegs) {
+                    if hang * side < 0.0 && stance.upright > 0.0 {
+                        *peg = FOOT_OUT * Vec3::new(side, 1.0, 1.0) + Vec3::Z * stance.seat.z;
+                    }
+                }
+                hands_and_feet_reach(&skeleton, &foot_out);
             }
         }
     }
@@ -759,7 +849,7 @@ pub mod tests {
         for model in models(roster) {
             let skeleton = skeleton_of(model);
             let geometry = model.geometry;
-            let foot_ground = Vec3::new(0.38, 0.19, geometry.seat.z);
+            let foot_ground = foot_on_the_ground(&geometry);
             let mut stance = stance_on(model);
             stance.lean = crate::bike::STOPPED_LEAN;
             stance.foot_down = 1.0;

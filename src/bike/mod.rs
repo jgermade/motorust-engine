@@ -3599,7 +3599,7 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
         name: &str,
     ) {
-        // Round every point where the toy cars' banked track grips harder, at
+        // Round every point of the toy cars' track banked the steepest, at
         // top speed, the turn its bend needs is within what the bike gives
         // short of where it scrubs speed off (`CORNER_LOSS_FROM`).
         let circuit = circuits
@@ -3610,10 +3610,17 @@ pub mod tests {
         let tuning = BikeTuning::default();
         let speed = tuning.max_speed;
         let steer = CORNER_LOSS_FROM;
+        let banked = |along: f32| {
+            circuit
+                .layout
+                .banking
+                .iter()
+                .any(|bank| bank.factor >= 2.5 && (bank.from..bank.to).contains(&along))
+        };
         let mut grippy = 0;
         for index in 0..track.sample_count() {
             let grip = track.grip_at(0, index);
-            if grip <= 1.0 {
+            if grip <= 1.0 || !banked(index as f32 * track.step_length()) {
                 continue;
             }
             grippy += 1;

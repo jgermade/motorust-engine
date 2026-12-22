@@ -22,6 +22,8 @@ const LOOK_AHEAD_TIME: f32 = 0.4;
 /// Where the road grips harder (see [`Track::grip_at`]), the most of it a
 /// rival plans its speed round a bend with.
 const PLANNED_GRIP: f32 = 1.6;
+/// And how much of what it grips over a road's.
+const GRIP_SHARE: f32 = 0.6;
 /// Fracción del freno con la que planea las frenadas, para llegar con margen.
 const PLANNED_BRAKING: f32 = 0.6;
 /// How much more of the brakes a rival plans with for each bit of skill
@@ -48,6 +50,13 @@ const FOLLOW_GAP: f32 = 4.0;
 /// does not move across into it. Off the grid, where the bikes set off side
 /// by side, it keeps to its side of the road until there is room.
 const BESIDE: f32 = 6.0;
+/// A hover bike's rivals, at up to twice the speeds of those on wheels,
+/// swing further off their lines and close in on each other faster: from
+/// the first of these speeds to the second (m/s), they leave as much more
+/// as this to the side, behind the one ahead, and either way of the bikes
+/// beside them (m).
+const HOVER_ROOM_FROM: (f32, f32) = (80.0, 150.0);
+const HOVER_ROOM: (f32, f32, f32) = (0.8, 6.0, 8.0);
 /// Over the last this many metres of a branch without a loop (m), a rival
 /// gives way to a bike on the lap from this far behind to this far ahead
 /// (m), from where it is now to where it will be by the time the rival
@@ -292,6 +301,12 @@ pub fn plan_line(
     let n = track.sample_count() as i64;
     let here = track.nearest_index_at(state.position, state.elevation) as i64;
     let speed = state.speed.max(0.0);
+    // Past a road bike's top speed, more room for the others.
+    let faster =
+        ((speed - HOVER_ROOM_FROM.0) / (HOVER_ROOM_FROM.1 - HOVER_ROOM_FROM.0)).clamp(0.0, 1.0);
+    let clearance = CLEARANCE + HOVER_ROOM.0 * faster;
+    let follow_gap = FOLLOW_GAP + HOVER_ROOM.1 * faster;
+    let beside = BESIDE + HOVER_ROOM.2 * faster;
     let horizon = TRAFFIC_DISTANCE + speed * TRAFFIC_TIME;
     // Las motos que tiene delante (o al lado) y a las que se acerca: cuánto
     // por delante, por dónde van y a qué velocidad.
@@ -303,7 +318,7 @@ pub fn plan_line(
             let line = track.road(road);
             let reach = (horizon / line.step_length()).ceil() as usize + 2;
             // From a little behind, for the bikes beside it.
-            let behind = (BESIDE / line.step_length()).ceil() as usize + 1;
+            let behind = (beside / line.step_length()).ceil() as usize + 1;
             let (from, count) = if line.is_closed() {
                 (
                     (index + line.sample_count() - behind) % line.sample_count(),
@@ -333,7 +348,7 @@ pub fn plan_line(
     // Where the bikes beside it are across the road.
     let alongside: Vec<f32> = traffic
         .iter()
-        .filter(|other| gap_to(other).abs() <= BESIDE)
+        .filter(|other| gap_to(other).abs() <= beside)
         .map(across)
         .collect();
     // Coming off a branch without a loop, it joins the lap on its line
@@ -371,7 +386,7 @@ pub fn plan_line(
                 let level = far > -MERGE_BEHIND
                     && near < MERGE_AHEAD
                     && track.nearest_at(other.position, other.elevation).road != road
-                    && (on_lap(other) - line).abs() < CLEARANCE + MERGE_MARGIN;
+                    && (on_lap(other) - line).abs() < clearance + MERGE_MARGIN;
                 // Slow enough that it is far enough ahead by then, though
                 // no more than twice as much slower as by default.
                 let clear = other.speed * to_join / (MERGE_AHEAD + to_join - gap).max(1.0);
@@ -391,7 +406,7 @@ pub fn plan_line(
         lateral.abs() <= limit
             && ahead
                 .iter()
-                .all(|&(_, other, _)| (other - lateral).abs() >= CLEARANCE)
+                .all(|&(_, other, _)| (other - lateral).abs() >= clearance)
     };
     let wanted = if free(rival.lane) {
         rival.lane
@@ -400,24 +415,24 @@ pub fn plan_line(
     } else {
         ahead
             .iter()
-            .flat_map(|&(_, other, _)| [other + CLEARANCE, other - CLEARANCE])
+            .flat_map(|&(_, other, _)| [other + clearance, other - clearance])
             .filter(|&lateral| free(lateral))
             .min_by(|a, b| (a - line).abs().total_cmp(&(b - line).abs()))
             .unwrap_or(line)
     };
     // Only as far across as the bikes beside it leave room for.
-    let target = across_to(line, wanted, &alongside);
+    let target = across_to(line, wanted, &alongside, clearance);
     if free(target) {
         return (target, f32::INFINITY);
     }
     // Sin hueco: se pone a la velocidad de la que tiene delante.
     let leader = ahead
         .iter()
-        .filter(|&&(gap, other, _)| gap > 0.0 && (other - target).abs() < CLEARANCE)
+        .filter(|&&(gap, other, _)| gap > 0.0 && (other - target).abs() < clearance)
         .min_by(|a, b| a.0.total_cmp(&b.0));
     match leader {
         Some(&(gap, _, leader_speed)) => {
-            (target, leader_speed.max(0.0) + (gap - FOLLOW_GAP).max(0.0))
+            (target, leader_speed.max(0.0) + (gap - follow_gap).max(0.0))
         }
         None => (target, f32::INFINITY),
     }
@@ -426,14 +441,14 @@ pub fn plan_line(
 /// How far a rival on `line` gets towards `wanted` (m to the left of the
 /// middle of the road) with bikes beside it at `alongside`: up to the
 /// clearance short of the first one on that side, and never back.
-fn across_to(line: f32, wanted: f32, alongside: &[f32]) -> f32 {
+fn across_to(line: f32, wanted: f32, alongside: &[f32], clearance: f32) -> f32 {
     let way = wanted - line;
     alongside.iter().fold(wanted, |to, &other| {
         let off = other - line;
-        if off * way <= 0.0 || off.abs() >= way.abs() + CLEARANCE {
+        if off * way <= 0.0 || off.abs() >= way.abs() + clearance {
             return to;
         }
-        let short = other - CLEARANCE * way.signum();
+        let short = other - clearance * way.signum();
         if way > 0.0 {
             to.min(short.max(line))
         } else {
@@ -500,8 +515,9 @@ pub fn decide(
             continue;
         }
         // Where the road grips harder, faster, but with room: their
-        // steering turns in late into a tight bend taken flat out.
-        let held = waypoint.grip(track).min(PLANNED_GRIP);
+        // steering turns in late into a tight bend taken flat out, and side
+        // by side in one with all it grips they swing into each other.
+        let held = 1.0 + (waypoint.grip(track).min(PLANNED_GRIP) - 1.0) * GRIP_SHARE;
         let corner_speed = (grip * held / curvature).sqrt();
         let distance = step as f32 * SAMPLE_SPACING;
         target_speed = target_speed.min((corner_speed.powi(2) + 2.0 * braking * distance).sqrt());
@@ -1444,18 +1460,21 @@ pub mod tests {
     #[test]
     fn a_rival_moves_across_only_as_far_as_the_bikes_beside_it_leave_room() {
         // Nobody beside: all the way.
-        assert_eq!(across_to(-4.5, 4.0, &[]), 4.0);
+        assert_eq!(across_to(-4.5, 4.0, &[], CLEARANCE), 4.0);
         // One beside, between it and where it goes: up to the clearance
         // short of it, and no further while it is there.
-        assert_eq!(across_to(-4.5, 4.0, &[0.0]), -CLEARANCE);
-        assert_eq!(across_to(-CLEARANCE, 4.0, &[0.0]), -CLEARANCE);
+        assert_eq!(across_to(-4.5, 4.0, &[0.0], CLEARANCE), -CLEARANCE);
+        assert_eq!(across_to(-CLEARANCE, 4.0, &[0.0], CLEARANCE), -CLEARANCE);
         // Too close already: it stays where it is, never back.
-        assert_eq!(across_to(-1.0, 4.0, &[0.0]), -1.0);
+        assert_eq!(across_to(-1.0, 4.0, &[0.0], CLEARANCE), -1.0);
         // One on the other side, or past where it goes and the clearance:
         // no matter.
-        assert_eq!(across_to(-4.5, 0.0, &[-6.0, 3.0]), 0.0);
+        assert_eq!(across_to(-4.5, 0.0, &[-6.0, 3.0], CLEARANCE), 0.0);
         // The nearest of those in the way, either way across.
-        assert_eq!(across_to(4.5, -4.0, &[0.0, 2.0]), 2.0 + CLEARANCE);
+        assert_eq!(
+            across_to(4.5, -4.0, &[0.0, 2.0], CLEARANCE),
+            2.0 + CLEARANCE
+        );
     }
 
     pub fn jumps_on_the_track_are_short_on(circuits: &'static crate::circuits::Circuits) {

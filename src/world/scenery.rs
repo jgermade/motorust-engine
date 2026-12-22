@@ -328,6 +328,34 @@ pub struct Bridge {
     pub fence: f32,
 }
 
+/// How far onto the bridges the lap is `along` it: as [`Span::weight`], but
+/// where one carries on from another there is no end to come in from, nor
+/// ground between the two.
+pub fn over_bridges(bridges: &[Bridge], along: f32, lap: f32, fade: f32) -> f32 {
+    let meets = |a: f32, b: f32| {
+        let apart = (a - b).rem_euclid(lap);
+        apart.min(lap - apart) < 0.5
+    };
+    bridges
+        .iter()
+        .filter(|bridge| bridge.span.contains(along, lap))
+        .map(|bridge| {
+            let Span { from, to } = bridge.span;
+            let into = if bridges.iter().any(|other| meets(other.span.to, from)) {
+                1.0
+            } else {
+                smoothstep(0.0, fade, (along - from).rem_euclid(lap))
+            };
+            let left = if bridges.iter().any(|other| meets(other.span.from, to)) {
+                1.0
+            } else {
+                smoothstep(0.0, fade, (to - along).rem_euclid(lap))
+            };
+            into * left
+        })
+        .fold(0.0, f32::max)
+}
+
 impl BridgeStyle {
     /// Whether it is of wood, old or new, with its own fence.
     pub fn wooden(self) -> bool {
@@ -1154,5 +1182,29 @@ mod tests {
         assert_eq!(wrapped.weight(0.0, lap, 20.0), 1.0);
         assert_eq!(LAP.weight(500.0, lap, 20.0), 1.0);
         assert_eq!(LAP.length(lap), lap);
+    }
+
+    #[test]
+    fn no_ground_comes_up_between_two_bridges_that_meet() {
+        let bridge = |from, to, style| Bridge {
+            span: span(from, to),
+            style,
+            fence: 0.0,
+        };
+        let bridges = [
+            bridge(900.0, 100.0, BridgeStyle::Truss),
+            bridge(100.0, 300.0, BridgeStyle::Wooden),
+            bridge(400.0, 500.0, BridgeStyle::Truss),
+        ];
+        let over = |along| over_bridges(&bridges, along, 1000.0, 15.0);
+        for along in [99.0, 100.0, 101.0, 0.0] {
+            assert_eq!(over(along), 1.0, "at {along} m");
+        }
+        // But it does come up to the ends of the first and the last.
+        for along in [901.0, 299.0, 401.0, 499.0] {
+            assert!((0.0..0.1).contains(&over(along)), "at {along} m");
+        }
+        assert_eq!(over(350.0), 0.0);
+        assert_eq!(over(450.0), 1.0);
     }
 }

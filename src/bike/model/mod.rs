@@ -1135,8 +1135,13 @@ pub mod tests {
             let front = -geometry.front_axle.z + geometry.front_radius;
             let back = geometry.rear_axle.z + geometry.rear_radius;
             // The imported models were measured to within a few centimetres.
-            assert!(front <= NOSE + 0.03, "{design:?}: {front} m ahead");
-            assert!(back <= TAIL + 0.03, "{design:?}: {back} m behind");
+            // A motocross bike is longer: there are no boxes on earth.
+            let longer = design
+                .model()
+                .is_some_and(|model| model.tyres == tyre::Compound::Knobby);
+            let (ahead, behind) = if longer { (0.08, 0.16) } else { (0.03, 0.03) };
+            assert!(front <= NOSE + ahead, "{design:?}: {front} m ahead");
+            assert!(back <= TAIL + behind, "{design:?}: {back} m behind");
         }
         assert!((1.9..2.1).contains(&(NOSE + TAIL)), "a bike's length");
     }

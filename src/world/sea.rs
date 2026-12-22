@@ -767,7 +767,7 @@ pub mod tests {
 
     pub fn the_sea_is_blue_the_water_of_a_mine_red_and_a_river_green_grey_on(
         circuits: &'static crate::circuits::Circuits,
-        name: &str,
+        rivers: &[&str],
     ) {
         let sea = SeaColors::of(Water::Sea);
         let iron = SeaColors::of(Water::Iron);
@@ -783,12 +783,12 @@ pub mod tests {
             assert!((color.y - color.z).abs() < 0.05 && color.y > color.x + 0.1);
             assert!(color.z - color.x < 0.2);
         }
-        // A mine's lake and river are red, the named circuit's rivers and
+        // A mine's lake and river are red, the named circuits' rivers and
         // lakes green-grey, every other track's sea blue.
         for circuit in circuits.iter() {
             let wanted = if circuit.scenery.soil == crate::world::scenery::Soil::Mine {
                 Water::Iron
-            } else if circuit.name == name {
+            } else if rivers.contains(&circuit.name) {
                 Water::River
             } else {
                 Water::Sea
@@ -801,7 +801,7 @@ pub mod tests {
     fn the_sea_is_blue_the_water_of_a_mine_red_and_a_river_green_grey() {
         the_sea_is_blue_the_water_of_a_mine_red_and_a_river_green_grey_on(
             &crate::testing::DEMO,
-            "",
+            &[],
         );
     }
 
