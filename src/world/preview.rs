@@ -19,7 +19,7 @@ use super::terrain::{GroundMesh, Terrain};
 use super::textures::WorldTextures;
 use super::{Basis, Prepared, Roadside, Urgency, dam, foliage, mirror, road, sea, structures};
 use crate::circuits::Circuit;
-use crate::track::Track;
+use crate::track::{Surface, Track};
 use std::sync::{Arc, Mutex};
 
 /// The stretch of a lap the look takes in (m): from this far before the
@@ -100,6 +100,7 @@ pub(super) fn prepare_preview(
             roadside: Roadside {
                 edges: Vec::new(),
                 shoulders: Vec::new(),
+                road: Surface::Asphalt,
             },
         },
         ground,

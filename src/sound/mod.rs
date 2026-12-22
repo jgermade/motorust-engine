@@ -344,6 +344,7 @@ fn run_engines(
     time: Res<Time>,
     state: Res<State<GameState>>,
     blip: Res<Blip>,
+    tuning: Option<Res<crate::bike::BikeTuning>>,
     cameras: Query<&GlobalTransform, (With<Camera3d>, Without<PortalView>)>,
     mut bikes: Query<(&BikeState, &BikeInput, &GlobalTransform, &mut Engine)>,
 ) {
@@ -365,7 +366,9 @@ fn run_engines(
             input.throttle
         };
         engine.run(
-            state.speed,
+            tuning
+                .as_deref()
+                .map_or(state.speed, |t| t.geared(state.speed)),
             throttle,
             state.grounded,
             in_menu,
@@ -449,10 +452,12 @@ fn place_sounds(
         // Bikes that hover whine as turbines; those on wheels have engines.
         let hover = tuning.as_deref().is_some_and(|tuning| tuning.hover);
         params.hover.set(if hover { 1.0 } else { 0.0 });
+        // Motocross bikes thump, one cylinder each.
+        let single = tuning.as_deref().is_some_and(|tuning| tuning.motocross);
+        params.single.set(if single { 1.0 } else { 0.0 });
         // A hover bike's drift roars as a wheelie does.
-        params
-            .wheelie
-            .set(state.chassis.wheelie_lift().max(state.sliding()));
+        let drift = if hover { state.sliding() } else { 0.0 };
+        params.wheelie.set(state.chassis.wheelie_lift().max(drift));
 
         // Al reiniciar la carrera las motos saltan a la parrilla: eso no es
         // un golpe.

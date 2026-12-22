@@ -1862,8 +1862,13 @@ impl<'a> Shaper<'a> {
     fn new(track: &'a Track, scenery: &'a Scenery) -> Self {
         let road_field = std::iter::once(track)
             .chain(track.side_roads())
-            .flat_map(|road| road.centerline().iter().zip(road.elevations()).step_by(4))
-            .map(|(&point, &height)| (point, height))
+            .flat_map(|road| {
+                road.centerline()
+                    .iter()
+                    .zip(road.ground_elevations())
+                    .step_by(4)
+            })
+            .map(|(&point, height)| (point, height))
             .collect();
         let lap = track.lap_length();
         let polygon: Option<Vec<Vec2>> = match scenery.coast {
@@ -2004,7 +2009,8 @@ impl<'a> Shaper<'a> {
         let along = track.along(nearest);
         let rock = self.rocks(point).max(self.cutting(nearest, along, point));
         let distance = nearest.distance;
-        let road = track.height_beside(nearest) - UNDER_ROAD;
+        // (Under a jump, the ground it was built on.)
+        let road = track.height_beside(nearest) - track.jump_beside(nearest) - UNDER_ROAD;
         let around_road = road.lerp(
             road_height_field(&self.road_field, point),
             smoothstep(FLAT, FLAT + 25.0, distance),
@@ -3114,14 +3120,12 @@ pub mod tests {
                     continue;
                 }
                 for lateral in [-9.0, 0.0, 9.0] {
-                    // Where it banks raised, on supports, there is no road
-                    // past its walls: its inside wall stands on the floor.
+                    // There is no road past its walls: where it banks
+                    // raised, on supports, its inside wall stands on the
+                    // floor, and by a motocross track the ground past the
+                    // tape goes its own way.
                     let wall = track.wall_at(index);
-                    let lateral = if track.lift(index) > 0.0 {
-                        f32::clamp(lateral, -wall, wall)
-                    } else {
-                        lateral
-                    };
+                    let lateral = f32::clamp(lateral, -wall, wall);
                     let road = track.surface_point(index, lateral);
                     let ground = terrain.height(Vec2::new(road.x, road.z));
                     // Over a tunnel, the road rests on its rock.
@@ -3140,7 +3144,8 @@ pub mod tests {
                     // Where it banks raised, its outside stands on risers:
                     // the ground is under its inside, as it would lie level.
                     let level = track.surface_point(index, 0.0).y - track.lift(index);
-                    let under = road.y.min(level);
+                    // (Under a jump, that of the ground it was built on.)
+                    let under = road.y.min(level) - track.jump_at(index);
                     assert!(
                         ground > under - 0.4,
                         "hay un hueco bajo la carretera en {index} de {name}"

@@ -199,6 +199,10 @@ pub enum WallStyle {
     /// A low fence of weathered wooden posts and rails, as along the lanes
     /// of the countryside: the ground beyond it shows through.
     Fence,
+    /// Tape on wooden stakes, as along a motocross track: two bands of it,
+    /// in the two colours of the circuit's curbs. The ground beyond it shows
+    /// through.
+    Tape,
     /// A low concrete parapet, as along a dam's crest on its lake's side:
     /// the water shows over it, a little way down.
     Parapet,
@@ -319,7 +323,7 @@ pub struct Bridge {
     pub style: BridgeStyle,
     /// How high a wooden bridge's fence stands over its deck (m): most at
     /// 1.2 m, a boardwalk low over the water lower. The other bridges have
-    /// walls of their own, and leave it unused.
+    /// walls of their own (or buoys), and leave it unused.
     #[serde(default)]
     pub fence: f32,
 }
@@ -328,6 +332,12 @@ impl BridgeStyle {
     /// Whether it is of wood, old or new, with its own fence.
     pub fn wooden(self) -> bool {
         matches!(self, BridgeStyle::Wooden | BridgeStyle::OldWooden)
+    }
+
+    /// Whether the road is not drawn along it: a wooden one's planks are the
+    /// road, and over the water there is none.
+    pub fn bare(self) -> bool {
+        self.wooden() || self == BridgeStyle::Water
     }
 }
 
@@ -366,6 +376,11 @@ pub enum BridgeStyle {
     /// overhead, between barriers lit along their tops
     /// ([`WallStyle::Barrier`]).
     Skyway,
+    /// No bridge at all: the water itself, for bikes that hover, the lap a
+    /// little over it, between rows of buoys joined by a line of light, with
+    /// a beacon every so often (see `super::afloat`). The bikes raise spray
+    /// off it.
+    Water,
 }
 
 /// A dam across a gorge, as El Atazar's, with the road along its crest (a
@@ -712,6 +727,10 @@ pub enum Paving {
     /// each edge in the first colour of the circuit's curbs; no painted
     /// lines and no skid marks.
     Plates,
+    /// The beaten earth of a motocross track, rutted along where the bikes
+    /// ride, out to its walls: no painted lines, no curbs. It raises dust
+    /// of its kind.
+    Dirt(crate::track::Dust),
 }
 
 /// How a circuit's world is drawn.

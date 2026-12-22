@@ -79,3 +79,33 @@ mod tests {
         );
     }
 }
+
+/// A level motocross oval, its straights 400 m long and its walls 6 m from
+/// the middle, with `jumps` on it: for the tests of what flies.
+pub fn motocross_oval(jumps: &[crate::track::Jump]) -> crate::track::Layout {
+    crate::track::Layout {
+        control_points: Vec::leak(vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.0, -100.0),
+            Vec2::new(0.0, -200.0),
+            Vec2::new(0.0, -300.0),
+            Vec2::new(40.0, -340.0),
+            Vec2::new(80.0, -300.0),
+            Vec2::new(80.0, -200.0),
+            Vec2::new(80.0, -100.0),
+            Vec2::new(80.0, 0.0),
+            Vec2::new(80.0, 60.0),
+            Vec2::new(40.0, 100.0),
+            Vec2::new(0.0, 60.0),
+        ]),
+        elevation: &[(0.0, 0.0), (200.0, 0.0), (400.0, 0.0), (600.0, 0.0)],
+        banking: &[],
+        branches: &[],
+        narrows: &[],
+        recharges: &[],
+        pads: &[],
+        tubes: &[],
+        jumps: Vec::leak(jumps.to_vec()),
+        wall: 6.0,
+    }
+}

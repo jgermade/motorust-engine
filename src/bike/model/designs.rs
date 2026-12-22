@@ -110,9 +110,13 @@ impl Design {
 pub fn every(roster: &crate::bike::Roster) -> Vec<Design> {
     let mut designs = Design::BUILT_IN_CODE.to_vec();
     for entry in roster.iter() {
-        for design in [Some(entry.design()), entry.hover_design()]
-            .into_iter()
-            .flatten()
+        for design in [
+            Some(entry.design()),
+            entry.hover_design(),
+            entry.motocross_design(),
+        ]
+        .into_iter()
+        .flatten()
         {
             if !designs.contains(&design) {
                 designs.push(design);

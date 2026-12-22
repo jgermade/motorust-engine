@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::bike::curves::KeyboardMode;
-use crate::bike::{BikeState, BikeTuning, CrashState, Knock, LocalPlayer, Player};
+use crate::bike::{BikeState, BikeTuning, CrashState, Knock, LocalPlayer, Machines, Player};
 use crate::geometry::{approach, smoothstep, wrap_angle};
 use crate::lobby::{ControllerBinding, LocalPlayersConfig};
 use crate::menu::GameState;
@@ -44,6 +44,14 @@ const LOOK_HEIGHT: f32 = 1.0;
 /// Campo de visión vertical: parada .. a toda velocidad. Abrirlo con la
 /// velocidad exagera la sensación de rapidez.
 const FOV: Range<f32> = 1.05..1.35;
+/// How much wider still it opens flat out for bikes that are not road ones
+/// (rad): those that hover are twice as fast, those of motocross not as
+/// fast but nearer to what goes by; and while a boost drives a bike on.
+const HOVER_WIDER: f32 = 0.12;
+const MOTOCROSS_WIDER: f32 = 0.08;
+const BOOST_WIDER: f32 = 0.09;
+/// How fast it opens as a boost begins, and closes after it (1/s).
+const BOOST_WIDER_RESPONSE: f32 = 5.0;
 /// Rapidez con la que la cámara se pone detrás de la moto al girar (1/s).
 const YAW_RESPONSE: f32 = 5.0;
 /// Como si la cámara también tuviera inercia, se queda atrás al acelerar y se
@@ -145,6 +153,8 @@ struct ChaseCamera {
     yaw: Option<f32>,
     /// Distancia extra por la inercia (m).
     surge: f32,
+    /// How much wider it sees for a boost (rad, see [`BOOST_WIDER`]).
+    wider: f32,
     /// Hacia dónde mira respecto a la moto (rad, positivo a la izquierda),
     /// ya suavizado.
     look: f32,
@@ -629,6 +639,8 @@ fn follow_player(
         let speed_factor = (speed / tuning.max_speed).clamp(0.0, 1.0);
         let surge = (state.accel * SURGE_PER_ACCEL).clamp(SURGE.start, SURGE.end);
         chase.surge = approach(chase.surge, surge, SURGE_RESPONSE, dt);
+        let wider = if state.boost > 0.0 { BOOST_WIDER } else { 0.0 };
+        chase.wider = approach(chase.wider, wider, BOOST_WIDER_RESPONSE, dt);
         let distance = DISTANCE.start.lerp(DISTANCE.end, speed_factor) + chase.surge;
         // Round a loop the camera turns over with the bike, behind and above
         // it in its own frame; off it, it comes back upright.
@@ -664,9 +676,20 @@ fn follow_player(
         };
 
         if let Projection::Perspective(perspective) = projection.as_mut() {
-            perspective.fov = FOV.start.lerp(FOV.end, speed_factor);
+            perspective.fov = field_of_view(tuning.machines(), speed_factor) + chase.wider;
         }
     }
+}
+
+/// How wide the camera sees behind one of these `machines` at `share` of
+/// its top speed (rad).
+fn field_of_view(machines: Machines, share: f32) -> f32 {
+    let wider = match machines {
+        Machines::Road => 0.0,
+        Machines::Hover => HOVER_WIDER,
+        Machines::Motocross => MOTOCROSS_WIDER,
+    };
+    FOV.start.lerp(FOV.end + wider, share)
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -692,6 +715,20 @@ mod tests {
             up.dot(down).abs() < 1e-5 && up.z.abs() < 1e-5 && up.y > 0.9,
             "{up}"
         );
+    }
+
+    #[test]
+    fn the_faster_the_bike_seems_the_wider_the_camera_sees() {
+        let machines = [Machines::Road, Machines::Motocross, Machines::Hover];
+        for machines in machines {
+            // Stopped, all alike.
+            assert_eq!(field_of_view(machines, 0.0), FOV.start);
+        }
+        let [road, motocross, hover] = machines.map(|machines| field_of_view(machines, 1.0));
+        assert_eq!(road, FOV.end, "as it always was on the road");
+        assert!(road < motocross && motocross < hover);
+        // Never so wide that it bends the picture out of shape.
+        assert!(hover + BOOST_WIDER < 1.6);
     }
 
     #[test]

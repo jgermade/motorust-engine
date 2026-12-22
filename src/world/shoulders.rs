@@ -8,7 +8,7 @@
 use bevy::prelude::*;
 
 use super::cavern::stone_at;
-use super::scenery::{FlowerKind, Scenery, Soil, Stone};
+use super::scenery::{BridgeStyle, FlowerKind, Scenery, Soil, Stone};
 use super::terrain::{Ground, Terrain};
 use crate::track::{CURB_WIDTH, Dust, Surface, Track};
 
@@ -51,12 +51,21 @@ fn road_shoulders(
             // tunnels are its excavation, which the branches through it share.
             let tunnel = scenery.tunnels.iter().any(in_span);
             let excavation = tunnel && scenery.excavation().is_some();
-            // A way off a skyway, where it is apart from it, is one too.
+            let on = |wanted: BridgeStyle| {
+                scenery
+                    .bridges
+                    .iter()
+                    .any(|bridge| bridge.style == wanted && in_span(&bridge.span))
+            };
+            // Over the water there is nothing else, from wall to wall.
+            if road == 0 && on(BridgeStyle::Water) {
+                return [Surface::Water; 2];
+            }
+            // A way off a skyway, or off the water, where it is apart from
+            // it, is a skyway too.
             let skyway = road > 0
                 && line.apart_at(index) >= 1.0
-                && scenery.bridges.iter().any(|bridge| {
-                    bridge.style == super::scenery::BridgeStyle::Skyway && in_span(&bridge.span)
-                });
+                && (on(BridgeStyle::Skyway) || on(BridgeStyle::Water));
             let paved = skyway
                 || road == 0
                     && ((tunnel && !excavation)
@@ -180,7 +189,11 @@ pub mod tests {
     ) {
         for circuit in circuits.iter() {
             let (track, scenery, shoulders) = shoulders_of(circuits, circuit.name);
-            let spans = scenery.bridges.iter().map(|bridge| bridge.span).chain(
+            let decks = scenery
+                .bridges
+                .iter()
+                .filter(|bridge| bridge.style != BridgeStyle::Water);
+            let spans = decks.map(|bridge| bridge.span).chain(
                 scenery
                     .tunnels
                     .iter()

@@ -2,6 +2,7 @@
 //! la bordea y el decorado de la pista elegida ([`crate::circuits`]), bajo
 //! un cielo de verano. Al cambiar de pista se vuelve a construir.
 
+mod afloat;
 mod boosters;
 pub mod cavern;
 pub mod dam;
@@ -201,6 +202,8 @@ struct Roadsides(HashMap<usize, Roadside>);
 struct Roadside {
     edges: Vec<Vec<[f32; 2]>>,
     shoulders: Vec<Vec<[Surface; 2]>>,
+    /// What the road itself is made of (see [`Track::set_road_surface`]).
+    road: Surface,
 }
 
 impl Roadside {
@@ -208,6 +211,7 @@ impl Roadside {
     fn apply(&self, track: &mut Track) {
         track.set_edges(self.edges.clone());
         track.set_shoulders(self.shoulders.clone());
+        track.set_road_surface(self.road);
     }
 }
 
@@ -321,6 +325,10 @@ fn prepare(
     let roadside = Roadside {
         edges: terrain.track_edges(&track),
         shoulders: shoulders::track_shoulders(&track, &terrain, scenery),
+        road: match scenery.paving {
+            scenery::Paving::Dirt(dust) => Surface::Trail(dust),
+            _ => Surface::Asphalt,
+        },
     };
     let mut pieces = road::road_pieces(&track, &terrain, scenery, textures);
     let (structures, lamps, tops) =

@@ -1,7 +1,8 @@
 //! What the wheels of a bike throw up off the road: grass blades and clumps
-//! of soil on grass, and a cloud of dust of the ground's colour on bare
-//! earth, sand or gravel (see [`Surface`]). On the concrete of a tunnel or
-//! the deck of a bridge nothing flies.
+//! of soil on grass, a cloud of dust of the ground's colour on bare earth,
+//! sand or gravel, a motocross track's road too (see [`Surface`]), and, off
+//! the water a bike that hovers rides over, a wake of spray. On the concrete
+//! of a tunnel or the deck of a bridge nothing flies.
 //!
 //! Higher bike speeds kick up more of it, backwards and upwards from the
 //! rear wheel, providing clear visual feedback for loss of speed and
@@ -28,8 +29,16 @@ pub struct GrassKickup {
     pub accumulator: f32,
 }
 
+/// What a [`DustPuff`] is of.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Puff {
+    Dust(Dust),
+    /// Water thrown up: it falls back, as dust does not.
+    Spray,
+}
+
 /// A puff of dust raised by a wheel: it swells and thins out as it hangs
-/// in the air.
+/// in the air; or of spray, which falls back to the water.
 #[derive(Component, Debug, Clone)]
 pub struct DustPuff {
     pub velocity: Vec3,
@@ -38,7 +47,7 @@ pub struct DustPuff {
     pub max_lifetime: f32,
     /// How wide it starts and how wide it ends up (m).
     pub size: (f32, f32),
-    pub dust: Dust,
+    pub puff: Puff,
     /// Its material now (see [`DustAssets::material`]).
     pub level: usize,
 }
@@ -54,20 +63,35 @@ const DUST_RATE: f32 = 0.85;
 /// at first, at least.
 const DUST_CARRY: f32 = 0.45;
 
-/// The colour of each kind of dust (sRGB), a little lighter than the
-/// ground it comes off, as dust in the air is.
-fn dust_color(dust: Dust) -> Color {
-    match dust {
-        Dust::Sand => Color::srgb(0.92, 0.87, 0.74),
-        Dust::Earth => Color::srgb(0.7, 0.57, 0.43),
-        Dust::Desert => Color::srgb(0.92, 0.7, 0.55),
-        Dust::Slate => Color::srgb(0.55, 0.54, 0.55),
+/// How many puffs of spray a bike raises per second for each m/s of speed,
+/// how hard they fall (m/s²), and how much of their light is their own: the
+/// spray catches the lights of the bike that raises it, at night too.
+const SPRAY_RATE: f32 = 0.7;
+const SPRAY_FALL: f32 = 11.0;
+const SPRAY_GLOW: f32 = 0.45;
+
+/// The colour of each kind of puff (sRGB): dust a little lighter than the
+/// ground it comes off, as dust in the air is; spray, white with a touch of
+/// the water's blue.
+fn puff_color(puff: Puff) -> Color {
+    match puff {
+        Puff::Dust(Dust::Sand) => Color::srgb(0.92, 0.87, 0.74),
+        Puff::Dust(Dust::Earth) => Color::srgb(0.7, 0.57, 0.43),
+        Puff::Dust(Dust::Desert) => Color::srgb(0.92, 0.7, 0.55),
+        Puff::Dust(Dust::Slate) => Color::srgb(0.55, 0.54, 0.55),
+        Puff::Spray => Color::srgb(0.86, 0.94, 1.0),
     }
 }
 
-const DUSTS: [Dust; 4] = [Dust::Sand, Dust::Earth, Dust::Desert, Dust::Slate];
+const PUFFS: [Puff; 5] = [
+    Puff::Dust(Dust::Sand),
+    Puff::Dust(Dust::Earth),
+    Puff::Dust(Dust::Desert),
+    Puff::Dust(Dust::Slate),
+    Puff::Spray,
+];
 
-/// The shared mesh of the puffs and their materials: one per kind of dust
+/// The shared mesh of the puffs and their materials: one per kind of puff
 /// and step of transparency.
 #[derive(Resource)]
 pub struct DustAssets {
@@ -76,13 +100,13 @@ pub struct DustAssets {
 }
 
 impl DustAssets {
-    /// The material of `dust` at transparency step `level` (0 the
+    /// The material of `puff` at transparency step `level` (0 the
     /// thickest).
-    pub fn material(&self, dust: Dust, level: usize) -> Handle<StandardMaterial> {
-        let kind = DUSTS
+    pub fn material(&self, puff: Puff, level: usize) -> Handle<StandardMaterial> {
+        let kind = PUFFS
             .iter()
-            .position(|&d| d == dust)
-            .expect("every dust has its materials");
+            .position(|&p| p == puff)
+            .expect("every puff has its materials");
         self.materials[kind][level.min(DUST_LEVELS - 1)].clone()
     }
 }
@@ -92,19 +116,23 @@ impl FromWorld for DustAssets {
         let mesh = world.resource_mut::<Assets<Mesh>>().add(puff_mesh());
         let texture = world.resource_mut::<Assets<Image>>().add(puff_image());
         let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
-        let materials = DUSTS
+        let materials = PUFFS
             .iter()
-            .map(|&dust| {
+            .map(|&puff| {
                 (0..DUST_LEVELS)
                     .map(|level| {
                         let alpha = DUST_OPACITY * dust_alpha(level);
-                        let color = dust_color(dust);
+                        let color = puff_color(puff);
+                        let glow = match puff {
+                            Puff::Dust(_) => 0.25,
+                            Puff::Spray => SPRAY_GLOW,
+                        };
                         materials.add(StandardMaterial {
                             base_color: color.with_alpha(alpha),
                             base_color_texture: Some(texture.clone()),
                             // Dust in the air scatters the light: it glows
                             // a little even in the shade.
-                            emissive: color.to_linear() * 0.25,
+                            emissive: color.to_linear() * glow,
                             alpha_mode: AlphaMode::Blend,
                             perceptual_roughness: 1.0,
                             reflectance: 0.0,
@@ -388,10 +416,21 @@ pub fn kick_up_grass(
 
         let nearest = track.nearest_at(state.position, state.elevation);
         let surface = track.surface_beside(&nearest);
-        if let Surface::Dirt(dust) = surface {
+        if let Surface::Dirt(dust) | Surface::Trail(dust) = surface {
             raise_dust(
                 state,
                 dust,
+                &mut kickup,
+                dt,
+                &mut random,
+                &dust_assets,
+                &mut commands,
+            );
+            continue;
+        }
+        if surface == Surface::Water {
+            raise_spray(
+                state,
                 &mut kickup,
                 dt,
                 &mut random,
@@ -502,7 +541,7 @@ fn raise_dust(
         let start = 0.5 + 0.25 * random();
         commands.spawn((
             Mesh3d(assets.mesh.clone()),
-            MeshMaterial3d(assets.material(dust, DUST_LEVELS - 1)),
+            MeshMaterial3d(assets.material(Puff::Dust(dust), DUST_LEVELS - 1)),
             Transform::from_translation(spawn)
                 .with_rotation(Quat::from_rotation_y(random() * TAU))
                 .with_scale(Vec3::splat(start)),
@@ -514,7 +553,62 @@ fn raise_dust(
                 lifetime: 0.0,
                 max_lifetime: 0.9 + 0.7 * random(),
                 size: (start, grown),
-                dust,
+                puff: Puff::Dust(dust),
+                level: DUST_LEVELS - 1,
+            },
+            DespawnOnExit(GameState::Race),
+        ));
+    }
+}
+
+/// Throws up the wake of a bike that hovers over the water: a sheet of spray
+/// out and up either side of it, and a plume behind.
+fn raise_spray(
+    state: &BikeState,
+    kickup: &mut GrassKickup,
+    dt: f32,
+    random: &mut impl FnMut() -> f32,
+    assets: &DustAssets,
+    commands: &mut Commands,
+) {
+    kickup.accumulator += state.speed * SPRAY_RATE * dt;
+    let ahead = forward(state.heading);
+    let ahead_3d = Vec3::new(ahead.x, 0.0, ahead.y);
+    let right_3d = Vec3::new(-ahead.y, 0.0, ahead.x);
+    while kickup.accumulator >= 1.0 {
+        kickup.accumulator -= 1.0;
+        let side = if random() < 0.5 { -1.0 } else { 1.0 };
+        // One in three behind it, the others out to its sides.
+        let plume = random() < 0.33;
+        // Spread along what it covers in a frame, not all from one place.
+        let back = -0.9 - state.speed * dt * random();
+        let origin = state.position + ahead * back + ahead.perp() * side * 0.35;
+        let spawn = to_world(origin, state.elevation + 0.1);
+        let strength = (state.speed / 60.0).clamp(0.3, 2.0);
+        let (out, up) = if plume {
+            (0.8 * random(), 3.0 + 2.5 * random())
+        } else {
+            (3.0 + 4.0 * random(), 1.4 + 1.8 * random())
+        };
+        let velocity = ahead_3d * state.speed * (0.15 + 0.2 * random())
+            + right_3d * side * out * strength
+            + Vec3::Y * up * strength.sqrt();
+        let start = 0.35 + 0.25 * random();
+        commands.spawn((
+            Mesh3d(assets.mesh.clone()),
+            MeshMaterial3d(assets.material(Puff::Spray, DUST_LEVELS - 1)),
+            Transform::from_translation(spawn)
+                .with_rotation(Quat::from_rotation_y(random() * TAU))
+                .with_scale(Vec3::splat(start)),
+            Visibility::default(),
+            NotShadowCaster,
+            DustPuff {
+                velocity,
+                spin: (random() - 0.5) * 2.0,
+                lifetime: 0.0,
+                max_lifetime: 0.5 + 0.4 * random(),
+                size: (start, 1.3 + 1.1 * random()),
+                puff: Puff::Spray,
                 level: DUST_LEVELS - 1,
             },
             DespawnOnExit(GameState::Race),
@@ -561,14 +655,18 @@ pub fn update_dust_puffs(
         transform.rotate_y(puff.spin * dt);
         let drag = (1.0 - 2.4 * dt).max(0.0);
         puff.velocity *= drag;
-        puff.velocity.y -= 0.4 * dt;
+        puff.velocity.y -= dt
+            * match puff.puff {
+                Puff::Dust(_) => 0.4,
+                Puff::Spray => SPRAY_FALL,
+            };
 
         let progress = puff.lifetime / puff.max_lifetime;
         transform.scale = Vec3::splat(puff_size(progress, puff.size));
         let level = dust_level(puff_opacity(progress));
         if level != puff.level {
             puff.level = level;
-            material.0 = assets.material(puff.dust, level);
+            material.0 = assets.material(puff.puff, level);
         }
     }
 }

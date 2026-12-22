@@ -155,10 +155,11 @@ fn spawn_showcase(
     (circuits, current): (Res<Circuits>, Res<CurrentCircuit>),
 ) {
     // Those that hover, where the circuit's bikes do.
-    let hover = circuits.get(*current).hover;
+    let machines = circuits.get(*current).machines();
+    let hover = machines == crate::bike::Machines::Hover;
     for (index, entry) in roster.iter().enumerate() {
         let state = BikeState::parked_on(&track, track.grid_slot(index)).standing(hover);
-        let bike = assets.spawn(&mut commands, entry, state, hover);
+        let bike = assets.spawn(&mut commands, entry, state, machines);
         commands
             .entity(bike)
             .insert((Showcase(index), DespawnOnExit(GameState::Select)));

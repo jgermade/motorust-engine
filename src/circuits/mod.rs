@@ -7,6 +7,7 @@ pub mod reload;
 use bevy::prelude::*;
 use serde::Deserialize;
 
+use crate::bike::Machines;
 use crate::content;
 use crate::locale::Language;
 use crate::track::Layout;
@@ -47,6 +48,13 @@ pub struct Circuit {
     /// [`crate::bike::BikeTuning::hover`]).
     #[serde(default)]
     pub hover: bool,
+    /// Whether it is a motocross track, ridden on motocross bikes: each of
+    /// the roster is then the one of its made for it, if it has one (see
+    /// [`crate::bike::Entry::design_on`]), slower and turning tighter, and
+    /// flying further off a jump (see
+    /// [`crate::bike::BikeTuning::motocross`]). Its bikes do not hover too.
+    #[serde(default)]
+    pub motocross: bool,
     pub layout: Layout,
     pub scenery: Scenery,
 }
@@ -89,6 +97,15 @@ pub struct Song {
 }
 
 impl Circuit {
+    /// What its bikes are.
+    pub fn machines(&self) -> Machines {
+        match (self.hover, self.motocross) {
+            (true, _) => Machines::Hover,
+            (_, true) => Machines::Motocross,
+            _ => Machines::Road,
+        }
+    }
+
     pub fn name(&self, lang: Language) -> &'static str {
         match lang {
             Language::Spanish => self.name,
@@ -228,6 +245,11 @@ impl Circuits {
                 let edited = edited.filter(|edited| edited.index == index);
                 let text = edited.and_then(|edited| edited.text).unwrap_or(text);
                 let mut circuit: Circuit = data::parse(path, text)?;
+                if circuit.hover && circuit.motocross {
+                    return Err(format!(
+                        "{path}: its bikes hover or are motocross ones, not both"
+                    ));
+                }
                 circuit.scenery.sculpt = match edited.and_then(|edited| edited.sculpt) {
                     Some(sculpt) => Some(sculpt),
                     None => sculpt_of(path)?,

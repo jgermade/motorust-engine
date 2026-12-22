@@ -6,6 +6,8 @@ use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
 };
 
+mod dirt;
+
 use super::Assets3d;
 use super::lettering::sign_image;
 use super::quads::MeshBuilder;
@@ -489,14 +491,17 @@ pub fn road_pieces(
     spawn(finish_line(track), checkered());
 
     // Parrilla de salida con cajones pintados para las motos.
-    spawn(
-        starting_grid(track),
-        StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.6,
-            ..default()
-        },
-    );
+    // (None on earth, which takes no paint.)
+    if !matches!(scenery.paving, Paving::Dirt(_)) {
+        spawn(
+            starting_grid(track),
+            StandardMaterial {
+                base_color: Color::WHITE,
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+        );
+    }
 
     // Huellas de derrape y frenada en las curvas para dar dinamismo al asfalto
     // (not on a toy's clean plastic, indoors).
@@ -671,13 +676,12 @@ fn spawn_surface(
     let half = line.half_width();
     // On a wooden bridge the planks are the road (see `structures`): no
     // asphalt or paint under them, which would show past a fence narrower
-    // than the road.
+    // than the road. Nor over the water, where there is no road.
     let lap = road.track.lap_length();
     let planked = |index: usize| {
         road.number == 0
             && scenery.bridges.iter().any(|bridge| {
-                bridge.style.wooden()
-                    && bridge.span.contains(index as f32 * line.step_length(), lap)
+                bridge.style.bare() && bridge.span.contains(index as f32 * line.step_length(), lap)
             })
     };
     // The asphalt, except where it lies under the lap's.
@@ -686,8 +690,34 @@ fn spawn_surface(
     let indoors = scenery.soil == Soil::Floor;
     let arcade = scenery.look.voxel_size().is_some() && !indoors;
     let plated = scenery.paving == Paving::Plates && !indoors;
+    let earthen = match scenery.paving {
+        Paving::Dirt(dust) if !indoors => Some(dust),
+        _ => None,
+    };
     if indoors {
         spawn_toy_tracks(spawn, road, scenery, textures);
+    } else if let Some(dust) = earthen {
+        // Beaten earth from wall to wall, and the flanks of its jumps.
+        let sand = textures.ground_colors.sand;
+        let ground = || StandardMaterial {
+            base_color_texture: Some(textures.sand.clone()),
+            perceptual_roughness: 0.95,
+            reflectance: 0.15,
+            ..default()
+        };
+        let shown = |index: usize| {
+            let corners = [
+                line.offset_point(index, -half),
+                line.offset_point(index + 1, -half),
+                line.offset_point(index + 1, half),
+                line.offset_point(index, half),
+            ];
+            (road.number == 0 || !covered(index, corners)) && !planked(index)
+        };
+        spawn(dirt::earth(road, dust, sand, shown), ground());
+        if let Some(flanks) = dirt::flanks(road, dust, sand) {
+            spawn(flanks, ground());
+        }
     } else if plated {
         let shown = |index: usize, corners| {
             (road.number == 0 || !covered(index, corners)) && !planked(index)
@@ -924,7 +954,8 @@ fn spawn_surface(
         !road.on_other_asphalt(middle, index)
     };
     let white = |index, corners| {
-        (clear(index, corners) && !planked(index) && !indoors && !plated).then_some(Color::WHITE)
+        (clear(index, corners) && !planked(index) && !indoors && !plated && earthen.is_none())
+            .then_some(Color::WHITE)
     };
     let edge = half - EDGE_LINE_INSET;
     spawn(
@@ -944,6 +975,7 @@ fn spawn_surface(
             && !planked(index)
             && !indoors
             && !plated
+            && earthen.is_none()
             && wide(index)
             && wide(index + 1))
         .then_some(Color::WHITE)
@@ -962,6 +994,7 @@ fn spawn_surface(
             false => index % 2,
         };
         ((arcade || has_curbs(road, index))
+            && earthen.is_none()
             && clear(index, corners)
             && !planked(index)
             && toy.is_none_or(|style| style == BridgeStyle::SlotTrack))
@@ -1102,6 +1135,18 @@ fn spawn_surface(
             spawn(strip, light_strip(scenery.curbs[0]));
         }
     }
+    // Tape on stakes, in the circuit's two curb colours.
+    if let Some(mesh) = tape(road, scenery.curbs, |index, side| {
+        style(index, side) == Some(WallStyle::Tape)
+    }) {
+        spawn(
+            mesh,
+            StandardMaterial {
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+        );
+    }
     // The see-through ones: the seafront's painted railing, a shrine's
     // lacquered fence, a wooden fence along a lane.
     for (wanted, color, roughness) in [
@@ -1236,7 +1281,8 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             BridgeStyle::Wooden | BridgeStyle::OldWooden => None,
             // A toy track's own borders.
             BridgeStyle::Skyway => Some(WallStyle::Barrier),
-            BridgeStyle::Tube => None,
+            // Over the water, its buoys (see `super::afloat`).
+            BridgeStyle::Tube | BridgeStyle::Water => None,
             BridgeStyle::SlotTrack => Some(WallStyle::SlotBorder),
             BridgeStyle::OrangeTrack => Some(WallStyle::OrangeEdge),
             BridgeStyle::Slide => Some(WallStyle::ChuteSide),
@@ -1517,6 +1563,7 @@ fn profile(style: WallStyle) -> Profile {
         | WallStyle::Railing
         | WallStyle::ShrineFence
         | WallStyle::Fence
+        | WallStyle::Tape
         | WallStyle::Blocks
         | WallStyle::Bricks => (
             &[
@@ -1961,6 +2008,57 @@ fn railing(road: Road, color: Color, wanted: impl Fn(usize, Side) -> bool) -> Op
             if shows(next) {
                 for height in [RAILING_HEIGHT, RAILING_HEIGHT * 0.55] {
                     mesh.beam(at(index, height), at(next, height), 0.08, 0.08, color);
+                }
+            }
+        }
+    }
+    (!mesh.is_empty()).then(|| mesh.build())
+}
+
+/// The tape along a motocross track (see [`WallStyle::Tape`]): how high its
+/// stakes stand and its two bands run, how wide a band and thick a stake
+/// is (m), and a stake every so many points of the lap.
+const STAKE_HEIGHT: f32 = 1.05;
+const TAPE_HEIGHTS: [f32; 2] = [0.98, 0.55];
+const TAPE_WIDTH: f32 = 0.09;
+const STAKE: f32 = 0.05;
+const STAKE_EVERY: usize = 2;
+
+/// Two bands of tape on wooden stakes along each side of `road` where
+/// `wanted`, piece after piece in one of `colors` and the other.
+fn tape(road: Road, colors: [Color; 2], wanted: impl Fn(usize, Side) -> bool) -> Option<Mesh> {
+    let line = road.line();
+    let count = line.sample_count();
+    let mut mesh = MeshBuilder::default();
+    for side in [Side::Left, Side::Right] {
+        let at = |index: usize, height: f32| {
+            let index = index % count;
+            let lateral = side.sign() * (line.wall_at(index) + 0.2);
+            road.surface_point(index, lateral) + Vec3::Y * (SURFACE_Y + height)
+        };
+        // As a railing: none where another road runs over its line.
+        let shows = |index: usize| {
+            let index = index % count;
+            let post = line.offset_point(index, side.sign() * (line.wall_at(index) + 0.2));
+            wanted(index, side) && !road.between_other_walls(post, index)
+        };
+        for index in 0..line.segment_count() {
+            if !shows(index) {
+                continue;
+            }
+            if index % STAKE_EVERY == 0 {
+                mesh.beam(
+                    at(index, -0.4),
+                    at(index, STAKE_HEIGHT),
+                    STAKE,
+                    STAKE,
+                    FENCE_WOOD,
+                );
+            }
+            if shows(index + 1) {
+                for height in TAPE_HEIGHTS {
+                    let (a, b) = (at(index, height), at(index + 1, height));
+                    mesh.beam(a, b, 0.012, TAPE_WIDTH, colors[index % 2]);
                 }
             }
         }
@@ -2470,7 +2568,7 @@ pub mod tests {
                         assert_eq!(wall, Some(WallStyle::Concrete))
                     }
                     BridgeStyle::Skyway => assert_eq!(wall, Some(WallStyle::Barrier)),
-                    BridgeStyle::Tube => assert_eq!(wall, None),
+                    BridgeStyle::Tube | BridgeStyle::Water => assert_eq!(wall, None),
                     // A dam's crest: a low parapet over the lake, a barrier
                     // over the drop on the other side.
                     BridgeStyle::Dam => {
@@ -2576,6 +2674,7 @@ pub mod tests {
             branches: &[],
             narrows: &[],
             recharges: &[],
+            jumps: &[],
             pads: Vec::leak(vec![pad]),
             tubes: &[],
             wall: demo.wall,

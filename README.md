@@ -138,6 +138,21 @@ come.
 | `web/build.sh` | Builds the web version of the demo into a folder ready to be served (`dist/web` by default): the page (`web/index.html`), the `.wasm` and the JavaScript that loads it. Needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli` at `Cargo.lock`'s version of `wasm-bindgen`. |
 | `tools/web_pack.py` | Writes the content packs' files for a web build apart from the `.wasm` (which has none built in, see `src/content.rs`): `content.pack`, every file the packs list, laid one over the other, which the page downloads and hands to the game (`unpack` reads it), and the songs loose in `content/`, which the asset server fetches when one plays. `python3 tools/web_pack.py OUT GAME_ASSETS... ENGINE_ASSETS`. Needs Python 3 alone. |
 | `tools/circuit_layout.py` | Works a circuit's lap out from its file (`assets/circuits/NAME.ron`) as `src/track.rs` does (the centre line and the height profile), draws it from above and its profile, and reports its length, its tightest bend, its steepest grade and the crests the bike takes off over, against the limits the tests set. Needs numpy (and matplotlib for the pictures). |
+| `tools/ride_report.py` | Reads the ride logs (below) and tells, for each track, how fast it was ridden, where the riders fell, hit a wall or crawled, the bends that cost most speed, the flights, the frames that came late, and each moment the player marked with the seconds before it. `python3 tools/ride_report.py [LOG or FOLDER]... [--track NAME] [--last]`; with nothing said, the logs in the game's own folder. Needs Python 3 alone. |
+
+## The ride log
+
+While Options > Graphics > Performance log is on, each session also writes
+how its races were ridden to a file of its own, `*.ride.log`, in the same
+folder (`src/ride_log.rs`): where each player's bike was ten times a second,
+and every bend, flight, hit, fall, slow stretch, late frame and lap. **B, or
+the right stick pressed in, marks a moment that feels wrong**: a number shows
+on screen, and the report tells what was going on in the seconds before it.
+Nothing leaves the computer.
+
+A new track can be measured before anybody rides it: a rival rides each
+circuit alone and its lap is told in the same terms by
+`every_track_is_ridden_fast_on` (`cargo test ridden_fast -- --nocapture`).
 
 ## Builds and releases
 

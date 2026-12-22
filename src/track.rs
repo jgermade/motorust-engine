@@ -51,10 +51,15 @@ pub struct Layout {
     /// of (see [`Tube`]): none if left out.
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub tubes: &'static [Tube],
+    /// Jumps on the lap, of earth built up over the road (see [`Jump`]):
+    /// none if left out.
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub jumps: &'static [Jump],
     /// How far the walls stand from the centre line where nothing closes
     /// them in (m): [`WALL_DISTANCE`] on most tracks, less on a narrow one,
     /// whose asphalt is as much narrower (half a metre short of them, as
-    /// where they close in, see [`Narrowing`]).
+    /// where they close in, see [`Narrowing`]), and more on one for faster
+    /// bikes, whose asphalt, and that of the ways off it, is as much wider.
     pub wall: f32,
 }
 
@@ -120,6 +125,73 @@ pub struct SpeedPad {
 pub struct Recharge {
     pub from: f32,
     pub to: f32,
+}
+
+/// A jump of a motocross track: a mound of earth built up over the road, all
+/// across it, over the height [`Layout::elevation`] gives it. From `along`
+/// metres from the finish line it climbs for `up` metres to `height`, ever
+/// steeper, so that the bikes leave it at its lip; runs level for `top`
+/// metres (a table; none, a peak); and comes down over `down` metres,
+/// steepest just past the top, for them to land on. With a `count`, that
+/// many alike one after the other, one every `every` metres from the start
+/// of one to the start of the next: a double, a triple, whoops.
+///
+/// The ground beside the road does not climb with it: the mound has flanks
+/// down to it (see `crate::world::road`).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jump {
+    pub along: f32,
+    pub height: f32,
+    pub up: f32,
+    #[serde(default)]
+    pub top: f32,
+    pub down: f32,
+    #[serde(default = "single")]
+    pub count: usize,
+    #[serde(default)]
+    pub every: f32,
+}
+
+/// A [`Jump`]'s `count` where a circuit's file leaves it out.
+fn single() -> usize {
+    1
+}
+
+/// How much steeper a jump's ramps are at the top than on average: how high
+/// they are goes as the share of the way up them to this power.
+const RAMP_CURVE: f32 = 1.35;
+
+impl Jump {
+    /// How long one of it is (m).
+    pub fn length(&self) -> f32 {
+        self.up + self.top + self.down
+    }
+
+    /// How steep it is at its lip, the steepest it is going up, and just
+    /// past its top, going down (rise over run, both positive).
+    pub fn steepest(&self) -> (f32, f32) {
+        let at = |run: f32| RAMP_CURVE * self.height / run.max(1e-3);
+        (at(self.up), at(self.down))
+    }
+
+    /// How high it stands over the road `along` metres from the finish line
+    /// of a lap `lap` metres long (m): nought off it.
+    pub fn height_at(&self, along: f32, lap: f32) -> f32 {
+        (0..self.count)
+            .map(|k| {
+                let into = (along - self.along - k as f32 * self.every).rem_euclid(lap);
+                let share = if into < self.up {
+                    into / self.up
+                } else if into <= self.up + self.top {
+                    1.0
+                } else {
+                    (self.length() - into).max(0.0) / self.down
+                };
+                self.height * share.powf(RAMP_CURVE)
+            })
+            .fold(0.0, f32::max)
+    }
 }
 
 /// How long and how wide a speed pad is (m).
@@ -290,6 +362,13 @@ const GRID_LANES: [f32; 3] = [4.5, 0.0, -4.5];
 
 /// Half the width of the asphalt of a road off the lap (m).
 const SIDE_HALF_WIDTH: f32 = 5.0;
+
+/// How many times as wide as most a track is whose walls stand `wall`
+/// metres from its middle: 1 at least (a narrow one's asphalt is as wide as
+/// fits between its walls).
+fn wideness(wall: f32) -> f32 {
+    (wall / WALL_DISTANCE).max(1.0)
+}
 /// While a road off the lap shares the road between the lap's walls, it
 /// lies on the lap's surface, with its height and its banking. From twice
 /// as far from the lap's centre line as the lap's walls, where their walls
@@ -339,6 +418,12 @@ pub enum Surface {
     /// as firm as the road, so it neither slows the bike down nor throws
     /// anything up.
     Paved,
+    /// The beaten earth of a motocross track's road: as firm as asphalt to
+    /// its bikes, whose wheels raise its dust.
+    Trail(Dust),
+    /// Water, from wall to wall, for bikes that hover: it holds them as the
+    /// road does, and they raise spray off it.
+    Water,
 }
 
 impl Surface {
@@ -350,7 +435,7 @@ impl Surface {
 }
 
 /// What the dirt beside a road is, which gives its dust its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub enum Dust {
     /// Pale sand of a beach, or limestone grit.
     Sand,
@@ -411,6 +496,13 @@ pub struct Track {
     /// centre line: one over the radius it curls with (1/m), nought where
     /// it lies as a road (see [`Tube`]). Empty: nowhere.
     roll: Vec<f32>,
+    /// How high the jumps stand over the road at each point of the centre
+    /// line (m, see [`Jump`]), in its [`Self::elevation`] already. Empty:
+    /// none.
+    jumps: Vec<f32>,
+    /// What the road itself is made of, off its shoulders: asphalt, or a
+    /// motocross track's earth (see [`Self::set_road_surface`]).
+    road_surface: Surface,
     /// The speed pads on the lap (see [`SpeedPad`]).
     pads: Vec<SpeedPad>,
     /// The stretches of the lap that fill the nitro (see [`Recharge`]).
@@ -752,7 +844,8 @@ impl Track {
             raised: Vec::new(),
             grip: Vec::new(),
             level: Vec::new(),
-            half_width: (TRACK_WIDTH / 2.0).min(layout.wall - NARROW_MARGIN),
+            half_width: (TRACK_WIDTH / 2.0 * wideness(layout.wall))
+                .min(layout.wall - NARROW_MARGIN),
             step: 0.0,
             edges: Vec::new(),
             shoulders: Vec::new(),
@@ -760,6 +853,8 @@ impl Track {
             walls: Vec::new(),
             wall: layout.wall,
             roll: Vec::new(),
+            jumps: Vec::new(),
+            road_surface: Surface::Asphalt,
             pads: Vec::new(),
             recharges: Vec::new(),
             lap_along: Vec::new(),
@@ -777,6 +872,20 @@ impl Track {
         track.elevation = (0..n)
             .map(|i| BASE_ELEVATION + profile_height(layout.elevation, lap, i as f32 * step))
             .collect();
+        if !layout.jumps.is_empty() {
+            track.jumps = (0..n)
+                .map(|i| {
+                    layout
+                        .jumps
+                        .iter()
+                        .map(|jump| jump.height_at(i as f32 * step, lap))
+                        .fold(0.0, f32::max)
+                })
+                .collect();
+            for (elevation, jump) in track.elevation.iter_mut().zip(&track.jumps) {
+                *elevation += jump;
+            }
+        }
         let factor = |j: usize| {
             let along = (j % n) as f32 * step;
             layout
@@ -827,7 +936,8 @@ impl Track {
                 .collect();
         }
         // On a lap that banks raised anywhere (a toy track's banked curves,
-        // on supports), the bank comes to its most softly instead of
+        // on supports) or more steeply than a road may (an anti-gravity
+        // circuit's bends, a motocross track's berms), the bank comes to its most softly instead of
         // stopping dead at it, and is eased over as many points again, all
         // round (or where its kinds of banking meet it would jump): else its
         // outside rises and falls in kinks, felt as bumps off the middle of
@@ -851,7 +961,7 @@ impl Track {
         if (0..n).any(|i| grip(i) != 1.0) {
             track.grip = (0..n).map(grip).collect();
         }
-        if (0..n).any(raised_at) {
+        if (0..n).any(|i| raised_at(i) || steep(i) > 1.0) {
             // (Where it grips harder, it may bank as much more steeply.)
             let soft: Vec<f32> = (0..n)
                 .map(|i| {
@@ -859,7 +969,7 @@ impl Track {
                     let count = window.clone().count() as f32;
                     let curvature =
                         window.map(|j| track.curvature(j) * factor(j)).sum::<f32>() / count;
-                    let most = MAX_BANK * grip(i);
+                    let most = MAX_BANK * grip(i).max(steep(i));
                     most * (curvature * BANK_PER_CURVATURE / most).tanh()
                 })
                 .collect();
@@ -1034,7 +1144,10 @@ impl Track {
             raised: Vec::new(),
             grip: Vec::new(),
             level: Vec::new(),
-            half_width: SIDE_HALF_WIDTH,
+            half_width: match toward {
+                Some(_) => SIDE_HALF_WIDTH,
+                None => SIDE_HALF_WIDTH * wideness(self.wall),
+            },
             step,
             edges: Vec::new(),
             shoulders: Vec::new(),
@@ -1042,6 +1155,8 @@ impl Track {
             walls: Vec::new(),
             wall: self.wall,
             roll: Vec::new(),
+            jumps: Vec::new(),
+            road_surface: Surface::Asphalt,
             pads: Vec::new(),
             recharges: Vec::new(),
             lap_along: Vec::new(),
@@ -1129,7 +1244,8 @@ impl Track {
                         let (next, t) = ((k + 1) % laps, along.fract());
                         let elevation = self.elevation[k].lerp(self.elevation[next], t);
                         let bank = self.bank[k].lerp(self.bank[next], t);
-                        let lateral = on_lap[i].lateral.clamp(-WALL_DISTANCE, WALL_DISTANCE);
+                        let most = self.wall.max(WALL_DISTANCE);
+                        let lateral = on_lap[i].lateral.clamp(-most, most);
                         let beside = elevation - lateral * bank.tan();
                         let counted = counts_as(i as f32 * step) / self.step;
                         let k = counted.floor() as usize % laps;
@@ -1175,7 +1291,10 @@ impl Track {
         road.walls = (0..n)
             .map(|i| match toward {
                 Some(_) => LOOP_WALL.lerp(self.wall, smoothstep(10.0, FUNNEL, from_loop(i))),
-                None => self.wall.lerp(FORK_WALL.min(self.wall), apart[i]),
+                None => {
+                    let apart_from_it = (FORK_WALL * wideness(self.wall)).min(self.wall);
+                    self.wall.lerp(apart_from_it, apart[i])
+                }
             })
             .collect();
         road.apart = apart;
@@ -1491,6 +1610,41 @@ impl Track {
             .unwrap_or(0.0)
     }
 
+    /// How high a jump stands over the lap at point `index` of its centre
+    /// line (m, see [`Jump`]): nought where there is none, and on the roads
+    /// off the lap.
+    pub fn jump_at(&self, index: usize) -> f32 {
+        self.jumps
+            .get(self.wrap(index as isize))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// The same, beside a point already found.
+    pub fn jump_beside(&self, nearest: &Nearest) -> f32 {
+        let road = self.road(nearest.road);
+        road.jump_at(nearest.index)
+            .lerp(road.jump_at(nearest.index + 1), nearest.t)
+    }
+
+    /// The heights of the centre line as [`Self::elevations`], without its
+    /// jumps: those the ground beside it follows.
+    pub fn ground_elevations(&self) -> impl Iterator<Item = f32> + '_ {
+        self.elevation
+            .iter()
+            .enumerate()
+            .map(|(index, height)| height - self.jump_at(index))
+    }
+
+    /// Says what the road itself is made of: `surface` on the lap and on the
+    /// roads off it, instead of asphalt.
+    pub fn set_road_surface(&mut self, surface: Surface) {
+        self.road_surface = surface;
+        for road in &mut self.side_roads {
+            road.road_surface = surface;
+        }
+    }
+
     /// The height of the road beside a point already found as it would lie
     /// level where it banks raised (see [`Banking::raised`]): its inside
     /// wall's, which stays there; elsewhere, as [`Self::height_beside`].
@@ -1581,7 +1735,7 @@ impl Track {
         (index - reach..=index + reach)
             .map(|i| road.wrap(i))
             .flat_map(|i| road.edges.get(i).copied().unwrap_or([road.wall_at(i); 2]))
-            .fold(WALL_DISTANCE, f32::min)
+            .fold(self.wall.max(WALL_DISTANCE), f32::min)
     }
 
     pub fn sample_count(&self) -> usize {
@@ -1943,7 +2097,8 @@ impl Track {
         );
         let elevation = self.elevation[i].lerp(self.elevation[j], nearest.t);
         let bank = self.bank[i].lerp(self.bank[j], nearest.t);
-        let lateral = nearest.lateral.clamp(-WALL_DISTANCE, WALL_DISTANCE);
+        let most = self.wall.max(WALL_DISTANCE);
+        let lateral = nearest.lateral.clamp(-most, most);
         elevation - lateral * bank.tan()
     }
 
@@ -2010,19 +2165,21 @@ impl Track {
     /// past them what the shoulder there is made of (see
     /// [`Self::set_shoulders`]).
     pub fn surface_beside(&self, nearest: &Nearest) -> Surface {
+        let road = self.road(nearest.road);
+        let index = road.wrap(nearest.index as isize + isize::from(nearest.t >= 0.5));
+        let shoulders = road.shoulders.get(index);
+        if shoulders == Some(&[Surface::Water; 2]) {
+            return Surface::Water;
+        }
         if nearest.distance <= self.half_width_beside(nearest) + CURB_WIDTH {
-            return Surface::Asphalt;
+            return self.road_surface;
         }
         // All round a tube is its road.
         if nearest.road == 0 && self.roll_at(nearest.index) > 1e-5 {
-            return Surface::Asphalt;
+            return self.road_surface;
         }
-        let road = self.road(nearest.road);
-        let index = road.wrap(nearest.index as isize + isize::from(nearest.t >= 0.5));
         let side = usize::from(nearest.lateral < 0.0);
-        road.shoulders
-            .get(index)
-            .map_or(Surface::Grass, |sides| sides[side])
+        shoulders.map_or(Surface::Grass, |sides| sides[side])
     }
 
     /// Pendiente de la carretera en la dirección `direction` (unitaria): metros
@@ -3087,8 +3244,10 @@ pub mod tests {
     pub fn slopes_and_banking_stay_rideable_on(circuits: &'static crate::circuits::Circuits) {
         for (name, track) in every_track(circuits) {
             let (n, step) = (track.sample_count(), track.step_length());
+            // Without its jumps, which have limits of their own.
+            let ground: Vec<f32> = track.ground_elevations().collect();
             for i in 0..n {
-                let grade = (track.elevation[(i + 1) % n] - track.elevation[i]) / step;
+                let grade = (ground[(i + 1) % n] - ground[i]) / step;
                 assert!(
                     !crate::editor::limits::too_steep(grade),
                     "pendiente del {:.0} % en {i} de {name}",
@@ -3115,6 +3274,95 @@ pub mod tests {
     #[test]
     fn slopes_and_banking_stay_rideable() {
         slopes_and_banking_stay_rideable_on(&crate::testing::DEMO);
+    }
+
+    pub fn jumps_can_be_ridden_up_and_stand_apart_on(circuits: &'static crate::circuits::Circuits) {
+        for circuit in circuits.iter() {
+            let (name, jumps) = (circuit.name, circuit.layout.jumps);
+            let track = Track::new(&circuit.layout);
+            let lap = track.lap_length();
+            // Only on the tracks whose bikes fly well.
+            assert!(jumps.is_empty() || circuit.motocross, "{name}");
+            for jump in jumps {
+                let (up, down) = jump.steepest();
+                assert!(
+                    up.max(down) < crate::editor::limits::MAX_RAMP,
+                    "{name}: a ramp of {up} and {down} at {} m",
+                    jump.along
+                );
+                assert!(jump.count > 0 && jump.along < lap, "{name}");
+                assert!(
+                    jump.count == 1 || jump.every >= jump.length() - 1e-3,
+                    "{name}: those at {} m run into each other",
+                    jump.along
+                );
+            }
+            for (a, b) in jumps.iter().zip(jumps.iter().skip(1)) {
+                let end = a.along + (a.count - 1) as f32 * a.every + a.length();
+                assert!(
+                    end <= b.along + 1e-3,
+                    "{name}: the one at {} m runs into the next",
+                    a.along
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_climbs_ever_steeper_to_its_lip_over_the_ground_as_it_was() {
+        let table = Jump {
+            along: 80.0,
+            height: 2.0,
+            up: 10.0,
+            top: 12.0,
+            down: 14.0,
+            count: 2,
+            every: 60.0,
+        };
+        let (plain, jumping) = (
+            Track::new(&crate::testing::motocross_oval(&[])),
+            Track::new(&crate::testing::motocross_oval(&[table])),
+        );
+        let lap = plain.lap_length();
+        let height = |along: f32| table.height_at(along, lap);
+        assert_eq!((height(79.0), height(117.0)), (0.0, 0.0));
+        assert_eq!((height(90.0), height(101.0)), (2.0, 2.0));
+        assert_eq!(height(155.0), 2.0, "the second one");
+        assert!(height(85.0) < 1.0, "steeper at the top: {}", height(85.0));
+        let lip = (height(90.0) - height(89.9)) / 0.1;
+        assert!((lip - table.steepest().0).abs() < 0.01, "{lip}");
+        for index in 0..plain.sample_count() {
+            let (was, is) = (plain.elevations()[index], jumping.elevations()[index]);
+            assert!((is - was - jumping.jump_at(index)).abs() < 1e-4);
+        }
+        // The road beside a point is up on it, the ground it follows is not.
+        let top = jumping.nearest(jumping.centerline()[jumping.index_at(96.0)]);
+        assert!((jumping.jump_beside(&top) - 2.0).abs() < 1e-3);
+        let ground: Vec<f32> = jumping.ground_elevations().collect();
+        assert!(
+            ground
+                .iter()
+                .zip(plain.elevations())
+                .all(|(a, b)| (a - b).abs() < 1e-4)
+        );
+        // From a file: what is left out is one, with no table.
+        let read: Jump = crate::circuits::data::parse(
+            "jump.ron",
+            "(along: 5.0, height: 1.0, up: 4.0, down: 6.0)",
+        )
+        .unwrap();
+        assert_eq!((read.count, read.top, read.length()), (1, 0.0, 10.0));
+    }
+
+    #[test]
+    fn a_road_of_earth_is_firm_and_raises_its_dust() {
+        let mut track = Track::new(&crate::testing::motocross_oval(&[]));
+        let middle = track.nearest(track.centerline()[10]);
+        assert_eq!(track.surface_beside(&middle), Surface::Asphalt);
+        track.set_road_surface(Surface::Trail(Dust::Earth));
+        let surface = track.surface_beside(&middle);
+        assert_eq!(surface, Surface::Trail(Dust::Earth));
+        assert!(!surface.is_rough());
     }
 
     pub fn raised_banking_keeps_the_inside_where_it_would_lie_level_on(
@@ -3219,6 +3467,7 @@ pub mod tests {
             branches: &[],
             narrows: &[],
             recharges: &[],
+            jumps: &[],
             pads: Vec::leak(vec![SpeedPad {
                 along: 100.0,
                 lateral: 3.0,

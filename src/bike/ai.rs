@@ -1471,6 +1471,13 @@ pub mod tests {
             let dt = 1.0 / 120.0;
             let (mut flights, mut air) = (0, 0usize);
             let name = circuit.name;
+            // On a motocross track they are what it is about: higher (m)
+            // and longer (s), though not for ever.
+            let (highest, longest) = if circuit.motocross {
+                (5.5, 1.7)
+            } else {
+                (1.3, 0.75)
+            };
             // Long enough for a jump on two laps of the longest track, whose
             // only jump flat out may be on a single stretch.
             for _ in 0..(90.0 / dt) as usize {
@@ -1480,11 +1487,11 @@ pub mod tests {
                     air += 1;
                     let height =
                         state.elevation - track.road_height_at(state.position, state.elevation);
-                    assert!(height < 1.3, "vuela muy alto en {name}: {height} m");
+                    assert!(height < highest, "vuela muy alto en {name}: {height} m");
                 } else if air > 0 {
                     flights += 1;
                     assert!(
-                        air as f32 * dt < 0.75,
+                        air as f32 * dt < longest,
                         "vuela {} s en {name}",
                         air as f32 * dt
                     );
@@ -1561,8 +1568,10 @@ pub mod tests {
                         let index = track.nearest_index_at(state.position, state.elevation);
                         let radius = 1.0 / track.smoothed_curvature(index, 6).abs().max(1e-6);
                         let along = index as f32 * track.step_length();
+                        // (A motocross bike, as much slower, less so.)
+                        let straight = if circuit.motocross { 70.0 } else { 600.0 };
                         assert!(
-                            radius > 600.0,
+                            radius > straight,
                             "{} takes off or lands in a bend of {radius:.0} m at {along:.0} m",
                             circuit.name,
                         );

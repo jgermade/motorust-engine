@@ -41,6 +41,11 @@ const QUEUE_EVERY: u32 = 256;
 const FIRING: [f32; 4] = [0.0, 90.0 / 720.0, 290.0 / 720.0, 380.0 / 720.0];
 /// Lo que suena cada cilindro: no son idénticos.
 const CYLINDERS: [f32; 4] = [1.0, 0.88, 1.07, 0.94];
+/// A motocross bike's single cylinder (see [`EngineParams::single`]): how
+/// fast it turns against the four of a road bike, and how much harder each
+/// of its explosions hits.
+const SINGLE_REVS: f32 = 0.7;
+const SINGLE_THUMP: f32 = 2.4;
 /// Resonancias del escape y del motor: frecuencia (Hz), anchura (Q) y peso.
 const RESONANCES: [(f32, f32, f32); 3] = [(115.0, 1.3, 1.0), (420.0, 3.0, 1.4), (1450.0, 4.0, 0.7)];
 /// Lo que dura el pulso de presión de cada explosión y su golpe de ruido (s).
@@ -81,6 +86,9 @@ pub struct EngineParams {
     /// Whether it is a bike that hovers (1) or one with an engine (0): a
     /// turbine's whine and the rush of its thrust, with no explosions.
     pub hover: Param,
+    /// Whether it is a motocross bike's single cylinder (1), a thump once
+    /// every two turns, or four of them (0).
+    pub single: Param,
     /// Volumen en cada oído.
     pub left: Param,
     pub right: Param,
@@ -331,7 +339,10 @@ impl EngineVoice {
         }
 
         // Al hacer caballito el motor brama con tono más agudo y desahogado.
-        let effective_rpm = self.rpm * (1.0 + 0.10 * wheelie);
+        // A single, bigger cylinder turns slower.
+        let single = params.single.get() > 0.5;
+        let effective_rpm =
+            self.rpm * (1.0 + 0.10 * wheelie) * if single { SINGLE_REVS } else { 1.0 };
 
         // Dos vueltas por ciclo: explota cada cilindro al pasar por su ángulo.
         let previous = self.cycle;
@@ -343,9 +354,11 @@ impl EngineVoice {
             } else {
                 previous < at && at <= self.cycle
             };
-            if fires {
-                let strength =
-                    (0.3 + 0.7 * load) * CYLINDERS[cylinder] * (1.0 + 0.1 * noise.next());
+            if fires && !(single && cylinder > 0) {
+                let strength = (0.3 + 0.7 * load)
+                    * CYLINDERS[cylinder]
+                    * (1.0 + 0.1 * noise.next())
+                    * if single { SINGLE_THUMP } else { 1.0 };
                 self.pulse += strength;
                 self.burst += strength * (0.25 + 0.75 * load);
                 // Al cortar gas con el motor alto, petardea.

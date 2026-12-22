@@ -20,6 +20,9 @@ use crate::track::{BASE_ELEVATION, SAMPLE_SPACING, Track, closed_curve, profile_
 pub const MIN_RADIUS_IN_WALLS: f32 = 2.5;
 /// The steepest grade a road may have, up or down (rise over run).
 pub const MAX_GRADE: f32 = 0.13;
+/// The steepest a jump's ramps may be at their steepest (rise over run, see
+/// [`crate::track::Jump::steepest`]): some 29 degrees.
+pub const MAX_RAMP: f32 = 0.55;
 
 /// The tightest a bend may be (m) on a road whose walls stand `wall` from
 /// its middle.
