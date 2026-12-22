@@ -9,8 +9,12 @@
 //! little behind, which go as fast) stays sharp, and none of it is smeared
 //! over the road round it. The pass reads how far each pixel is from the
 //! camera (the depth the picture was drawn with, made readable for it: no
-//! scene drawn twice), so it knows how high over the road under the bike
-//! it is. It costs the same whatever the circuit: a fraction of a
+//! scene drawn twice), so it knows where in the world it is: how high over
+//! the road under the bike, and whether on one of the bikes nearest the
+//! camera, each by its own shape as it leans ([`BikeShape`]), down to where
+//! its tyres touch the road, wherever that road is (on a slope or a banked
+//! bend the plane of the road under the rider's own bike passes over the
+//! wheels of one a few metres off). It costs the same whatever the circuit: a fraction of a
 //! millisecond at 1080p. On the web (WebGL 2, which cannot read a
 //! multisampled depth) it blurs as if all of it were road.
 //!
@@ -50,6 +54,7 @@ use bevy::shader::Shader;
 use bevy::transform::TransformSystems;
 
 use super::ChaseCamera;
+use crate::bike::model::{BikeFrame, Geometry};
 use crate::geometry::smoothstep;
 use crate::menu::GameState;
 use crate::settings::Settings;
@@ -104,10 +109,12 @@ const VANISHING: f32 = 2000.0;
 /// How high over the bike's origin the middle of the bike and rider is
 /// (m), kept sharp.
 const RIDER: f32 = 0.8;
-/// How high over the bike's origin (on the road, between its wheels) the
-/// middle of what the shader keeps sharp round it is (m): from there, its
-/// wheels, its tail and its rider, leaning or not, are within 1.2 m.
-const BIKE_MIDDLE: f32 = 0.6;
+/// How many bikes the shader keeps sharp by their shape, the nearest the
+/// camera (as many as the grid has places), and how far from it (m): past
+/// that they are drawn over the rider's own, not under it, where nothing
+/// blurs.
+pub const SHAPES: usize = 8;
+const SHAPES_REACH: f32 = 40.0;
 /// Whether the pass reads the depth: not on the web (see the module's
 /// notes).
 const READS_DEPTH: bool = !cfg!(target_arch = "wasm32");
@@ -130,17 +137,46 @@ pub struct SpeedBlur {
     pub strength: f32,
     /// The viewport's width over its height.
     pub aspect: f32,
+    /// How many of [`Self::bikes`] there are.
+    pub count: u32,
     /// To a whole number of 16 bytes, as WebGL wants its uniforms.
-    padding: Vec2,
+    padding: f32,
     /// From the camera's clip space (across and up its viewport, -1 to 1,
     /// and the depth) to the world.
     pub world_from_clip: Mat4,
     /// The road under the bike, as a plane: the way up off it, and how far
     /// along that the road is from the world's origin (m).
     pub road: Vec4,
-    /// The middle of the bike and its rider (the last unused): all within
-    /// reach of it stays sharp, down to its tyres on the road.
-    pub bike: Vec4,
+    /// The bikes nearest the camera, the rider's own among them, nearest
+    /// first: all of each stays sharp, down to its tyres on the road.
+    pub bikes: [BikeShape; SHAPES],
+}
+
+/// A bike as the shader keeps it sharp (`in_bike` in `speed_blur.wgsl`):
+/// where it is drawn, as it leans and lifts a wheel, and how long it is.
+#[derive(Clone, Copy, Default, Debug, PartialEq, ShaderType)]
+pub struct BikeShape {
+    /// From the world to the bike's frame (see [`BikeFrame`]).
+    pub local_from_world: Mat4,
+    /// How far the bike reaches ahead of its frame's origin, to the front
+    /// of its front tyre, and behind it, to the back of its rear one (m);
+    /// the rest unused.
+    pub reach: Vec4,
+}
+
+impl BikeShape {
+    /// The bike drawn in `frame` (its [`BikeFrame`]'s), with `geometry`.
+    pub fn of(frame: &GlobalTransform, geometry: &Geometry) -> Self {
+        Self {
+            local_from_world: frame.to_matrix().inverse(),
+            reach: Vec4::new(
+                -geometry.front_axle.z + geometry.front_radius,
+                geometry.rear_axle.z + geometry.rear_radius,
+                0.0,
+                0.0,
+            ),
+        }
+    }
 }
 
 impl SyncComponent for SpeedBlur {
@@ -394,6 +430,8 @@ fn aim_speed_blur(
     state: Option<Res<State<GameState>>>,
     settings: Res<Settings>,
     mut cameras: Query<(&ChaseCamera, &Camera, &GlobalTransform, &mut SpeedBlur)>,
+    frames: Query<(&BikeFrame, &GlobalTransform)>,
+    geometries: Query<&Geometry>,
 ) {
     let racing = state.is_some_and(|state| *state.get() == GameState::Race);
     for (chase, camera, transform, mut blur) in &mut cameras {
@@ -418,18 +456,44 @@ fn aim_speed_blur(
         let size = rect.size().as_vec2().max(Vec2::ONE);
         let world_from_clip = transform.to_matrix() * camera.clip_from_view().inverse();
         let road_up = chase.road_up.normalize_or(Vec3::Y);
+        let (bikes, count) = nearest_bikes(
+            from,
+            frames.iter().filter_map(|(frame, transform)| {
+                Some((transform, geometries.get(frame.bike).ok()?))
+            }),
+        );
         *blur = SpeedBlur {
             viewport: Vec4::new(rect.min.x as f32, rect.min.y as f32, size.x, size.y),
             center: at(from + chase.ahead * VANISHING).unwrap_or(Vec2::new(0.5, 0.4)),
             keep: at(chase.bike + Vec3::Y * RIDER).unwrap_or(Vec2::new(0.5, 0.7)),
             strength,
             aspect: size.x / size.y,
-            padding: Vec2::ZERO,
+            count,
+            padding: 0.0,
             world_from_clip,
             road: road_plane(chase.bike, road_up),
-            bike: (chase.bike + road_up * BIKE_MIDDLE).extend(0.0),
+            bikes,
         };
     }
+}
+
+/// The shapes of the bikes nearest `eye` (at most [`SHAPES`], within
+/// [`SHAPES_REACH`]), nearest first, from each bike's frame and its
+/// geometry; and how many there are.
+pub fn nearest_bikes<'a>(
+    eye: Vec3,
+    bikes: impl Iterator<Item = (&'a GlobalTransform, &'a Geometry)>,
+) -> ([BikeShape; SHAPES], u32) {
+    let mut near: Vec<(f32, &GlobalTransform, &Geometry)> = bikes
+        .map(|(frame, geometry)| (frame.translation().distance(eye), frame, geometry))
+        .filter(|(distance, _, _)| *distance < SHAPES_REACH)
+        .collect();
+    near.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut shapes = [BikeShape::default(); SHAPES];
+    for (shape, (_, frame, geometry)) in shapes.iter_mut().zip(&near) {
+        *shape = BikeShape::of(frame, geometry);
+    }
+    (shapes, near.len().min(SHAPES) as u32)
 }
 
 #[cfg(test)]
@@ -461,7 +525,8 @@ mod tests {
 
     #[test]
     fn the_shader_takes_whole_lines_of_sixteen_bytes() {
-        assert_eq!(SpeedBlur::min_size().get(), 144);
+        assert_eq!(BikeShape::min_size().get(), 80);
+        assert_eq!(SpeedBlur::min_size().get(), 128 + 80 * SHAPES as u64);
     }
 
     /// A rider's camera behind a bike going `speed` (a share of the top
@@ -546,6 +611,87 @@ mod tests {
         }
     }
 
+    /// How much of `point` (in the world) is the bike `shape`, as the
+    /// shader works it out (`in_bike` in `speed_blur.wgsl`, its constants
+    /// mirrored).
+    fn in_bike(shape: &BikeShape, point: Vec3) -> f32 {
+        let local = shape.local_from_world.transform_point3(point);
+        let wide = 0.12 + (0.55 - 0.12) * smoothstep(0.25, 0.45, local.y);
+        let along = (-shape.reach.x - 0.1 - local.z).max(local.z - shape.reach.y - 0.3);
+        let past = along
+            .max(local.x.abs() - wide)
+            .max(-0.06 - local.y)
+            .max(local.y - 1.9);
+        1.0 - smoothstep(0.0, 0.03, past)
+    }
+
+    /// A sports bike's measures.
+    fn geometry() -> Geometry {
+        Geometry {
+            front_axle: Vec3::new(0.0, 0.3, -0.7),
+            rear_axle: Vec3::new(0.0, 0.31, 0.68),
+            front_radius: 0.3,
+            rear_radius: 0.31,
+            steering_head: Vec3::new(0.0, 0.88, -0.45),
+            grip: Vec3::new(0.33, 0.79, -0.36),
+            peg: Vec3::new(0.16, 0.36, 0.27),
+            seat: Vec3::new(0.0, 0.91, 0.2),
+        }
+    }
+
+    #[test]
+    fn a_bike_is_kept_whole_down_to_its_tyres_and_the_road_beside_them_blurs() {
+        let geometry = geometry();
+        // Leaning 45° to the left on a road banked 8°, sloping up 5°,
+        // a few metres off the origin.
+        let road = Quat::from_rotation_z(0.14) * Quat::from_rotation_x(0.087);
+        let bike = Transform::from_xyz(3.0, 0.7, -5.0).with_rotation(road);
+        let lean = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        let frame = GlobalTransform::from(bike.with_rotation(road * lean));
+        let shape = BikeShape::of(&frame, &geometry);
+        let world = |point: Vec3| frame.transform_point(point);
+        // The bottoms of its tyres, where they touch the road, their
+        // shoulders and its rider's helmet.
+        for at in [
+            geometry.front_axle - Vec3::Y * geometry.front_radius,
+            geometry.rear_axle - Vec3::Y * geometry.rear_radius,
+            geometry.rear_axle - Vec3::Y * geometry.rear_radius * 0.8 + Vec3::X * 0.09,
+            geometry.rear_axle + Vec3::Z * geometry.rear_radius,
+            geometry.front_axle - Vec3::Z * geometry.front_radius,
+            Vec3::new(0.0, 1.5, 0.1),
+            Vec3::new(0.45, 0.6, 0.0),
+        ] {
+            assert_eq!(in_bike(&shape, world(at)), 1.0, "{at}");
+        }
+        // The road beside its tyres, behind and ahead of it, and the
+        // road a few metres off: none of it.
+        let road_at = |x: f32, z: f32| bike.transform_point(Vec3::new(x, 0.0, z));
+        for (x, z) in [(0.3, 0.0), (-0.3, 0.6), (0.0, 1.6), (0.0, -1.4), (2.0, 0.0)] {
+            assert_eq!(in_bike(&shape, road_at(x, z)), 0.0, "{x} {z}");
+        }
+    }
+
+    #[test]
+    fn the_nearest_bikes_are_kept_first_and_the_far_ones_left_out() {
+        let geometry = geometry();
+        let frames: Vec<GlobalTransform> = [30.0, 2.0, 90.0, 8.0]
+            .map(|z| GlobalTransform::from_xyz(0.0, 0.0, z))
+            .to_vec();
+        let (shapes, count) = nearest_bikes(Vec3::ZERO, frames.iter().map(|f| (f, &geometry)));
+        assert_eq!(count, 3);
+        let at = |shape: &BikeShape| shape.local_from_world.inverse().w_axis.z;
+        assert_eq!(
+            shapes[..3].iter().map(at).collect::<Vec<_>>(),
+            [2.0, 8.0, 30.0]
+        );
+        assert_eq!(shapes[3], BikeShape::default());
+        let many: Vec<GlobalTransform> = (0..12)
+            .map(|z| GlobalTransform::from_xyz(0.0, 0.0, z as f32))
+            .collect();
+        let (_, count) = nearest_bikes(Vec3::ZERO, many.iter().map(|f| (f, &geometry)));
+        assert_eq!(count as usize, SHAPES);
+    }
+
     #[test]
     fn it_blurs_only_racing_fast_with_the_setting_on() {
         let fast = aimed(GameState::Race, true, 1.0);
@@ -560,10 +706,9 @@ mod tests {
             fast.center.y < 0.5 && fast.keep.y > fast.center.y,
             "{fast:?}"
         );
-        // The road under the bike, level, through it, and the middle of the
-        // bike over it.
+        // The road under the bike, level, through it; no bikes drawn.
         assert_eq!(fast.road, Vec4::new(0.0, 1.0, 0.0, 0.0));
-        assert_eq!(fast.bike, Vec4::new(0.0, BIKE_MIDDLE, 0.0, 0.0));
+        assert_eq!(fast.count, 0);
         assert_eq!(aimed(GameState::Race, true, 0.3).strength, 0.0);
         assert_eq!(aimed(GameState::Race, false, 1.0).strength, 0.0);
         assert_eq!(aimed(GameState::Select, true, 1.0).strength, 0.0);

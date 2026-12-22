@@ -553,6 +553,8 @@ enum GraphicsItem {
     FarTrees,
     /// Whether the props far away are drawn with lighter meshes.
     FarProps,
+    /// Whether the bikes far away are drawn with lighter meshes.
+    FarBikes,
     /// Whether the world is drawn lighter with the screen split.
     SplitDetail,
     /// Whether the frame rate is written to a file (see
@@ -707,6 +709,7 @@ fn graphics_items(page: Option<Page>) -> Vec<GraphicsItem> {
                 GraphicsItem::Trees,
                 GraphicsItem::FarTrees,
                 GraphicsItem::FarProps,
+                GraphicsItem::FarBikes,
                 GraphicsItem::SplitDetail,
             ];
             if !WEB {
@@ -803,11 +806,12 @@ fn first_settings() -> &'static Settings {
 }
 
 /// Graphics' advanced options, those of its page.
-fn advanced(settings: &Settings) -> (bool, bool, bool, bool, bool, bool, u32) {
+fn advanced(settings: &Settings) -> (bool, bool, bool, bool, bool, bool, bool, u32) {
     (
         settings.modelled_trees,
         settings.lighter_far_trees,
         settings.lighter_far_props,
+        settings.lighter_far_bikes,
         settings.lighter_split_screen,
         settings.performance_log,
         settings.pipelined_rendering,
@@ -1160,6 +1164,7 @@ fn reset_advanced(settings: &mut Settings, first: &Settings) {
     settings.modelled_trees = first.modelled_trees;
     settings.lighter_far_trees = first.lighter_far_trees;
     settings.lighter_far_props = first.lighter_far_props;
+    settings.lighter_far_bikes = first.lighter_far_bikes;
     settings.lighter_split_screen = first.lighter_split_screen;
     settings.performance_log = first.performance_log;
     settings.pipelined_rendering = first.pipelined_rendering;
@@ -1626,6 +1631,10 @@ fn use_options_menu(
                 }
                 GraphicsItem::FarProps if change != 0 => {
                     settings.lighter_far_props = !settings.lighter_far_props;
+                    sounds.write(MenuSound::Move);
+                }
+                GraphicsItem::FarBikes if change != 0 => {
+                    settings.lighter_far_bikes = !settings.lighter_far_bikes;
                     sounds.write(MenuSound::Move);
                 }
                 GraphicsItem::SplitDetail if change != 0 => {
@@ -2461,6 +2470,13 @@ fn show_options_menu(
                         },
                         settings.lighter_far_props,
                     ),
+                    GraphicsItem::FarBikes => Row::check(
+                        match lang {
+                            Language::Spanish => "Motos lejanas más ligeras",
+                            Language::English => "Lighter far bikes",
+                        },
+                        settings.lighter_far_bikes,
+                    ),
                     GraphicsItem::SplitDetail => Row::check(
                         match lang {
                             Language::Spanish => "Menos detalle a dos jugadores",
@@ -3067,6 +3083,7 @@ mod tests {
                 GraphicsItem::Trees,
                 GraphicsItem::FarTrees,
                 GraphicsItem::FarProps,
+                GraphicsItem::FarBikes,
                 GraphicsItem::SplitDetail,
                 GraphicsItem::PerformanceLog,
                 GraphicsItem::PipelinedRendering,
