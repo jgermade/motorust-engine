@@ -48,7 +48,7 @@ const CHALK: Color = Color::srgb(0.93, 0.92, 0.88);
 
 /// How a point of a jump looks: how much brighter than flat earth, and how
 /// much chalk there is on it.
-fn ramp_look(line: &Track, index: usize) -> (f32, f32) {
+pub(super) fn ramp_look(line: &Track, index: usize) -> (f32, f32) {
     let count = line.sample_count();
     let height = |offset: usize| line.jump_at((index + count + offset - 1) % count);
     let step = line.step_length();
@@ -114,20 +114,24 @@ fn tint(earth: Color, texture: Color, shade: f32) -> [f32; 4] {
 
 /// Rows of points joined into a surface with its normals smooth: each row
 /// has `across` points, from right to left; the rows run ahead.
-struct Sheet {
+pub(super) struct Sheet {
     across: usize,
-    positions: Vec<Vec3>,
-    colors: Vec<[f32; 4]>,
+    pub positions: Vec<Vec3>,
+    pub colors: Vec<[f32; 4]>,
+    /// Where each point is on the texture: if none is said, the texture lies
+    /// over the ground as seen from above.
+    pub uvs: Vec<[f32; 2]>,
     /// The first point of each pair of rows that are joined.
-    joined: Vec<usize>,
+    pub joined: Vec<usize>,
 }
 
 impl Sheet {
-    fn new(across: usize) -> Self {
+    pub fn new(across: usize) -> Self {
         Self {
             across,
             positions: Vec::new(),
             colors: Vec::new(),
+            uvs: Vec::new(),
             joined: Vec::new(),
         }
     }
@@ -136,7 +140,7 @@ impl Sheet {
         self.positions.len() / self.across
     }
 
-    fn build(self) -> Mesh {
+    pub fn build(self) -> Mesh {
         let (across, rows) = (self.across, self.rows());
         let at = |row: usize, k: usize| self.positions[row * across + k];
         // Which rows are joined to the next one.
@@ -173,11 +177,12 @@ impl Sheet {
                 }
             }
         }
-        let uvs: Vec<[f32; 2]> = self
-            .positions
-            .iter()
-            .map(|p| [p.x / TILE, p.z / TILE])
-            .collect();
+        let uvs: Vec<[f32; 2]> = match self.uvs.is_empty() {
+            true => (self.positions.iter())
+                .map(|p| [p.x / TILE, p.z / TILE])
+                .collect(),
+            false => self.uvs,
+        };
         let positions: Vec<[f32; 3]> = self.positions.iter().map(Vec3::to_array).collect();
         Mesh::new(
             PrimitiveTopology::TriangleList,
@@ -231,9 +236,15 @@ pub fn earth(road: Road, dust: Dust, texture: Color, shown: impl Fn(usize) -> bo
 }
 
 /// The flanks of the mounds of earth its jumps are, either side of `road`,
-/// from the edge of the earth on top down to the ground: `None` if it has
-/// no jumps.
-pub fn flanks(road: Road, dust: Dust, texture: Color) -> Option<Mesh> {
+/// from the edge of the earth on top down to the ground, where they are
+/// `shown` (by the points of its centre line): `None` if it has no jumps
+/// there.
+pub fn flanks(
+    road: Road,
+    dust: Dust,
+    texture: Color,
+    shown: impl Fn(usize) -> bool,
+) -> Option<Mesh> {
     const ACROSS: usize = 4;
     let line = road.line();
     let count = line.sample_count();
@@ -257,7 +268,7 @@ pub fn flanks(road: Road, dust: Dust, texture: Color) -> Option<Mesh> {
                 let mottled = 0.7 + 0.45 * fbm(Vec2::new(point.x, point.z) / 2.0, 3);
                 sheet.colors.push(tint(earth_color(dust), texture, mottled));
             }
-            if index < line.segment_count() && stands(index) {
+            if index < line.segment_count() && stands(index) && shown(index) {
                 sheet.joined.push(sheet.rows() - 1);
             }
         }
@@ -347,7 +358,7 @@ mod tests {
             track: &track,
             number: 0,
         };
-        let mesh = flanks(road, Dust::Earth, Color::WHITE).expect("it has a jump");
+        let mesh = flanks(road, Dust::Earth, Color::WHITE, |_| true).expect("it has a jump");
         let positions = points(&mesh, Mesh::ATTRIBUTE_POSITION);
         let top = track.index_at(76.0);
         let row = &positions[top * 5..top * 5 + 5];
@@ -361,6 +372,6 @@ mod tests {
             track: &flat,
             number: 0,
         };
-        assert!(flanks(road, Dust::Earth, Color::WHITE).is_none());
+        assert!(flanks(road, Dust::Earth, Color::WHITE, |_| true).is_none());
     }
 }

@@ -9,6 +9,7 @@ use super::cavern::cavern_pieces;
 use super::lamps::Lamp;
 use super::lettering::sign_image;
 use super::quads::MeshBuilder;
+use super::road::rampart;
 use super::scenery::{
     Billboard, BrakeMarker, BridgeStyle, ChevronDirection, ChevronSign, FlowerKind, Paving,
     Scenery, Soil, Span,
@@ -343,6 +344,26 @@ pub fn structure_pieces(
                     ..default()
                 },
             ));
+            continue;
+        }
+        if bridge.style == BridgeStyle::Rampart {
+            for (mesh, texture) in [
+                (rampart::deck(track, &indices), &textures.slabs),
+                (
+                    rampart::masonry(track, terrain, &indices),
+                    &textures.masonry,
+                ),
+            ] {
+                pieces.push((
+                    mesh,
+                    StandardMaterial {
+                        base_color_texture: Some(texture.clone()),
+                        perceptual_roughness: 0.92,
+                        reflectance: 0.25,
+                        ..default()
+                    },
+                ));
+            }
             continue;
         }
         if bridge.style.wooden() {
@@ -1897,6 +1918,10 @@ pub mod tests {
                     BridgeStyle::RedArches => bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Truss => truss_bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Skyway => skyway_meshes(&track, &track, &terrain, &indices),
+                    BridgeStyle::Rampart => (
+                        rampart::deck(&track, &indices),
+                        Mesh::from(Cuboid::default()),
+                    ),
                     // A dam's crest is the dam's own concrete.
                     BridgeStyle::Dam => {
                         let dam = scenery

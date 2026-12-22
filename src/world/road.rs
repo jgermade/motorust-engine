@@ -7,6 +7,7 @@ use bevy::{
 };
 
 mod dirt;
+pub mod rampart;
 
 use super::Assets3d;
 use super::lettering::sign_image;
@@ -715,7 +716,7 @@ fn spawn_surface(
             (road.number == 0 || !covered(index, corners)) && !planked(index)
         };
         spawn(dirt::earth(road, dust, sand, shown), ground());
-        if let Some(flanks) = dirt::flanks(road, dust, sand) {
+        if let Some(flanks) = dirt::flanks(road, dust, sand, |index| !planked(index)) {
             spawn(flanks, ground());
         }
     } else if plated {
@@ -1283,6 +1284,8 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             BridgeStyle::Skyway => Some(WallStyle::Barrier),
             // Over the water, its buoys (see `super::afloat`).
             BridgeStyle::Tube | BridgeStyle::Water => None,
+            // Its battlements (see `rampart`).
+            BridgeStyle::Rampart => None,
             BridgeStyle::SlotTrack => Some(WallStyle::SlotBorder),
             BridgeStyle::OrangeTrack => Some(WallStyle::OrangeEdge),
             BridgeStyle::Slide => Some(WallStyle::ChuteSide),
@@ -2568,7 +2571,9 @@ pub mod tests {
                         assert_eq!(wall, Some(WallStyle::Concrete))
                     }
                     BridgeStyle::Skyway => assert_eq!(wall, Some(WallStyle::Barrier)),
-                    BridgeStyle::Tube | BridgeStyle::Water => assert_eq!(wall, None),
+                    BridgeStyle::Tube | BridgeStyle::Water | BridgeStyle::Rampart => {
+                        assert_eq!(wall, None)
+                    }
                     // A dam's crest: a low parapet over the lake, a barrier
                     // over the drop on the other side.
                     BridgeStyle::Dam => {

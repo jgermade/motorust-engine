@@ -32,6 +32,10 @@ pub struct WorldTextures {
     pub sand: Handle<Image>,
     pub asphalt: Handle<Image>,
     pub wall: Handle<Image>,
+    /// Old masonry: courses of dressed blocks, weathered, and the slabs of
+    /// a deck laid of the same stone (see [`MASONRY`] and [`SLABS`]).
+    pub masonry: Handle<Image>,
+    pub slabs: Handle<Image>,
     pub roof: Handle<Image>,
     pub plaster: Handle<Image>,
     /// Tablero de ajedrez blanco y negro de 2 × 2 casillas.
@@ -150,6 +154,8 @@ impl FromWorld for WorldTextures {
             TextureEnhance::None,
         );
         let checker = images.add(checker());
+        let masonry = images.add(masonry());
+        let slabs = images.add(slabs());
         let panels = images.add(panels());
         let crowd = images.add(crowd());
         let soil = images.add(soil());
@@ -184,6 +190,8 @@ impl FromWorld for WorldTextures {
                 (&sand, SAND_BUMPS),
                 (&asphalt, ASPHALT_BUMPS),
                 (&wall, WALL_BUMPS),
+                (&masonry, WALL_BUMPS),
+                (&slabs, SLAB_BUMPS),
                 (&roof, ROOF_BUMPS),
                 (&plaster, PLASTER_BUMPS),
                 (&panels, PANEL_BUMPS),
@@ -209,6 +217,8 @@ impl FromWorld for WorldTextures {
             sand,
             asphalt,
             wall,
+            masonry,
+            slabs,
             roof,
             plaster,
             checker,
@@ -280,6 +290,13 @@ const WALL_BUMPS: Bumps = Bumps {
     broad: 20,
     height: 5.0,
     parallax: true,
+};
+/// Worn nearly level by those who have walked on them: only their joints
+/// and the hollows in them.
+const SLAB_BUMPS: Bumps = Bumps {
+    broad: 24,
+    height: 2.5,
+    parallax: false,
 };
 const ROOF_BUMPS: Bumps = Bumps {
     broad: 24,
@@ -719,6 +736,140 @@ fn stone_wall(photo: &Image) -> Image {
         let deep = 0.55 + 0.45 * (edge / gap).clamp(0.0, 1.0);
         let gap_color = mortar * (deep * (0.85 + 0.3 * fbm(p / 5.0, 2)));
         Color::LinearRgba(gap_color.mix(&face, stone))
+    })
+}
+
+/// What each repetition of the masonry covers (m along the wall and up it),
+/// and of the slabs (m across the deck and along it).
+pub const MASONRY: Vec2 = Vec2::new(4.8, 2.4);
+pub const SLABS: Vec2 = Vec2::new(6.2, 6.2);
+
+/// Old masonry, as a fortress's walls: courses of dressed blocks 0.3 m high,
+/// grey and brown, their corners worn, in dark mortar.
+fn masonry() -> Image {
+    let tones = [
+        (0.35, Color::srgb(0.6, 0.555, 0.475)),
+        (0.25, Color::srgb(0.55, 0.52, 0.46)),
+        (0.2, Color::srgb(0.66, 0.605, 0.51)),
+        (0.12, Color::srgb(0.5, 0.45, 0.375)),
+        (0.08, Color::srgb(0.62, 0.53, 0.42)),
+    ];
+    let laid = Laid {
+        courses: 8,
+        blocks: 7,
+        gap: 2.6,
+        mortar: Color::srgb(0.36, 0.325, 0.265),
+        worn: 0.3,
+    };
+    coursed(UVec2::new(1024, 512), &laid, &tones)
+}
+
+/// The slabs of a deck, of the same stone, larger, rubbed smooth and paler:
+/// rows of them across it.
+fn slabs() -> Image {
+    let tones = [
+        (0.4, Color::srgb(0.6, 0.55, 0.46)),
+        (0.25, Color::srgb(0.555, 0.515, 0.44)),
+        (0.2, Color::srgb(0.655, 0.6, 0.505)),
+        (0.15, Color::srgb(0.52, 0.47, 0.39)),
+    ];
+    let laid = Laid {
+        courses: 6,
+        blocks: 5,
+        gap: 2.0,
+        mortar: Color::srgb(0.43, 0.39, 0.32),
+        worn: 0.16,
+    };
+    coursed(UVec2::splat(768), &laid, &tones)
+}
+
+/// How blocks of stone are laid: in how many courses, of about how many
+/// each; the joints between them, pixels wide either side, and their mortar;
+/// and how much their worn edges catch the light.
+struct Laid {
+    courses: u32,
+    blocks: u32,
+    gap: f32,
+    mortar: Color,
+    worn: f32,
+}
+
+/// Blocks of stone as `laid`, their joints broken: each of its own length and
+/// tone (of `tones`, by their share), its corners worn round, lit from above.
+/// It repeats both ways.
+fn coursed(size: UVec2, laid: &Laid, tones: &[(f32, Color)]) -> Image {
+    let &Laid {
+        courses,
+        blocks,
+        gap,
+        ..
+    } = laid;
+    let cell = size.as_vec2() / Vec2::new(blocks as f32, courses as f32);
+    let id = |block: i32, course: u32| course * blocks + block.rem_euclid(blocks as i32) as u32;
+    // Where a block begins, in blocks along its course.
+    let begins = |block: i32, course: u32| {
+        block as f32 + 0.5 * (course % 2) as f32 + 0.36 * (random01(id(block, course) * 5) - 0.5)
+    };
+    let tone = |n: u32| {
+        let mut pick = random01(n * 5 + 1);
+        for (share, color) in tones {
+            if pick < *share {
+                return color.to_linear();
+            }
+            pick -= share;
+        }
+        tones[0].1.to_linear()
+    };
+    let mortar = laid.mortar.to_linear();
+    let light = Vec2::new(-0.5, -0.85);
+    tiling(size.x, size.y, |x, y| {
+        let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+        let course = (p.y / cell.y) as u32 % courses;
+        let along = p.x / cell.x;
+        let mut block = along.floor() as i32 + 1;
+        while begins(block, course) > along {
+            block -= 1;
+        }
+        let n = id(block, course);
+        // How far it is from its sides (px), and which is the nearest one.
+        let (left, right) = (
+            (along - begins(block, course)) * cell.x,
+            (begins(block + 1, course) - along) * cell.x,
+        );
+        let top = p.y - (p.y / cell.y).floor() * cell.y;
+        let bottom = cell.y - top;
+        let (side, across) = if left < right {
+            (left, -1.0)
+        } else {
+            (right, 1.0)
+        };
+        let (level, up) = if top < bottom {
+            (top, -1.0)
+        } else {
+            (bottom, 1.0)
+        };
+        // Its corners worn round.
+        let round = 7.0;
+        let corner = Vec2::new((round - side).max(0.0), (round - level).max(0.0));
+        let edge = if corner.min_element() > 0.0 {
+            round - corner.length()
+        } else {
+            side.min(level)
+        };
+        let worn = gap * (0.7 + 1.1 * fbm(p / 19.0, 2));
+        let stone = smoothstep(worn, worn + 1.6, edge);
+        let toward = if side < level {
+            Vec2::new(across, 0.0)
+        } else {
+            Vec2::new(0.0, up)
+        };
+        let rounding = 1.0 - smoothstep(worn, worn + 7.0, edge);
+        let bevel = 1.0 + laid.worn * rounding * toward.dot(light);
+        let pitted = 0.86 + 0.28 * fbm(p / 7.0 + Vec2::splat(n as f32 * 3.0), 3);
+        let stained = 0.9 + 0.2 * fbm(p / 40.0 + Vec2::splat(n as f32), 2);
+        let brightness = (0.88 + 0.22 * random01(n * 5 + 2)) * bevel * pitted * stained;
+        let joint = mortar * (0.7 + 0.5 * fbm(p / 4.0, 2));
+        Color::LinearRgba(joint.mix(&(tone(n) * brightness), stone))
     })
 }
 

@@ -109,3 +109,20 @@ pub fn motocross_oval(jumps: &[crate::track::Jump]) -> crate::track::Layout {
         wall: 6.0,
     }
 }
+
+/// Open country for a circuit, with a rampart carrying these stretches of
+/// its lap (see [`crate::world::scenery::BridgeStyle::Rampart`]).
+#[cfg(any(test, feature = "testing"))]
+pub fn ramparts(spans: &[(f32, f32)]) -> crate::world::scenery::Scenery {
+    let bridges: String = spans
+        .iter()
+        .map(|(from, to)| format!("(span: Span({from:?}, {to:?}), style: Rampart),"))
+        .collect();
+    let text = format!(
+        "(coast: Inland(), hills: 0.0, greens: Countryside, grass_shade: 0.5,
+          curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)], paving: Dirt(Earth),
+          bridges: [{bridges}], houses: (max: 0, paints: [], style: Cottage),
+          soil: Rock, sky: Day, water: Sea)"
+    );
+    crate::circuits::data::parse("ramparts.ron", String::leak(text)).expect("it is a scenery")
+}

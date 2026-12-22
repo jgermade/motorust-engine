@@ -2171,6 +2171,12 @@ impl Track {
         if shoulders == Some(&[Surface::Water; 2]) {
             return Surface::Water;
         }
+        // A dirt track is paved where a bridge carries it (a deck of planks,
+        // or a rampart's slabs): no dust off it.
+        if matches!(self.road_surface, Surface::Trail(_)) && shoulders == Some(&[Surface::Paved; 2])
+        {
+            return Surface::Paved;
+        }
         if nearest.distance <= self.half_width_beside(nearest) + CURB_WIDTH {
             return self.road_surface;
         }

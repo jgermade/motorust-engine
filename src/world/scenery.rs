@@ -337,13 +337,24 @@ pub struct Bridge {
 /// where one carries on from another there is no end to come in from, nor
 /// ground between the two.
 pub fn over_bridges(bridges: &[Bridge], along: f32, lap: f32, fade: f32) -> f32 {
+    over_some(bridges, along, lap, fade, |_| true)
+}
+
+/// Like [`over_bridges`], only those of the styles `wanted`.
+pub fn over_some(
+    bridges: &[Bridge],
+    along: f32,
+    lap: f32,
+    fade: f32,
+    wanted: impl Fn(BridgeStyle) -> bool,
+) -> f32 {
     let meets = |a: f32, b: f32| {
         let apart = (a - b).rem_euclid(lap);
         apart.min(lap - apart) < 0.5
     };
     bridges
         .iter()
-        .filter(|bridge| bridge.span.contains(along, lap))
+        .filter(|bridge| wanted(bridge.style) && bridge.span.contains(along, lap))
         .map(|bridge| {
             let Span { from, to } = bridge.span;
             let into = if bridges.iter().any(|other| meets(other.span.to, from)) {
@@ -368,9 +379,9 @@ impl BridgeStyle {
     }
 
     /// Whether the road is not drawn along it: a wooden one's planks are the
-    /// road, and over the water there is none.
+    /// road, as a rampart's slabs are, and over the water there is none.
     pub fn bare(self) -> bool {
-        self.wooden() || self == BridgeStyle::Water
+        self.wooden() || matches!(self, BridgeStyle::Water | BridgeStyle::Rampart)
     }
 }
 
@@ -414,6 +425,16 @@ pub enum BridgeStyle {
     /// a beacon every so often (see `super::afloat`). The bikes raise spray
     /// off it.
     Water,
+    /// The top of an ancient fortified wall, as the Great Wall of China's: a
+    /// deck of stone slabs between battlements, on a body of masonry down to
+    /// the ground, which is the crest of a ridge under it: it stands a few
+    /// metres under the deck and falls away steeply either side (see
+    /// `super::road::rampart`). At either end the ground comes up to the
+    /// deck. A jump on it is a hump of the deck itself, with its ramps of
+    /// stone. Where the walls close in (see [`crate::track::Narrowing`]), as
+    /// through a tower, blocks of masonry fill in what is between them and
+    /// the battlements.
+    Rampart,
 }
 
 /// A dam across a gorge, as El Atazar's, with the road along its crest (a

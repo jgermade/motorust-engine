@@ -15,8 +15,10 @@ use super::cavern::excavation_width;
 use super::dam::DamGround;
 use super::flowers::{FlowerMap, phlox_color};
 use super::realm::Realm;
+use super::road::rampart;
 use super::scenery::{
-    Coast, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil, Turf, over_bridges, span,
+    BridgeStyle, Coast, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil, Turf, over_some,
+    span,
 };
 use super::sky::MEDITERRANEAN_SUN;
 use super::structures::{TUNNEL_SHELL, Tunnels};
@@ -92,6 +94,9 @@ const BURIED: f32 = TUNNEL_SHELL - 2.0 * FINE_SPACING;
 /// How far past the flat ground beside a road on a mountain it climbs the
 /// ground reaches the mountainside (m).
 const SLOPE_REACH: f32 = 30.0;
+/// Between how far from a rampart's battlements (m) the ridge it stands on
+/// falls away to the country round it.
+const RIDGE: (f32, f32) = (3.0, 120.0);
 /// Along this much of each end of a dam's crest, the ground under the road
 /// goes from the road's own to the gorge's and the lake's, which the dam
 /// covers.
@@ -1862,17 +1867,21 @@ struct Shaper<'a> {
 
 impl<'a> Shaper<'a> {
     fn new(track: &'a Track, scenery: &'a Scenery) -> Self {
+        let lap = track.lap_length();
         let road_field = std::iter::once(track)
             .chain(track.side_roads())
             .flat_map(|road| {
                 road.centerline()
                     .iter()
                     .zip(road.ground_elevations())
+                    .enumerate()
                     .step_by(4)
+                    .map(|(index, (&point, height))| {
+                        let under = under_rampart(scenery, lap, road.lap_along_at(index));
+                        (point, height - under)
+                    })
             })
-            .map(|(&point, height)| (point, height))
             .collect();
-        let lap = track.lap_length();
         let polygon: Option<Vec<Vec2>> = match scenery.coast {
             Coast::Sea(_) | Coast::Inland(_) => None,
             Coast::AroundTrack(margins) => Some(
@@ -2012,12 +2021,20 @@ impl<'a> Shaper<'a> {
         let rock = self.rocks(point).max(self.cutting(nearest, along, point));
         let distance = nearest.distance;
         // (Under a jump, the ground it was built on.)
-        let road = track.height_beside(nearest) - track.jump_beside(nearest) - UNDER_ROAD;
+        // Under a rampart, well under its deck: the crest of its ridge.
+        let under = under_rampart(self.scenery, self.lap, along);
+        let road = track.height_beside(nearest) - track.jump_beside(nearest) - UNDER_ROAD - under;
         let around_road = road.lerp(
             road_height_field(&self.road_field, point),
             smoothstep(FLAT, FLAT + 25.0, distance),
         );
         let mut blend = smoothstep(FLAT + 10.0, FLAT + 170.0, distance);
+        if under > 0.0 {
+            // Its ridge falls away steeply, from just past its foot.
+            let (from, to) = RIDGE;
+            let falls = smoothstep(track.wall() + from, track.wall() + to, distance);
+            blend = blend.lerp(falls, (under / rampart::DEPTH).min(1.0));
+        }
         if self.shore.is_some() || matches!(self.scenery.coast, Coast::Inland(_)) {
             // En una isla la costa está cerca: el terreno baja hasta el mar
             // en cuanto se pasan los muros. Inland, so it does to the rivers
@@ -2076,7 +2093,9 @@ impl<'a> Shaper<'a> {
         height = height.lerp(pitted, smoothstep(FLAT, FLAT + 12.0, distance));
         // Bajo los puentes, el terreno sigue su forma natural (el mar de la
         // ría), siempre por debajo del tablero.
-        let bridge = over_bridges(self.scenery.bridges, along, self.lap, 15.0);
+        let bridge = over_some(self.scenery.bridges, along, self.lap, 15.0, |style| {
+            style != BridgeStyle::Rampart
+        });
         if bridge > 0.0 {
             let wild = self.natural(point) + self.slopes(point) + self.rocks(point) + mountains;
             let wild = self.pit(point, wild);
@@ -2128,6 +2147,21 @@ impl Shaper<'_> {
         let road = self.track.level_beside(nearest) - UNDER_ROAD;
         floor.lerp(road, 1.0 - smoothstep(FLAT, FLAT + 6.0, nearest.distance))
     }
+}
+
+/// How far under the road the ground lies `along` the lap where the road
+/// runs along the top of a rampart (m; see
+/// [`super::scenery::BridgeStyle::Rampart`]): the crest of a ridge, uneven;
+/// 0 elsewhere, and at the rampart's ends, where the ground comes up to it.
+fn under_rampart(scenery: &Scenery, lap: f32, along: f32) -> f32 {
+    let on = over_some(scenery.bridges, along, lap, rampart::RISES_OVER, |style| {
+        style == BridgeStyle::Rampart
+    });
+    if on == 0.0 {
+        return 0.0;
+    }
+    let uneven = 2.0 * fbm(Vec2::new(along / 45.0, 7.5), 2) - 1.0;
+    on * (rampart::DEPTH + rampart::DEPTH_VARIES * uneven)
 }
 
 /// The colour of a room's floorboards at `p` (linear RGBA), over their

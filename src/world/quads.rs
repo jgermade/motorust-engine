@@ -42,6 +42,20 @@ impl MeshBuilder {
             .extend([base, base + 1, base + 2, base, base + 2, base + 3]);
     }
 
+    /// Adds a quad like [`Self::quad`], with a colour at each corner, blended
+    /// across it.
+    pub fn shaded_quad(&mut self, corners: [(Vec3, Vec2, Color); 4], facing: Vec3) {
+        let first = self.colors.len();
+        // (Turned round, its second and fourth corners change places.)
+        let [a, b, c, _] = corners.map(|(p, ..)| p);
+        let turned = (b - a).cross(c - a).normalize_or_zero().dot(facing) < 0.0;
+        let colors = corners.map(|(.., color)| color.to_linear().to_f32_array());
+        self.quad(corners.map(|(p, uv, _)| (p, uv)), facing, Color::WHITE);
+        let [a, b, c, d] = colors;
+        let colors = if turned { [a, d, c, b] } else { colors };
+        self.colors[first..].copy_from_slice(&colors);
+    }
+
     /// Añade un triángulo, orientado igual que [`Self::quad`].
     pub fn triangle(&mut self, corners: [(Vec3, Vec2); 3], facing: Vec3, color: Color) {
         let [a, b, c] = corners.map(|(p, _)| p);
