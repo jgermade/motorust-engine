@@ -62,6 +62,8 @@ const HAZE: (f32, f32) = (320.0, 6800.0);
 /// The haze of a Mediterranean summer: it begins nearer than on most days
 /// and thickens slowly, so the island's far side is already veiled.
 const MEDITERRANEAN_FOG: (f32, f32) = (300.0, 4200.0);
+/// The haze of a summer day inland: a little nearer than on most days.
+const TEMPERATE_FOG: (f32, f32) = (380.0, 4000.0);
 /// Indoors, the colour of the far walls of the room, and a faint haze down
 /// it: the room is a few hundred metres long.
 const INDOOR_HAZE: Color = Color::srgb(0.84, 0.8, 0.74);
@@ -195,6 +197,38 @@ impl Palette {
                 clouds: Color::WHITE,
                 fog: FOG,
                 grade: Grade::NONE,
+                glint: GLINT,
+                deep_water: None,
+            },
+            // A summer day inland, in temperate country, as photographs of
+            // motocross tracks in green hills show it (Unadilla's, Spring
+            // Creek's: their greens leaning to yellow, their skies pale):
+            // the day's sun, so that nothing that was lit falls in the
+            // shade, but warmer; the sky a soft blue, milky down to the
+            // horizon; and the picture graded as film is, less saturated,
+            // with a little more contrast, its highlights paler.
+            SkyStyle::Temperate => Self {
+                zenith: Color::srgb(0.3, 0.5, 0.78),
+                above_horizon: Color::srgb(0.58, 0.73, 0.9),
+                horizon: Color::srgb(0.82, 0.88, 0.93),
+                glow: 0.15,
+                glow_color: Color::srgb(1.0, 0.98, 0.92),
+                sun_azimuth: SUN_AZIMUTH,
+                sun_elevation: SUN_ELEVATION,
+                sun_disc: Color::srgb(1.0, 0.98, 0.94),
+                sunlight: Color::srgb(1.0, 0.93, 0.81),
+                sunlight_strength: 1.08,
+                ambient: Color::srgb(0.74, 0.82, 1.0),
+                ambient_brightness: 610.0,
+                clouds: Color::srgb(1.0, 0.99, 0.97),
+                fog: TEMPERATE_FOG,
+                grade: Grade {
+                    saturation: 0.8,
+                    contrast: 1.09,
+                    exposure: 0.07,
+                    warmth: 0.012,
+                    highlight_saturation: 0.75,
+                },
                 glint: GLINT,
                 deep_water: None,
             },
@@ -2081,7 +2115,7 @@ mod tests {
     fn the_sky_meets_the_fog_at_the_horizon() {
         for style in [
             SkyStyle::Day,
-            SkyStyle::Day,
+            SkyStyle::Temperate,
             SkyStyle::Mediterranean,
             SkyStyle::GoldenHour,
             SkyStyle::Dusk,
@@ -2163,6 +2197,29 @@ mod tests {
         assert!(warm.red > warm.blue);
         assert!(summer.sun_elevation < day.sun_elevation);
         assert!(summer.ambient_brightness < day.ambient_brightness);
+    }
+
+    #[test]
+    fn a_temperate_summer_day_is_the_day_s_as_a_photograph_shows_it() {
+        let day = Palette::of(SkyStyle::Day);
+        let inland = Palette::of(SkyStyle::Temperate);
+        // The same sun, so nothing that was lit falls in the shade, warmer.
+        assert_eq!(inland.sun_direction(), day.sun_direction());
+        let warm = inland.sunlight.to_srgba();
+        assert!(warm.red > warm.green && warm.green > warm.blue);
+        // Its sky paler, all the way up, and its picture less saturated.
+        let vivid = |c: Color| {
+            let c = c.to_srgba();
+            c.blue - c.red
+        };
+        for elevation in [0.0f32, 0.3, 0.8, 1.5] {
+            let toward = Vec3::new(-elevation.cos(), elevation.sin(), 0.0);
+            let (inland, day) = (inland.sky_color(toward), day.sky_color(toward));
+            assert!(vivid(inland) < 0.75 * vivid(day), "{elevation}");
+        }
+        assert!((0.7..0.9).contains(&inland.grade.saturation));
+        assert!(inland.grade.warmth > 0.0 && inland.grade.warmth < 0.02);
+        assert!(inland.fog.1 < super::super::sea::SEA_EXTENT);
     }
 
     #[test]

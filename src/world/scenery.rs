@@ -250,7 +250,8 @@ pub enum Soil {
     Floor,
 }
 
-/// The light of a track: a summer day; a clear Mediterranean summer
+/// The light of a track: a summer day, as an arcade game draws it or as a
+/// photograph shows it inland; a clear Mediterranean summer
 /// afternoon, graded as a photograph is; the last hours of a clear autumn
 /// afternoon, the sun low and golden; a low sun setting in a warm, hazy
 /// sky; or the black sky of the Moon with the Earth hanging above the
@@ -258,6 +259,10 @@ pub enum Soil {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize)]
 pub enum SkyStyle {
     Day,
+    /// A summer day inland, in temperate country, as photographs show it:
+    /// the day's sun, a little warmer, in a pale, milky sky, and the greens
+    /// neither as pure nor as vivid as under [`SkyStyle::Day`].
+    Temperate,
     Mediterranean,
     GoldenHour,
     Dusk,

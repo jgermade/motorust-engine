@@ -71,7 +71,7 @@ fn ramp_look(line: &Track, index: usize) -> (f32, f32) {
 pub fn earth_color(dust: Dust) -> Color {
     match dust {
         Dust::Sand => Color::srgb(0.84, 0.72, 0.52),
-        Dust::Earth => Color::srgb(0.5, 0.345, 0.22),
+        Dust::Earth => Color::srgb(0.385, 0.275, 0.185),
         Dust::Desert => Color::srgb(0.7, 0.43, 0.28),
         Dust::Slate => Color::srgb(0.32, 0.31, 0.32),
     }
