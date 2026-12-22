@@ -216,7 +216,7 @@ const LANDING_BOOST: f32 = 0.6;
 
 /// What the bikes of a circuit are (see
 /// [`crate::circuits::Circuit::machines`]).
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum Machines {
     /// Road racing bikes.
     #[default]

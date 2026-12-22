@@ -59,6 +59,13 @@ const DUST_LEVELS: usize = 8;
 const DUST_OPACITY: f32 = 0.8;
 /// How many puffs a wheel raises per second for each m/s of speed.
 const DUST_RATE: f32 = 0.85;
+/// On a road of beaten earth, how many of those puffs, how wide and how
+/// long-lived against those off the road: the whole field raises it all lap
+/// long, and as thick as off the road it hid the way ahead from whoever
+/// came behind, and their own bike from them.
+const TRAIL_RATE: f32 = 0.6;
+const TRAIL_SIZE: f32 = 0.55;
+const TRAIL_LIFE: f32 = 0.5;
 /// How much of the bike's speed the air in its wake carries the dust along
 /// at first, at least.
 const DUST_CARRY: f32 = 0.45;
@@ -423,7 +430,7 @@ pub fn kick_up_grass(
         if let Surface::Dirt(dust) | Surface::Trail(dust) = surface {
             raise_dust(
                 state,
-                dust,
+                (dust, matches!(surface, Surface::Trail(_))),
                 &mut kickup,
                 dt,
                 &mut random,
@@ -515,17 +522,23 @@ pub fn kick_up_grass(
 }
 
 /// Raises puffs of `dust` behind a bike riding over dirt: more and wider
-/// the faster it goes, mostly from the rear wheel.
+/// the faster it goes, mostly from the rear wheel; fewer and smaller on a
+/// road of it (`trail`).
 fn raise_dust(
     state: &BikeState,
-    dust: Dust,
+    (dust, trail): (Dust, bool),
     kickup: &mut GrassKickup,
     dt: f32,
     random: &mut impl FnMut() -> f32,
     assets: &DustAssets,
     commands: &mut Commands,
 ) {
-    kickup.accumulator += state.speed * DUST_RATE * dt;
+    let (rate, wide, life) = if trail {
+        (TRAIL_RATE, TRAIL_SIZE, TRAIL_LIFE)
+    } else {
+        (1.0, 1.0, 1.0)
+    };
+    kickup.accumulator += state.speed * DUST_RATE * rate * dt;
     let ahead = forward(state.heading);
     let ahead_3d = Vec3::new(ahead.x, 0.0, ahead.y);
     let right_3d = Vec3::new(-ahead.y, 0.0, ahead.x);
@@ -541,7 +554,7 @@ fn raise_dust(
         let velocity = ahead_3d * carried
             + Vec3::Y * (0.8 + 1.4 * random())
             + right_3d * (random() - 0.5) * (1.5 + state.speed * 0.08);
-        let grown = (1.6 + state.speed * 0.05) * (0.8 + 0.5 * random());
+        let grown = (1.6 + state.speed * 0.05) * (0.8 + 0.5 * random()) * wide;
         let start = 0.5 + 0.25 * random();
         commands.spawn((
             Mesh3d(assets.mesh.clone()),
@@ -555,7 +568,7 @@ fn raise_dust(
                 velocity,
                 spin: (random() - 0.5) * 1.5,
                 lifetime: 0.0,
-                max_lifetime: 0.9 + 0.7 * random(),
+                max_lifetime: (0.9 + 0.7 * random()) * life,
                 size: (start, grown),
                 puff: Puff::Dust(dust),
                 level: DUST_LEVELS - 1,

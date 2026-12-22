@@ -16,6 +16,7 @@ use bevy::window::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::bike::Machines;
 use crate::locale::Language;
 
 pub struct SettingsPlugin;
@@ -223,27 +224,29 @@ impl SpeedUnits {
             }
     }
 
-    /// What the speedometer reads to in these units: 360 km/h or 240 mph,
-    /// or, for bikes that hover (`fast`), 600 km/h or 360 mph.
-    pub fn top(self, fast: bool) -> u32 {
-        match (self, fast) {
-            (SpeedUnits::Kmh, false) => 360,
-            (SpeedUnits::Mph, false) => 240,
-            (SpeedUnits::Kmh, true) => 600,
-            (SpeedUnits::Mph, true) => 360,
+    /// What the speedometer of a bike reads to in these units: far enough
+    /// for its top speed, and not so far that it looks slow on it.
+    pub fn top(self, machines: Machines) -> u32 {
+        match (self, machines) {
+            (SpeedUnits::Kmh, Machines::Road) => 360,
+            (SpeedUnits::Mph, Machines::Road) => 240,
+            (SpeedUnits::Kmh, Machines::Hover) => 600,
+            (SpeedUnits::Mph, Machines::Hover) => 360,
+            (SpeedUnits::Kmh, Machines::Motocross) => 240,
+            (SpeedUnits::Mph, Machines::Motocross) => 180,
         }
     }
 
     /// How far round the speedometer's scale a speed in these units goes,
     /// as the km/h it would be at on a dial to 360 (see
     /// [`crate::speedometer`]): the same dial reads to [`Self::top`].
-    pub fn on_dial(self, speed: f32, fast: bool) -> f32 {
-        speed * 360.0 / self.top(fast) as f32
+    pub fn on_dial(self, speed: f32, machines: Machines) -> f32 {
+        speed * 360.0 / self.top(machines) as f32
     }
 
     /// The figure written at a mark of the dial (as km/h on a dial to 360).
-    pub fn mark(self, dial: u32, fast: bool) -> u32 {
-        dial * self.top(fast) / 360
+    pub fn mark(self, dial: u32, machines: Machines) -> u32 {
+        dial * self.top(machines) / 360
     }
 }
 
