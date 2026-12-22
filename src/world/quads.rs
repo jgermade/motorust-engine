@@ -56,6 +56,20 @@ impl MeshBuilder {
         self.colors[first..].copy_from_slice(&colors);
     }
 
+    /// Adds a quad of a rounded surface: each corner with the way the surface
+    /// faces there, its position on the texture last.
+    pub fn smooth_quad(&mut self, corners: [(Vec3, Vec3, Vec2); 4], color: Color) {
+        let first = self.normals.len();
+        // (Turned round, its second and fourth corners change places.)
+        let [a, b, c, _] = corners.map(|(p, ..)| p);
+        let facing = corners.iter().map(|(_, normal, _)| *normal).sum::<Vec3>();
+        let turned = (b - a).cross(c - a).normalize_or_zero().dot(facing) < 0.0;
+        self.quad(corners.map(|(p, _, uv)| (p, uv)), facing, color);
+        let [a, b, c, d] = corners.map(|(_, normal, _)| normal.to_array());
+        let normals = if turned { [a, d, c, b] } else { [a, b, c, d] };
+        self.normals[first..].copy_from_slice(&normals);
+    }
+
     /// Añade un triángulo, orientado igual que [`Self::quad`].
     pub fn triangle(&mut self, corners: [(Vec3, Vec2); 3], facing: Vec3, color: Color) {
         let [a, b, c] = corners.map(|(p, _)| p);

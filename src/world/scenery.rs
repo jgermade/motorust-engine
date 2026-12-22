@@ -203,6 +203,12 @@ pub enum WallStyle {
     /// in the two colours of the circuit's curbs. The ground beyond it shows
     /// through.
     Tape,
+    /// A bank of the earth a motocross track is of, higher than a rider,
+    /// so that the track runs in a trench where there is one on both sides
+    /// (see `super::road::bank`).
+    Bank,
+    /// Nothing of the engine's: something of a theme's stands there.
+    Bare,
     /// A low concrete parapet, as along a dam's crest on its lake's side:
     /// the water shows over it, a little way down.
     Parapet,

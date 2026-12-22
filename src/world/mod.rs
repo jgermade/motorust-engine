@@ -425,11 +425,9 @@ fn prepare_rest(basis: &Basis, textures: &textures::WorldTextures, urgency: Urge
             urgency.threads(),
         )
     });
-    // On a circuit drawn as voxels, no tufts nor ragged edge of grass by the
-    // road: its grass is the blocks', banded as an arcade racer's.
-    let grass = match scenery.look.voxel_size() {
-        Some(_) => Vec::new(),
-        None => tufts::tuft_pieces(
+    let grass = match tufts::grow_beside(scenery) {
+        false => Vec::new(),
+        true => tufts::tuft_pieces(
             track,
             terrain,
             &basis.roadside.shoulders,

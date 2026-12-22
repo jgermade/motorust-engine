@@ -101,7 +101,7 @@ fn edge(line: &Track, index: usize) -> f32 {
 
 /// A colour `shade` times as bright as `earth` seen over a texture whose
 /// mean colour is `texture`.
-fn tint(earth: Color, texture: Color, shade: f32) -> [f32; 4] {
+pub(super) fn tint(earth: Color, texture: Color, shade: f32) -> [f32; 4] {
     let (e, t) = (earth.to_linear(), texture.to_linear());
     let over = |e: f32, t: f32| shade * e / t.max(0.05);
     [

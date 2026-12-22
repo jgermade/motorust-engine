@@ -6,6 +6,7 @@ use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
 };
 
+pub mod bank;
 mod dirt;
 pub mod rampart;
 
@@ -16,7 +17,7 @@ use super::scenery::{BridgeStyle, Gantry, Paving, Scenery, Side, Soil, Span, Wal
 use super::terrain::{Terrain, shaded};
 use super::textures::{STONE_WALL, WorldTextures};
 use crate::geometry::{fbm, smoothstep};
-use crate::track::{CURB_WIDTH, SURFACE_Y, Track};
+use crate::track::{CURB_WIDTH, Dust, SURFACE_Y, Track};
 
 /// Tamaño (m) que cubre cada repetición de la textura del asfalto.
 const ASPHALT_TILE: f32 = 7.0;
@@ -1182,6 +1183,25 @@ fn spawn_surface(
             spawn(strip, light_strip(scenery.curbs[0]));
         }
     }
+    // Banks of the earth the track is of.
+    let dust = match scenery.paving {
+        Paving::Dirt(dust) => dust,
+        _ => Dust::Earth,
+    };
+    let sand = textures.ground_colors.sand;
+    if let Some(mesh) = bank::banks(road, terrain, dust, sand, |index, side| {
+        style(index, side) == Some(WallStyle::Bank)
+    }) {
+        spawn(
+            mesh,
+            StandardMaterial {
+                base_color_texture: Some(textures.sand.clone()),
+                perceptual_roughness: 0.95,
+                reflectance: 0.15,
+                ..default()
+            },
+        );
+    }
     // Tape on stakes, in the circuit's two curb colours.
     if let Some(mesh) = tape(road, scenery.curbs, |index, side| {
         style(index, side) == Some(WallStyle::Tape)
@@ -1613,6 +1633,8 @@ fn profile(style: WallStyle) -> Profile {
         | WallStyle::ShrineFence
         | WallStyle::Fence
         | WallStyle::Tape
+        | WallStyle::Bank
+        | WallStyle::Bare
         | WallStyle::Blocks
         | WallStyle::Bricks => (
             &[
