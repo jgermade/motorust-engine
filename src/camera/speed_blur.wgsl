@@ -1,13 +1,13 @@
 // The speed blur (see `speed_blur.rs`): under the bike, the road just
 // ridden over, each pixel of a rider's camera's part of the picture as the
 // average of a few samples taken from it towards where the road ahead
-// vanishes, the lower and the faster, the further apart; over the bike and
-// out to the sides it stays sharp, and the rest of the picture is copied as
-// it is. Only the road, from one of its edges to the other as it bends,
-// climbs and banks: the ground beside it, what is under it, what stands over
-// it and the bikes near the camera (the rider's own and the others, by the
-// shape of each, down to their tyres), told by their depth, stay sharp, and
-// are left out of the samples of the road round them.
+// vanishes, the lower and the faster, the further apart; over the bike it
+// stays sharp, and the rest of the picture is copied as it is. Only the
+// road, from one of its edges to the other as it bends, climbs and banks:
+// the ground beside it, what is under it, what stands over it and the bikes
+// near the camera (the rider's own and the others, by the shape of each,
+// down to their tyres), told by their depth, stay sharp, and are left out
+// of the samples of the road round them.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 
@@ -63,10 +63,6 @@ const SAMPLES: i32 = 10;
 // How far towards the vanishing point the samples reach at the most, a
 // share of the way there.
 const REACH: f32 = 0.12;
-// How far out to either side of the bike (a share of the viewport's
-// width) it blurs all it does, and from where on it stays sharp.
-const WIDE: f32 = 0.28;
-const WIDE_EDGE: f32 = 0.46;
 // Where the depth cannot be read, how far round the bike (a share of the
 // viewport's height) it stays sharp, and where it blurs as the rest under
 // it (with the depth, the bike is told from the road by it instead).
@@ -201,14 +197,13 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let shape = vec2(blur.aspect, 1.0);
     let bike = length((local - blur.keep) * shape);
-    // Only under the bike, more the lower, all of it at the bottom; less
-    // out to the sides, none at the edges.
+    // Only from the bike down, more the lower, all of it at the bottom; as
+    // far to the sides as the road goes.
     let under = smoothstep(blur.keep.y, 1.0, local.y);
-    let side = 1.0 - smoothstep(WIDE, WIDE_EDGE, abs(local.x - blur.keep.x));
 #ifdef DEPTH
-    var amount = blur.strength * under * side;
+    var amount = blur.strength * under;
 #else
-    var amount = blur.strength * under * side * smoothstep(KEEP, KEEP_EDGE, bike);
+    var amount = blur.strength * under * smoothstep(KEEP, KEEP_EDGE, bike);
 #endif
     if amount < 0.002 {
         return color;

@@ -1,7 +1,7 @@
 //! The speed blur (Options > Graphics > Road blur): as a bike goes fast,
 //! the road it has just ridden over, under it in its rider's camera's
 //! picture, blurs in streaks towards where the road ahead vanishes, more
-//! the lower; over the bike, out to the sides and on the bike itself it
+//! the lower; over the bike and on the bike itself it
 //! stays sharp. One pass over the picture, after the edges are smoothed,
 //! as Bevy's FXAA is drawn: a few samples of each pixel taken towards the
 //! vanishing point, more and further apart the faster and the lower.
@@ -32,6 +32,7 @@ use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::ecs::query::QueryItem;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
@@ -273,6 +274,28 @@ impl Footing {
             road_from_world,
             sections,
         })
+    }
+}
+
+/// The circuit being raced on.
+#[derive(SystemParam)]
+struct Raced<'w> {
+    track: Option<Res<'w, Track>>,
+    circuits: Option<Res<'w, Circuits>>,
+    current: Option<Res<'w, CurrentCircuit>>,
+}
+
+impl Raced<'_> {
+    fn scenery(&self) -> Option<&Scenery> {
+        let circuits = self.circuits.as_ref()?;
+        Some(&circuits.get(**self.current.as_ref()?).scenery)
+    }
+
+    /// Whether it, or how it looks, has changed since the last frame.
+    fn is_new(&self) -> bool {
+        self.track.as_ref().is_some_and(|track| track.is_changed())
+            || (self.circuits.as_ref()).is_some_and(|circuits| circuits.is_changed())
+            || (self.current.as_ref()).is_some_and(|current| current.is_changed())
     }
 }
 
@@ -565,25 +588,16 @@ fn read_depth(mut cameras: Query<&mut Camera3d, Added<SpeedBlur>>) {
 fn aim_speed_blur(
     state: Option<Res<State<GameState>>>,
     settings: Res<Settings>,
-    track: Option<Res<Track>>,
-    circuits: Option<Res<Circuits>>,
-    current: Option<Res<CurrentCircuit>>,
+    circuit: Raced,
     mut cameras: Query<(&ChaseCamera, &Camera, &GlobalTransform, &mut SpeedBlur)>,
     frames: Query<(&BikeFrame, &GlobalTransform)>,
     drawn: Query<(&Geometry, &BikeState)>,
     mut found: Local<EdgesFound>,
 ) {
-    let new = track.as_ref().is_some_and(|track| track.is_changed())
-        || circuits
-            .as_ref()
-            .is_some_and(|circuits| circuits.is_changed())
-        || current.as_ref().is_some_and(|current| current.is_changed());
-    if new {
+    if circuit.is_new() {
         found.0.clear();
     }
-    let scenery = circuits
-        .zip(current)
-        .map(|(circuits, current)| &circuits.get(*current).scenery);
+    let raced = circuit.track.as_deref().zip(circuit.scenery());
     let racing = state.is_some_and(|state| *state.get() == GameState::Race);
     for (chase, camera, transform, mut blur) in &mut cameras {
         let strength = if racing && settings.speed_blur && chase.ahead != Vec3::ZERO {
@@ -611,7 +625,7 @@ fn aim_speed_blur(
             Some((edges, radius)) => {
                 Footing::straight(chase.bike, chase.ahead, road_up, edges, radius)
             }
-            None => (track.as_ref().zip(scenery))
+            None => raced
                 .and_then(|(track, scenery)| {
                     Footing::between(track, chase.bike, |road, index| {
                         found.at(track, scenery, road, index)
