@@ -211,18 +211,39 @@ impl PilotBlueprint {
 /// they do altogether (m).
 const UPRIGHT_BARS: (f32, f32) = (0.0, 0.1);
 /// Upright, the back is bent this much of the way.
-const UPRIGHT_BEND: f32 = 0.45;
+const UPRIGHT_BEND: f32 = 0.55;
+/// Upright, how much of the bend is taken off sitting up, braking or stopped:
+/// on the grid, too, the rider leans over the bars.
+const UPRIGHT_SIT_UP: f32 = 0.15;
+/// Upright, how straight the leg with its foot on the ground is.
+const STRAIGHT_LEG: f32 = 0.975;
+/// Upright, how far behind the grips the hips are (m), as measured on
+/// photographs of races: sat, stood on the pegs, and in a bend, up by the
+/// tank.
+const HIPS_BEHIND_SAT: f32 = 0.48;
+const HIPS_BEHIND_STANDING: f32 = 0.52;
+const HIPS_BEHIND_IN_A_BEND: f32 = 0.42;
 /// The rider of an upright bike leans it under them, the body to the other
 /// side a little, instead of hanging off it.
 const LEANS_IT_UNDER: f32 = -0.3;
-/// Standing on the pegs, how far up and back the hips go (m), and how much
-/// of it on the ground, fast.
-const STANDING: Vec3 = Vec3::new(0.0, 0.11, 0.1);
+/// Standing on the pegs, how far up the hips go (m), and how much of it on
+/// the ground, fast.
+const STANDING: f32 = 0.11;
 const STANDS_ON_THE_GROUND: f32 = 0.55;
 /// How fast the rider stands up as the bike takes off, and sits.
 const STAND_RESPONSE: f32 = 9.0;
+/// How far the upper arms of the rider of an upright bike drop from the
+/// shoulders (degrees under the horizontal), as measured on photographs of
+/// races: stopped, sat, stood on the pegs, and leant into a bend the arm of
+/// the outside, held up, and that of the inside, almost straight.
+const ARM_DROPS_STOPPED: f32 = 38.0;
+const ARM_DROPS_SAT: f32 = 40.0;
+const ARM_DROPS_STANDING: f32 = 34.0;
+const ARM_DROPS_IN_A_BEND: [f32; 2] = [10.0, 55.0];
+/// The lean (rad) at which the rider is altogether as in a bend.
+const IN_A_BEND: f32 = 0.8;
 /// Where the foot of the inside of a bend goes, off its peg, on an upright
-/// bike leant this much of the most: out and ahead of the seat (m), and how
+/// bike leant this much of the most: out and ahead of the hips (m), and how
 /// high.
 const FOOT_OUT: Vec3 = Vec3::new(0.36, 0.52, -0.36);
 const FOOT_OUT_LEAN: (f32, f32) = (0.55, 0.9);
@@ -247,6 +268,72 @@ fn tallness(seat: Vec3) -> f32 {
 fn foot_on_the_ground(geometry: &Geometry) -> Vec3 {
     let tall = tallness(geometry.seat);
     Vec3::new(0.38 - 0.1 * tall, 0.19 + 0.06 * tall, geometry.seat.z)
+}
+
+/// How far into a bend an upright bike is, from its lean: 0 to 1.
+fn into_a_bend(stance: &Stance) -> f32 {
+    (stance.lean.abs() / IN_A_BEND).min(1.0)
+}
+
+/// How far back from the seat's place the hips of the rider of an upright
+/// bike go, to be as far from its bars as they are in a race.
+fn hips_back(stance: &Stance) -> f32 {
+    let behind = HIPS_BEHIND_SAT
+        .lerp(HIPS_BEHIND_STANDING, stance.stand)
+        .lerp(HIPS_BEHIND_IN_A_BEND, into_a_bend(stance));
+    (behind - stance.bars_ahead) * stance.upright * (1.0 - stance.down)
+}
+
+/// Where the foot of the inside of a bend (`side`, 1 the right) goes, off
+/// its peg: ahead of the hips, up by the tank then.
+fn foot_out(grip: Vec3, side: f32) -> Vec3 {
+    FOOT_OUT * Vec3::new(side, 1.0, 1.0) + Vec3::Z * (grip.z + HIPS_BEHIND_IN_A_BEND)
+}
+
+/// How far the hips come down (m) for the foot to reach the ground.
+fn foot_down_drop(stance: &Stance) -> f32 {
+    (0.06 + 0.06 * tallness(stance.seat)) * stance.foot_down
+}
+
+/// How much of [`foot_down_drop`] the rider of an upright bike does not need
+/// (m), standing with that leg almost straight, so as not to sink behind the
+/// bars; from the hips' place and rotation with all of it.
+fn hips_spared(skeleton: &Skeleton, stance: &Stance, position: &[Vec3], rotation: &[Quat]) -> f32 {
+    let [thigh, shin, foot, _] = skeleton.bones.legs[0];
+    let hips = skeleton.bones.hips;
+    let to_hip = position[hips] + rotation[hips] * skeleton.offsets[thigh] - stance.pegs[0];
+    let leg = STRAIGHT_LEG * (skeleton.offsets[shin].length() + skeleton.offsets[foot].length());
+    let height = (leg * leg - to_hip.xz().length_squared()).max(0.0).sqrt();
+    (height - to_hip.y).clamp(0.0, foot_down_drop(stance)) * stance.upright
+}
+
+/// Which way the elbow of an arm (from its shoulder to its wrist, with its
+/// two lengths) goes on an upright bike: out to its side, with the upper arm
+/// dropping from the shoulder as it does in a race, to the eyes of who
+/// watches it, however much the bike leans; or as near as the arm can.
+fn elbow_out(shoulder: Vec3, wrist: Vec3, lengths: [f32; 2], stance: &Stance, side: f32) -> Vec3 {
+    let bend = into_a_bend(stance);
+    let inside = usize::from(stance.lean * side < 0.0);
+    let drop = ARM_DROPS_SAT
+        .lerp(ARM_DROPS_STANDING, stance.stand)
+        .lerp(ARM_DROPS_IN_A_BEND[inside], bend)
+        .lerp(ARM_DROPS_STOPPED, stance.foot_down);
+    // The elbow can be anywhere on a circle round the line from the shoulder
+    // to the wrist: where it is as high as wanted, on the outside.
+    let up = Quat::from_rotation_z(-stance.lean) * Vec3::Y;
+    let to_wrist = wrist - shoulder;
+    let axis = to_wrist.normalize_or(Vec3::NEG_Z);
+    let [upper, lower] = lengths;
+    let reach = to_wrist.length().clamp(1e-3, upper + lower);
+    let along = (upper * upper - lower * lower + reach * reach) / (2.0 * reach);
+    let radius = (upper * upper - along * along).max(0.0).sqrt();
+    let top = up.reject_from_normalized(axis).normalize_or(up);
+    let outward = Vec3::new(side, 0.0, 0.5);
+    let level = axis.cross(up).normalize_or(outward);
+    let level = level * level.dot(outward).signum();
+    let height = -upper * drop.to_radians().sin() - along * axis.dot(up);
+    let cos = (height / (radius * top.dot(up)).max(1e-3)).clamp(-1.0, 1.0);
+    top * cos + level * (1.0 - cos * cos).sqrt()
 }
 
 /// En la moto: los huesos de su piloto y su postura suavizada.
@@ -312,7 +399,7 @@ pub(super) fn spawn(
 }
 
 /// Lo que decide la postura en un instante, en el espacio de la moto.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Stance {
     pub seat: Vec3,
     /// Puños derecho e izquierdo, ya girados con la dirección.
@@ -337,6 +424,8 @@ pub(super) struct Stance {
     pub foot_down: f32,
     /// How upright the bike is ridden (see [`uprightness`]).
     pub upright: f32,
+    /// How far ahead of the seat's place the grips are (m).
+    pub bars_ahead: f32,
     /// Standing on the pegs, from 0 to 1.
     pub stand: f32,
     /// Off the bike, from 0 to 1: the back straightens up over the hips, so
@@ -358,7 +447,8 @@ pub(super) fn pose(skeleton: &Skeleton, stance: &Stance) -> Vec<Transform> {
 
     // La espalda se dobla lo que pide la postura y, si así los brazos no
     // llegan a los puños (al incorporarse o al descolgarse), lo justo más.
-    let wanted = ((1.0 - SIT_UP * stance.sit_up)
+    let sit_up = SIT_UP.lerp(UPRIGHT_SIT_UP, stance.upright * (1.0 - stance.down));
+    let wanted = ((1.0 - sit_up * stance.sit_up)
         + TUCK * stance.tuck * (1.0 - stance.sit_up)
         + 0.6 * stance.wheelie.max(0.0))
         * 1.0f32.lerp(UPRIGHT_BEND, stance.upright)
@@ -395,8 +485,10 @@ pub(super) fn pose(skeleton: &Skeleton, stance: &Stance) -> Vec<Transform> {
     // Brazos a los puños y piernas a las estriberas.
     for (side_index, side) in [1.0f32, -1.0].into_iter().enumerate() {
         let [arm, forearm, hand] = bones.arms[side_index];
-        // The elbows down by the tank, or out and up behind high bars.
-        let pole = Vec3::new(side, -0.7, 0.5).lerp(Vec3::new(side, 0.35, 0.45), stance.upright);
+        // The elbows down by the tank, or out to the sides behind high bars.
+        let lengths = [forearm, hand].map(|bone| skeleton.offsets[bone].length());
+        let out = elbow_out(position[arm], wrists[side_index], lengths, stance, side);
+        let pole = Vec3::new(side, -0.7, 0.5).lerp(out, stance.upright);
         reach(
             skeleton,
             &mut position,
@@ -458,13 +550,15 @@ fn torso(skeleton: &Skeleton, stance: &Stance, bend: f32) -> (Vec<Vec3>, Vec<Qua
     let hang = stance.hang * 1.0f32.lerp(LEANS_IT_UNDER, stance.upright);
     let hip_shift = Vec3::new(
         -HANG_OFF * hang + (0.05 + 0.03 * tall) * stance.foot_down,
-        (-0.06 - 0.06 * tall) * stance.foot_down,
+        -foot_down_drop(stance),
         stance.surge,
-    ) + STANDING * stance.stand;
+    ) + Vec3::Y * STANDING * stance.stand
+        + Vec3::Z * hips_back(stance);
     position[bones.hips] = stance.seat + hip_shift;
     rotation[bones.hips] = Quat::from_rotation_z(HANG_OFF_LEAN * 0.5 * hang)
         * pitch(PELVIS_PITCH * bend)
         * joints[bones.hips].rotation;
+    position[bones.hips].y += hips_spared(skeleton, stance, &position, &rotation);
 
     // Cinemática directa desde la cadera, doblando la espalda y levantando la
     // cabeza: cada giro se aplica en el hueso y arrastra a sus hijos.
@@ -693,7 +787,7 @@ pub(super) fn pose_pilots(
             steering.transform_point((geometry.grip - geometry.steering_head) * mirror)
         };
         let peg = |side: f32| {
-            let out = FOOT_OUT * Vec3::new(side, 1.0, 1.0) + Vec3::Z * geometry.seat.z;
+            let out = foot_out(geometry.grip, side);
             let inside = smoothstep(FOOT_OUT_LEAN.0, FOOT_OUT_LEAN.1, -pilot.hang * side);
             let off = if state.grounded {
                 upright * inside
@@ -741,6 +835,7 @@ pub(super) fn pose_pilots(
             lean: if is_crashing { 0.0 } else { state.lean },
             foot_down: pilot.foot_down,
             upright,
+            bars_ahead: geometry.seat.z - geometry.grip.z,
             stand: pilot.stand,
             down: crash.map_or(0.0, |c| c.let_go()),
         };
@@ -797,6 +892,7 @@ pub mod tests {
             lean: 0.0,
             foot_down: 0.0,
             upright: uprightness(&geometry),
+            bars_ahead: geometry.seat.z - geometry.grip.z,
             stand: 0.0,
             down: 0.0,
         }
@@ -829,14 +925,135 @@ pub mod tests {
                     ..stance
                 };
                 hands_and_feet_reach(&skeleton, &standing);
-                let mut foot_out = stance;
-                for (side, peg) in [1.0f32, -1.0].into_iter().zip(&mut foot_out.pegs) {
+                let mut bend = Stance {
+                    lean: IN_A_BEND * hang,
+                    ..stance
+                };
+                for (side, peg) in [1.0f32, -1.0].into_iter().zip(&mut bend.pegs) {
                     if hang * side < 0.0 && stance.upright > 0.0 {
-                        *peg = FOOT_OUT * Vec3::new(side, 1.0, 1.0) + Vec3::Z * stance.seat.z;
+                        *peg = foot_out(model.geometry.grip, side);
                     }
                 }
-                hands_and_feet_reach(&skeleton, &foot_out);
+                hands_and_feet_reach(&skeleton, &bend);
             }
+        }
+    }
+
+    /// How far (degrees) each upper arm drops from the shoulder under the
+    /// horizontal, right and left, to the eyes of who watches the race; and
+    /// how far the back leans forward over the hips.
+    fn arms_and_back(skeleton: &Skeleton, stance: &Stance) -> ([f32; 2], f32) {
+        let posed = pose(skeleton, stance);
+        let at = |bone: usize| posed[bone].translation;
+        let bones = &skeleton.bones;
+        let up = Quat::from_rotation_z(-stance.lean) * Vec3::Y;
+        let drops = bones.arms.map(|[arm, forearm, _]| {
+            (at(arm) - at(forearm))
+                .normalize()
+                .dot(up)
+                .asin()
+                .to_degrees()
+        });
+        let shoulders = 0.5 * (at(bones.arms[0][0]) + at(bones.arms[1][0]));
+        let back = shoulders - at(bones.hips);
+        (drops, (-back.z).atan2(back.y).to_degrees())
+    }
+
+    /// As on photographs of races: the elbows out and well under the
+    /// shoulders, the back over the bars, and in a bend the elbow of the
+    /// outside as high as the shoulder, no more.
+    fn rides_as_in_a_motocross_race(skeleton: &Skeleton, sat: &Stance) {
+        let riding = |stand: f32, tuck: f32| Stance {
+            stand,
+            tuck,
+            ..*sat
+        };
+        let ways = [
+            ("sat", riding(0.0, 0.0)),
+            ("fast", riding(STANDS_ON_THE_GROUND, 1.0)),
+            ("in the air", riding(1.0, 0.0)),
+        ];
+        for (name, stance) in ways {
+            let (drops, back) = arms_and_back(skeleton, &stance);
+            for drop in drops {
+                assert!((25.0..50.0).contains(&drop), "{name}, an arm at {drop}");
+            }
+            assert!((25.0..50.0).contains(&back), "{name}, the back at {back}");
+            let posed = pose(skeleton, &stance);
+            for [arm, forearm, _] in skeleton.bones.arms {
+                let out = posed[forearm].translation.x.abs() - posed[arm].translation.x.abs();
+                assert!(out > 0.1, "{name}, an elbow {out} m out");
+            }
+        }
+        let lean = IN_A_BEND;
+        let bend = Stance {
+            lean,
+            hang: 0.8,
+            ..*sat
+        };
+        let ([outside, inside], _) = arms_and_back(skeleton, &bend);
+        assert!((0.0..25.0).contains(&outside), "the outside at {outside}");
+        assert!(inside > outside + 20.0, "{inside} and {outside}");
+    }
+
+    pub fn motocross_riders_ride_as_in_a_race_on(roster: &'static crate::bike::Roster) {
+        let mut ridden = 0;
+        for model in models(roster) {
+            let stance = stance_on(model);
+            if stance.upright < 1.0 {
+                continue;
+            }
+            ridden += 1;
+            let skeleton = skeleton_of(model);
+            rides_as_in_a_motocross_race(&skeleton, &stance);
+            // On the grid too, with a foot down.
+            let stopped = Stance {
+                lean: crate::bike::STOPPED_LEAN,
+                foot_down: 1.0,
+                sit_up: 1.0,
+                pegs: [foot_on_the_ground(&model.geometry), stance.pegs[1]],
+                ..stance
+            };
+            let (drops, back) = arms_and_back(&skeleton, &stopped);
+            for drop in drops {
+                assert!((20.0..50.0).contains(&drop), "stopped, an arm at {drop}");
+            }
+            assert!((18.0..45.0).contains(&back), "stopped, the back at {back}");
+        }
+        assert!(ridden > 0, "no motocross bikes in the roster");
+    }
+
+    #[test]
+    fn the_elbows_of_an_upright_rider_go_out_as_low_as_told() {
+        let lengths = [0.28, 0.26];
+        for side in [1.0, -1.0] {
+            let shoulder = Vec3::new(0.18 * side, 1.35, 0.05);
+            let wrist = Vec3::new(0.36 * side, 1.17, -0.25);
+            for (lean, foot_down, stand, drop) in [
+                (0.0, 0.0, 0.0, ARM_DROPS_SAT),
+                (0.0, 0.0, 1.0, ARM_DROPS_STANDING),
+                (0.0, 1.0, 0.0, ARM_DROPS_STOPPED),
+                (IN_A_BEND * side, 0.0, 0.0, ARM_DROPS_IN_A_BEND[0]),
+            ] {
+                let stance = Stance {
+                    lean,
+                    foot_down,
+                    stand,
+                    ..Stance::default()
+                };
+                let pole = elbow_out(shoulder, wrist, lengths, &stance, side);
+                let elbow = bend_point(shoulder, wrist, lengths[0], lengths[1], pole);
+                let up = Quat::from_rotation_z(-lean) * Vec3::Y;
+                let dropped = ((shoulder - elbow).dot(up) / lengths[0])
+                    .asin()
+                    .to_degrees();
+                assert!((dropped - drop).abs() < 0.5, "{dropped} for {drop}");
+                assert!(elbow.x * side > 0.18 + 0.05, "out to its side: {elbow}");
+            }
+            // One it cannot reach: as near as the arm goes.
+            let far = Vec3::new(0.36 * side, 1.35, -0.46);
+            let pole = elbow_out(shoulder, far, lengths, &Stance::default(), side);
+            assert!(pole.is_finite() && pole.length() > 0.9);
         }
     }
 
