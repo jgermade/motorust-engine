@@ -180,9 +180,6 @@ struct ChaseCamera {
     /// its slope, or round a loop or a tube the camera's own up. What stands
     /// over the road there stays sharp (see [`speed_blur`]).
     road_up: Vec3,
-    /// How far under the bike its wheels hang (m), flying: nothing of the
-    /// road is over them.
-    hanging: f32,
 }
 
 /// El stick derecho del mando que más se esté moviendo (x a la derecha, y
@@ -677,7 +674,6 @@ fn follow_player(
         } else {
             road_up(bike_transform.forward().as_vec3())
         };
-        chase.hanging = state.hanging();
 
         if let Projection::Perspective(perspective) = projection.as_mut() {
             perspective.fov = field_of_view(tuning.machines(), speed_factor) + chase.wider;

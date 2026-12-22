@@ -61,6 +61,7 @@ use crate::track::{Surface, Track};
 #[cfg(any(test, feature = "testing"))]
 pub use preview::stretch as preview_stretch;
 // For the benchmark, which leaves the ground out of the shadows for a turn.
+pub use lod::{level_at, simplify_textured};
 #[cfg(not(target_arch = "wasm32"))]
 pub use terrain::GroundPiece;
 #[cfg(any(test, feature = "testing"))]

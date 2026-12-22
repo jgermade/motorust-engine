@@ -73,6 +73,8 @@ pub struct Context {
     pub speed_blur: bool,
     /// Whether the props far away are drawn lighter.
     pub far_props: bool,
+    /// Whether the bikes far away are drawn lighter.
+    pub far_bikes: bool,
     /// The performance forced: off, or the frame rate it keeps.
     pub performance: String,
     /// The sea: mirroring or the cartoon one.
@@ -93,7 +95,7 @@ impl Context {
     fn pairs(&self) -> String {
         format!(
             "state={} mode={} players={} paused={} track={:?} trees={} lighter_far_trees={} \
-             lighter_far_props={} lighter_split_screen={} force_performance={} water={} shadows={} antialiasing={} relief={} road_relief={} flat_at_speed={} grass_tiling={} speed_blur={} render_scale={} render={} fps_limit={} \
+             lighter_far_props={} lighter_far_bikes={} lighter_split_screen={} force_performance={} water={} shadows={} antialiasing={} relief={} road_relief={} flat_at_speed={} grass_tiling={} speed_blur={} render_scale={} render={} fps_limit={} \
              resolution={} fullscreen={} pipelined_rendering={} frame_latency={} window={} ui_scale={:.2}",
             self.state,
             self.mode,
@@ -103,6 +105,7 @@ impl Context {
             self.trees,
             self.far_trees,
             self.far_props,
+            self.far_bikes,
             self.split_detail,
             self.performance,
             self.water,
@@ -632,6 +635,7 @@ fn log_performance(
         grass_tiling: format!("{:?}", settings.grass_tiling),
         speed_blur: settings.speed_blur,
         far_props: settings.lighter_far_props,
+        far_bikes: settings.lighter_far_bikes,
         // As the options say, or as far as the performance forced has come.
         render_scale: render_percent(detail.as_deref()),
         render: window.map_or_else(

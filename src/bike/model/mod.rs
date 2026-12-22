@@ -19,6 +19,7 @@
 pub mod designs;
 pub mod hover;
 pub mod imported;
+pub mod levels;
 mod livery;
 pub mod pilot;
 mod rider;
@@ -113,28 +114,43 @@ pub struct BikeModelPlugin;
 
 impl Plugin for BikeModelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BikeBlueprint>().add_systems(
-            Update,
-            (
-                spin_wheels,
-                brake_light,
-                hover::light_pads,
-                hover::trail_nitro,
+        app.init_resource::<BikeBlueprint>()
+            .init_resource::<levels::LighterBikes>()
+            .add_systems(
+                PostUpdate,
                 (
-                    (steer_front, rider::hang_off, rider::sit_up),
-                    (
-                        move_chassis,
-                        rider::reach_grips,
-                        rider::reach_pegs,
-                        rider::look_ahead,
-                        pilot::pose_pilots,
-                    ),
-                    // After the chassis: it undoes the chassis transforms.
-                    update_rider_mount,
+                    levels::make_lighter_bikes,
+                    // With the pieces where they are and whether they are
+                    // seen, before what each camera sees is worked out.
+                    levels::dress_bikes
+                        .after(bevy::transform::TransformSystems::Propagate)
+                        .after(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate)
+                        .before(bevy::camera::visibility::VisibilitySystems::CheckVisibility),
                 )
                     .chain(),
-            ),
-        );
+            )
+            .add_systems(
+                Update,
+                (
+                    spin_wheels,
+                    brake_light,
+                    hover::light_pads,
+                    hover::trail_nitro,
+                    (
+                        (steer_front, rider::hang_off, rider::sit_up),
+                        (
+                            move_chassis,
+                            rider::reach_grips,
+                            rider::reach_pegs,
+                            rider::look_ahead,
+                            pilot::pose_pilots,
+                        ),
+                        // After the chassis: it undoes the chassis transforms.
+                        update_rider_mount,
+                    )
+                        .chain(),
+                ),
+            );
     }
 }
 
@@ -271,6 +287,9 @@ struct Part {
     /// Material propio, en vez del de la pintura (los modelos importados).
     material: Option<Handle<StandardMaterial>>,
     mesh: Handle<Mesh>,
+    /// Whether it is drawn lighter far away (see [`levels`]): the heavy
+    /// pieces of the models made elsewhere.
+    lighter: bool,
     /// Colocación respecto a su punto de montaje.
     transform: Transform,
 }
@@ -461,6 +480,7 @@ impl Parts<'_> {
             material: None,
             mesh,
             transform,
+            lighter: false,
         });
     }
 
@@ -474,6 +494,7 @@ impl Parts<'_> {
         self.add(mount, Paint::Plastic, mesh, Transform::IDENTITY);
         if let Some(part) = self.list.last_mut() {
             part.material = Some(material);
+            part.lighter = true;
         }
     }
 
@@ -766,6 +787,15 @@ pub struct RiderMount {
     pub bike: Entity,
 }
 
+/// The frame a bike's model stands in as it leans and lifts its wheel (in a
+/// wheelie, or a stoppie): its origin on the road between its wheels, as
+/// [`Geometry`] measures it, under the suspension. For what must know
+/// where the whole bike is drawn (see [`crate::camera::speed_blur`]).
+#[derive(Component, Debug, Clone, Copy)]
+pub struct BikeFrame {
+    pub bike: Entity,
+}
+
 /// En la moto: los pivotes que mueven el caballito y la suspensión.
 #[derive(Component)]
 struct ChassisRig {
@@ -805,7 +835,7 @@ pub fn spawn(
     let geometry = bodywork.geometry;
     // Puntos de montaje: entidades vacías que las animaciones mueven.
     let lean = pivot(commands, bike, Vec3::ZERO, LeanPivot);
-    let tilt = pivot(commands, lean, Vec3::ZERO, ());
+    let tilt = pivot(commands, lean, Vec3::ZERO, BikeFrame { bike });
     let body = pivot(commands, tilt, Vec3::ZERO, ());
     let rider_mount = pivot(commands, body, Vec3::ZERO, RiderMount { bike });
     let steering = pivot(commands, body, geometry.steering_head, ());
@@ -907,12 +937,15 @@ pub fn spawn(
                 None => continue,
             },
         };
-        commands.spawn((
+        let mut piece = commands.spawn((
             Mesh3d(part.mesh.clone()),
             MeshMaterial3d(part.material.clone().unwrap_or_else(|| paint(part.paint))),
             part.transform,
             ChildOf(parent),
         ));
+        if part.lighter {
+            piece.insert(levels::BikeLevels::new(part.mesh.clone()));
+        }
     }
 
     match (&rider, &bodywork.pilot) {

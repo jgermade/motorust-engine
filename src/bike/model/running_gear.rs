@@ -267,7 +267,8 @@ impl Solid {
     fn mesh(self) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
-            RenderAssetUsages::RENDER_WORLD,
+            // Kept here too, to be made lighter (see [`super::levels`]).
+            RenderAssetUsages::default(),
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
@@ -640,5 +641,31 @@ mod tests {
         let suspension = super::super::super::chassis::MOTOCROSS;
         assert!(over > suspension.extension / 26f32.to_radians().cos() + 0.05);
         assert!(under > 0.1);
+    }
+
+    #[test]
+    fn a_far_bike_s_are_lighter_as_big_and_of_the_same_colours() {
+        use crate::bike::model::levels::lighter;
+        use bevy::camera::primitives::MeshAabb;
+        let geometry = geometry();
+        let triangles = |mesh: &Mesh| mesh.indices().map_or(0, |indices| indices.len() / 3);
+        for mesh in [
+            GEAR.front_wheel(&geometry),
+            GEAR.rear_wheel(&geometry),
+            GEAR.on_the_legs(&geometry),
+            GEAR.on_the_swingarm(&geometry),
+        ] {
+            // Not only on the GPU: it could not be read to be made lighter.
+            assert!(mesh.asset_usage.contains(RenderAssetUsages::MAIN_WORLD));
+            let whole = triangles(&mesh);
+            let size = |mesh: &Mesh| mesh.compute_aabb().unwrap().half_extents;
+            // A chain's rods come to no fewer than a sixth of what they were.
+            for (made, share) in lighter(&mesh).iter().zip([4, 5]) {
+                assert!(triangles(made) <= (whole / share).max(64), "{whole}");
+                assert!(made.attribute(Mesh::ATTRIBUTE_COLOR).is_some());
+                let shrunk = (size(made) - size(&mesh)).abs().max_element();
+                assert!(shrunk < 0.03, "{shrunk}");
+            }
+        }
     }
 }

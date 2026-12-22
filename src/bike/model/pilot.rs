@@ -382,6 +382,7 @@ pub(super) fn spawn(
             joints: joints.clone(),
         },
         DynamicSkinnedMeshBounds,
+        super::levels::BikeLevels::new(blueprint.mesh.clone()),
         Transform::default(),
         ChildOf(body),
     ));
