@@ -249,6 +249,9 @@ pub enum Soil {
     /// Grey lunar regolith and basaltic crater rock; its tunnels are
     /// pressurized space-station corridors lit by cool white-cyan strips.
     Lunar,
+    /// A desert's sand (see `super::dunes`): golden, all over the land but
+    /// for a green strip by its fresh water.
+    Dunes,
     /// The floor of a room, indoors: flat boards, with no rock, sand nor
     /// grass; its tunnels are what stands over the road (a table, another
     /// stretch of the road), which draw nothing of their own (the toy
@@ -642,6 +645,9 @@ pub struct Scenery {
     /// greens (the grass in flower darkens half as much, the flowers being
     /// lighter; the hedges as much as the grass).
     pub grass_shade: f32,
+    /// Dunes over the open land, on top of its hills: none if left out.
+    #[serde(default)]
+    pub dunes: Option<super::dunes::Dunes>,
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub massifs: &'static [Massif],
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]

@@ -109,7 +109,7 @@ fn terrain_surface(ground: Ground, soil: Soil) -> Surface {
         (Soil::Lunar, Ground::Sand | Ground::Rock) => Surface::Dirt(Dust::Slate),
         (_, Ground::Sand) => Surface::Dirt(Dust::Sand),
         (_, Ground::Grass) => Surface::Grass,
-        (Soil::Rock | Soil::Granite, Ground::Rock) => Surface::Dirt(Dust::Sand),
+        (Soil::Rock | Soil::Granite | Soil::Dunes, Ground::Rock) => Surface::Dirt(Dust::Sand),
         (Soil::Checkered, Ground::Rock) => Surface::Dirt(Dust::Earth),
         // Only on the tallest mountains, never by a road.
         (_, Ground::Snow) => Surface::Grass,

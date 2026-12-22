@@ -157,7 +157,7 @@ pub fn structure_pieces(
             plain: None,
         }));
         let rock = match scenery.soil {
-            Soil::Rock | Soil::Mine | Soil::Floor => StandardMaterial {
+            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Floor => StandardMaterial {
                 base_color: Color::srgb(0.85, 0.75, 0.6),
                 base_color_texture: Some(textures.rock.clone()),
                 perceptual_roughness: 0.9,
@@ -194,13 +194,15 @@ pub fn structure_pieces(
                 metallic: 0.3,
                 ..default()
             },
-            Soil::Rock | Soil::Mine | Soil::Granite | Soil::Floor => StandardMaterial {
-                base_color: Color::srgb(0.95, 0.78, 0.52),
-                base_color_texture: Some(textures.panels.clone()),
-                emissive: LinearRgba::rgb(0.12, 0.08, 0.035),
-                perceptual_roughness: 0.85,
-                ..default()
-            },
+            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Granite | Soil::Floor => {
+                StandardMaterial {
+                    base_color: Color::srgb(0.95, 0.78, 0.52),
+                    base_color_texture: Some(textures.panels.clone()),
+                    emissive: LinearRgba::rgb(0.12, 0.08, 0.035),
+                    perceptual_roughness: 0.85,
+                    ..default()
+                }
+            }
             Soil::Lunar => StandardMaterial {
                 base_color: Color::srgb(0.72, 0.82, 0.96),
                 base_color_texture: Some(textures.panels.clone()),

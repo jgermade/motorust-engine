@@ -7,6 +7,7 @@ mod boosters;
 pub mod cavern;
 pub mod dam;
 pub mod detail;
+pub mod dunes;
 pub mod flowers;
 mod foliage;
 mod lamps;
