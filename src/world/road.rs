@@ -658,6 +658,52 @@ pub fn paved_edge(track: &Track, number: usize, index: usize) -> f32 {
     }
 }
 
+/// How far to the left and to the right of the centre line of road number
+/// `number` what is drawn as road goes at point `index` (m): its asphalt and
+/// its curbs; out to the walls where it is a deck of planks, slabs or
+/// plates, beaten earth or water; and over the road that meets it there, if
+/// one does, to its far edge.
+pub fn road_edges(track: &Track, scenery: &Scenery, number: usize, index: usize) -> [f32; 2] {
+    /// How much further each look for the other road goes (m), and how far
+    /// in all.
+    const STEP: f32 = 0.5;
+    const STEPS: usize = 50;
+    let line = track.road(number);
+    let (along, lap) = (line.lap_along_at(index), track.lap_length());
+    let to_the_walls = matches!(scenery.paving, Paving::Dirt(_) | Paving::Plates)
+        && scenery.soil != Soil::Floor
+        || number == 0
+            && scenery
+                .bridges
+                .iter()
+                .any(|bridge| bridge.style.bare() && bridge.span.contains(along, lap));
+    let edge = match to_the_walls {
+        true => line.wall_at(index),
+        // (On an arcade road, curbs all the way round.)
+        false if scenery.look.voxel_size().is_some() && scenery.soil != Soil::Floor => {
+            line.half_width_at(index) + CURB_WIDTH
+        }
+        false => paved_edge(track, number, index),
+    };
+    if track.side_roads().is_empty() {
+        return [edge; 2];
+    }
+    let height = track.surface_point_on(number, index, 0.0).y;
+    [1.0, -1.0].map(|side| {
+        let on_another = |out: f32| {
+            let point = line.offset_point(index, side * out);
+            track.on_other_road_at(number, point, height, |road, nearest| {
+                road.half_width_at(nearest.index)
+            })
+        };
+        (1..=STEPS)
+            .map(|k| edge + k as f32 * STEP)
+            .take_while(|&out| on_another(out))
+            .last()
+            .unwrap_or(edge)
+    })
+}
+
 /// How far above the asphalt of the lap a road off it goes where they meet
 /// (m).
 const SIDE_ROAD_LIFT: f32 = 0.01;

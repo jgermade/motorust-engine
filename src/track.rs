@@ -1548,6 +1548,13 @@ impl Track {
             })
     }
 
+    /// The point of the lap nearest `point` on its level at `height`, if
+    /// `point` is on the lap's asphalt, whichever road's line is nearer.
+    pub fn on_the_lap_at(&self, point: Vec2, height: f32) -> Option<Nearest> {
+        let (_, level) = self.search(point, Some(height), 0);
+        level.filter(|nearest| nearest.distance < self.half_width_at(nearest.index))
+    }
+
     /// Whether some road (the lap or a way off it) passes under `point`, a
     /// storey and more lower than `height`, within a few metres past its
     /// walls: where a pillar down from a deck over it would stand on it.

@@ -27,6 +27,7 @@ use crate::menu::GameState;
 use crate::race::Watching;
 use crate::render_scale::{NativeShare, drawn_size, render_percent};
 use crate::settings::Settings;
+use crate::track::{LOOP_HALF_WIDTH, Track};
 use crate::welcome::GameMode;
 use crate::world::detail::Detail;
 // The fog is the colour of the sky at the horizon: far away, the land melts
@@ -180,6 +181,10 @@ struct ChaseCamera {
     /// its slope, or round a loop or a tube the camera's own up. What stands
     /// over the road there stays sharp (see [`speed_blur`]).
     road_up: Vec3,
+    /// Round a loop, the running surface under the bike: how far it goes to
+    /// the left and to the right of it, and how tight the loop is (its
+    /// radius; m).
+    looped: Option<([f32; 2], f32)>,
 }
 
 /// El stick derecho del mando que más se esté moviendo (x a la derecha, y
@@ -536,6 +541,7 @@ fn follow_player(
         (&Transform, &BikeState, Option<(&Knock, &CrashState)>),
         Without<ChaseCamera>,
     >,
+    track: Option<Res<Track>>,
     watching: Option<Res<Watching>>,
     mut cameras: Query<(
         &mut Transform,
@@ -669,6 +675,13 @@ fn follow_player(
         chase.ahead = (toward - up * toward.dot(up)).normalize_or_zero();
         chase.bike = bike_transform.translation;
         chase.speed = speed / tuning.max_speed;
+        chase.looped = state.ride.zip(track.as_ref()).map(|(ride, track)| {
+            let edges = [
+                LOOP_HALF_WIDTH - ride.lateral,
+                LOOP_HALF_WIDTH + ride.lateral,
+            ];
+            (edges, track.loops()[ride.index].radius)
+        });
         chase.road_up = if chase.tilt.is_some() {
             up
         } else {
