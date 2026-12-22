@@ -8,7 +8,8 @@ With nothing said, the logs in the game's own folder (on macOS,
 fast its laps were, the places where the riders fall, hit, ride off, run out
 of steering or crawl, the bends that cost most speed, the flights, the
 frames that came late, and each moment the player marked (B, or the right
-stick pressed in) with what was going on in the seconds before it.
+stick pressed in) with how the bike was ridden and what was going on in the
+seconds before it.
 """
 
 import argparse
@@ -20,8 +21,9 @@ from pathlib import Path
 
 # Places this near one another along the lap are one (m).
 SPOT = 60.0
-# How much before a mark is told of (s).
-BEFORE = 4.0
+# How much before a mark is told of, and how it was ridden how often (s).
+BEFORE = 5.0
+RIDDEN_EVERY = 0.5
 
 
 def folder():
@@ -66,7 +68,8 @@ def spots(found, lap):
     """Groups (along, note) into places along the lap, the most first."""
     places = []
     for along, note in sorted(found, key=lambda pair: pair[0]):
-        if places and along - places[-1][-1][0] < SPOT:
+        if (places and along - places[-1][-1][0] < SPOT
+                and along - places[-1][0][0] < 2 * SPOT):
             places[-1].append((along, note))
         else:
             places.append([(along, note)])
@@ -89,6 +92,34 @@ def show_spots(title, found, lap, most=6):
         at = place[len(place) // 2][0]
         notes = sorted({note for _, note in place if note})
         print(f"    {at:6.0f} m  x{len(place)}  {'; '.join(notes[:3])}")
+
+
+def before_a_mark(lines, mark):
+    """What went on before `mark`, of the `lines` up to it: how the bike was
+    ridden every so often, each event, and the late frames in one line."""
+    late, told_at = [], -BEFORE
+    for kind, said in lines:
+        ago = said.get("t", 0) - mark["t"]
+        if ago < -BEFORE or kind == "mark":
+            continue
+        if kind == "late":
+            late.append(said["ms"])
+        elif kind == "at":
+            if ago < told_at:
+                continue
+            told_at = ago + RIDDEN_EVERY - 0.05
+            state = "".join(f", {word}" for word, is_so in [
+                (f"{said['air']:.1f} m up", said["air"] > 0.1),
+                ("on rough ground", said["rough"]), ("down", said["down"])] if is_so)
+            print(f"      {ago:+.1f} s  {said['along']:.0f} m, {said['lateral']:+.1f} m across, "
+                  f"{said['speed'] * 3.6:.0f} km/h, throttle {said['throttle']:.1f}, "
+                  f"brake {said['brake']:.1f}, steering {said['steer']:+.2f} "
+                  f"(asked {said['asked']:+.2f}){state}")
+        else:
+            told = " ".join(f"{k}={v}" for k, v in said.items() if k not in ("t", "p"))
+            print(f"      {ago:+.1f} s  {kind.upper()} {told}")
+    if late:
+        print(f"      {len(late)} late frames in those {BEFORE:.0f} s, the worst {max(late):.0f} ms")
 
 
 def report(track, rides):
@@ -149,10 +180,7 @@ def report(track, rides):
             print(f"  MARK {mark['n']:.0f} at {mark['along']:.0f} m ({ride['log']}, t={mark['t']:.1f}): "
                   f"{mark['speed'] * 3.6:.0f} km/h, {mark['lateral']:+.1f} m from the middle, "
                   f"steering {mark['steer']:+.2f}")
-            for kind, said in ride["lines"][:number]:
-                if kind not in ("at", "mark") and mark["t"] - said.get("t", 0) < BEFORE:
-                    told = " ".join(f"{k}={v}" for k, v in said.items() if k not in ("t", "p"))
-                    print(f"      {said['t'] - mark['t']:+.1f} s  {kind} {told}")
+            before_a_mark(ride["lines"][:number], mark)
 
 
 def main():

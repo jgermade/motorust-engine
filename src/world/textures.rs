@@ -904,14 +904,24 @@ fn orange_track() -> Image {
 }
 
 /// A slide's chute: glossy yellow plastic, a faint sheen along it and a
-/// seam across it at each repetition.
+/// seam across it at each repetition; and moulded in it, big arrows in
+/// orange pointing the way down (towards +v), two abreast and two a
+/// repetition, with a line between them: bare, nothing goes by on it, and
+/// one does not feel how fast it is gone down.
 fn chute() -> Image {
-    const SIZE: u32 = 128;
+    const SIZE: u32 = 256;
     let yellow = Color::srgb(1.0, 0.8, 0.08);
+    let orange = Color::srgb(1.0, 0.56, 0.04);
     tiling(SIZE, SIZE, |x, y| {
         let (u, v) = (x as f32 / SIZE as f32, y as f32 / SIZE as f32);
         if v < 0.015 {
             return Color::srgb(0.85, 0.6, 0.04);
+        }
+        let lane = (u * 2.0).fract();
+        let across = (lane - 0.5).abs();
+        let arrow = (v * 2.0 + across * 0.8).fract();
+        if across > 0.485 || (across < 0.36 && (0.55..0.8).contains(&arrow)) {
+            return orange;
         }
         let sheen = 0.5 + 0.5 * (u * std::f32::consts::TAU * 2.0).cos();
         yellow.mix(&Color::srgb(1.0, 0.95, 0.6), 0.25 * sheen * sheen)

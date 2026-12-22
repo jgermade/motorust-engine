@@ -2,7 +2,9 @@
 //! [`super::scenery::BridgeStyle::Water`]): no deck, only what floats beside
 //! it to show the way: rows of buoys joined by a line of light, two broken
 //! lines of light where the edges of a road would be, and, every so often, a
-//! beacon with a lamp, on one side and then the other.
+//! beacon with a lamp, on one side and then the other. The water has glints
+//! all over it, long and thin the way the lap runs: still and dark, with
+//! nothing on it going by, it looks as if one was not moving at all.
 
 use std::f32::consts::TAU;
 
@@ -10,6 +12,7 @@ use bevy::prelude::*;
 
 use super::lamps::Lamp;
 use super::quads::MeshBuilder;
+use crate::geometry::random01;
 use crate::track::Track;
 
 /// A buoy every so many points of the lap, how far past the wall (m) it
@@ -39,6 +42,16 @@ const BEACON_OUT: f32 = 2.4;
 const BEACON_HEIGHT: f32 = 9.0;
 const BEACON_MAST: f32 = 0.4;
 const BEACON_LUMENS: f32 = 1_200_000.0;
+/// The glints on the water: how many begin at each point of the lap, how
+/// many points long they are (from, and how many more at most), how wide
+/// (m), how far in from the walls the outermost are (m), how far over the
+/// water, and how bright they are.
+const GLINTS: u32 = 3;
+const GLINT_LONG: (usize, usize) = (1, 3);
+const GLINT_WIDE: (f32, f32) = (0.05, 0.15);
+const GLINT_IN: f32 = 3.4;
+const GLINT_LIFT: f32 = 0.04;
+const GLINT_BRIGHT: (f32, f32) = (0.12, 0.6);
 
 const HULL: Color = Color::srgb(0.13, 0.14, 0.17);
 const BAND: Color = Color::srgb(0.98, 0.62, 0.08);
@@ -49,6 +62,8 @@ pub struct Afloat {
     pub bodies: Mesh,
     /// What shines of them, white: its colour is its material's.
     pub lights: Mesh,
+    /// The glints on the water, each as bright as it is.
+    pub glints: Mesh,
     pub lamps: Vec<Lamp>,
 }
 
@@ -113,8 +128,58 @@ pub fn afloat(track: &Track, indices: &[usize], color: Color) -> Afloat {
     Afloat {
         bodies: bodies.build(),
         lights: lights.build(),
+        glints: glints(track, indices),
         lamps,
     }
+}
+
+/// The glints on the water along the points `indices` of the lap.
+fn glints(track: &Track, indices: &[usize]) -> Mesh {
+    let mut mesh = MeshBuilder::default();
+    for (k, _) in indices.iter().enumerate() {
+        for number in 0..GLINTS {
+            let random = |what: u32| {
+                random01(
+                    (k as u32 * GLINTS + number)
+                        .wrapping_mul(5)
+                        .wrapping_add(what),
+                )
+            };
+            let between = |(from, to): (f32, f32), at: f32| from + (to - from) * at;
+            let end = k + GLINT_LONG.0 + (random(0) * GLINT_LONG.1 as f32) as usize;
+            if end >= indices.len() {
+                continue;
+            }
+            // As far across at both ends, so that it runs as the lap does,
+            // and wide in its middle only.
+            let across = 2.0 * random(1) - 1.0;
+            let half = between(GLINT_WIDE, random(2)) / 2.0;
+            let at = |j: usize, out: f32| {
+                let i = indices[j];
+                let lateral = across * (track.wall_at(i) - GLINT_IN) + out;
+                track.surface_point(i, lateral) + Vec3::Y * GLINT_LIFT
+            };
+            // (Few of them bright.)
+            let bright = between(GLINT_BRIGHT, random(3).powi(3));
+            let color = Color::linear_rgb(bright, bright, bright);
+            let (from, to) = (at(k, 0.0), at(end, 0.0));
+            let (left, right) = (
+                (at(k, half) + at(end, half)) / 2.0,
+                (at(k, -half) + at(end, -half)) / 2.0,
+            );
+            mesh.quad(
+                [
+                    (from, Vec2::ZERO),
+                    (left, Vec2::Y),
+                    (to, Vec2::ONE),
+                    (right, Vec2::X),
+                ],
+                Vec3::Y,
+                color,
+            );
+        }
+    }
+    mesh.build()
 }
 
 /// A buoy floating at `foot`: a body narrowing upwards, banded, and a light
@@ -195,7 +260,11 @@ mod tests {
         let indices: Vec<usize> = (100..260).collect();
         let afloat = afloat(&track, &indices, Color::WHITE);
         assert_eq!(afloat.lamps.len(), indices.len().div_ceil(BEACON_EVERY));
-        for (mesh, name) in [(&afloat.bodies, "bodies"), (&afloat.lights, "lights")] {
+        for (mesh, name) in [
+            (&afloat.bodies, "bodies"),
+            (&afloat.lights, "lights"),
+            (&afloat.glints, "glints"),
+        ] {
             let points = mesh
                 .attribute(Mesh::ATTRIBUTE_POSITION)
                 .and_then(|points| points.as_float3())

@@ -66,9 +66,13 @@ const DUST_CARRY: f32 = 0.45;
 /// How many puffs of spray a bike raises per second for each m/s of speed,
 /// how hard they fall (m/s²), and how much of their light is their own: the
 /// spray catches the lights of the bike that raises it, at night too.
-const SPRAY_RATE: f32 = 0.7;
+const SPRAY_RATE: f32 = 1.4;
 const SPRAY_FALL: f32 = 11.0;
 const SPRAY_GLOW: f32 = 0.45;
+/// How much of the bike's speed the spray goes along with it at first, at
+/// least, and how much more at most: at these speeds, what is left behind is
+/// gone past the camera before it is seen.
+const SPRAY_CARRY: (f32, f32) = (0.72, 0.22);
 
 /// The colour of each kind of puff (sRGB): dust a little lighter than the
 /// ground it comes off, as dust in the air is; spray, white with a touch of
@@ -590,10 +594,11 @@ fn raise_spray(
         } else {
             (3.0 + 4.0 * random(), 1.4 + 1.8 * random())
         };
-        let velocity = ahead_3d * state.speed * (0.15 + 0.2 * random())
+        let velocity = ahead_3d * state.speed * (SPRAY_CARRY.0 + SPRAY_CARRY.1 * random())
             + right_3d * side * out * strength
             + Vec3::Y * up * strength.sqrt();
-        let start = 0.35 + 0.25 * random();
+        // Drops, not clouds.
+        let start = 0.1 + 0.12 * random();
         commands.spawn((
             Mesh3d(assets.mesh.clone()),
             MeshMaterial3d(assets.material(Puff::Spray, DUST_LEVELS - 1)),
@@ -606,8 +611,8 @@ fn raise_spray(
                 velocity,
                 spin: (random() - 0.5) * 2.0,
                 lifetime: 0.0,
-                max_lifetime: 0.5 + 0.4 * random(),
-                size: (start, 1.3 + 1.1 * random()),
+                max_lifetime: 0.3 + 0.25 * random(),
+                size: (start, 0.35 + 0.5 * random()),
                 puff: Puff::Spray,
                 level: DUST_LEVELS - 1,
             },

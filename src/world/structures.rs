@@ -335,6 +335,14 @@ pub fn structure_pieces(
                     ..default()
                 },
             ));
+            pieces.push((
+                afloat.glints,
+                StandardMaterial {
+                    base_color: light.mix(&Color::WHITE, 0.35),
+                    unlit: true,
+                    ..default()
+                },
+            ));
             continue;
         }
         if bridge.style.wooden() {

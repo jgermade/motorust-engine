@@ -35,6 +35,37 @@ const RUT_SHADE: f32 = 0.34;
 const FLANK_SLOPE: f32 = 1.15;
 const FLANK_FROM: f32 = 0.04;
 
+/// A jump is to be seen coming, flat out, on a road all of one earth: the
+/// way up is damp, packed earth, as much darker as this; the way down, dry
+/// and loose, as much paler; and chalk is drawn across its lip, this much
+/// of the earth under it covered. From the first of these slopes a way up
+/// or down begins to look it, and it does altogether at the second.
+const UP_SHADE: f32 = 0.45;
+const DOWN_SHADE: f32 = 0.16;
+const LIP_CHALK: f32 = 0.75;
+const RAMP_SLOPES: (f32, f32) = (0.04, 0.2);
+const CHALK: Color = Color::srgb(0.93, 0.92, 0.88);
+
+/// How a point of a jump looks: how much brighter than flat earth, and how
+/// much chalk there is on it.
+fn ramp_look(line: &Track, index: usize) -> (f32, f32) {
+    let count = line.sample_count();
+    let height = |offset: usize| line.jump_at((index + count + offset - 1) % count);
+    let step = line.step_length();
+    let (before, after) = (
+        (height(1) - height(0)) / step,
+        (height(2) - height(1)) / step,
+    );
+    let ramp = |slope: f32| smoothstep(RAMP_SLOPES.0, RAMP_SLOPES.1, slope);
+    // The lip: where it goes up no more.
+    let lip = ramp(before) * (1.0 - ramp(after));
+    let slope = (before + after) / 2.0;
+    (
+        DOWN_SHADE * ramp(-slope) - UP_SHADE * ramp(slope),
+        lip * LIP_CHALK,
+    )
+}
+
 /// The colour of beaten earth of each kind (sRGB): that of its dust, but
 /// damper and darker, as the ground it comes off.
 pub fn earth_color(dust: Dust) -> Color {
@@ -174,6 +205,7 @@ pub fn earth(road: Road, dust: Dust, texture: Color, shown: impl Fn(usize) -> bo
         // (As far along at the end as at the start, so that they meet.)
         let along = here as f32 * step;
         let (half, edge) = (line.half_width_at(here), edge(line, here));
+        let (ramp, chalk) = ramp_look(line, here);
         for k in 0..=STRIPS {
             let lateral = edge * (2.0 * k as f32 / STRIPS as f32 - 1.0);
             let rut = rut(along, lateral, half);
@@ -184,9 +216,12 @@ pub fn earth(road: Road, dust: Dust, texture: Color, shown: impl Fn(usize) -> bo
             let mottled = 0.8 + 0.4 * fbm(Vec2::new(point.x, point.z) / 5.0, 3);
             // Loose, paler earth thrown to the sides.
             let loose = 0.12 * smoothstep(0.6, 1.0, lateral.abs() / half);
-            sheet
-                .colors
-                .push(tint(earth, texture, mottled + loose - RUT_SHADE * rut));
+            let shade = mottled + loose + ramp - RUT_SHADE * rut;
+            let bare = Vec4::from_array(tint(earth, texture, shade.max(0.15)));
+            // Worn off in patches, and none on the edges.
+            let worn = chalk * smoothstep(0.75, 1.05, mottled) * (1.0 - sunk);
+            let white = Vec4::from_array(tint(CHALK, texture, 1.0));
+            sheet.colors.push(bare.lerp(white, worn).to_array());
         }
         if index < line.segment_count() && shown(index) {
             sheet.joined.push(index);
@@ -287,6 +322,22 @@ mod tests {
         let last = positions[STRIPS];
         let beside = track.surface_point(0, edge(&track, 0));
         assert!(last.y < beside.y - 0.03);
+    }
+
+    #[test]
+    fn a_jump_is_seen_coming_its_way_up_dark_and_chalk_on_its_lip() {
+        let track = jumping();
+        let look = |along: f32| ramp_look(&track, track.index_at(along));
+        // Flat earth is as it is, on the ground and on the table's top.
+        assert_eq!(look(30.0), (0.0, 0.0));
+        assert_eq!(look(76.0), (0.0, 0.0));
+        let up = look(66.0);
+        assert!(up.0 < -0.3 && up.1 < 0.1, "{up:?}");
+        let lip = (64..76)
+            .map(|along| look(along as f32).1)
+            .fold(0.0, f32::max);
+        assert!(lip > 0.5, "{lip}");
+        assert!(look(88.0).0 > 0.1, "{:?}", look(88.0));
     }
 
     #[test]
