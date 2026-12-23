@@ -391,13 +391,17 @@ pub mod tests {
                             // can be a little past its ends).
                             let around =
                                 crate::world::scenery::span(span.from - reach, span.to + reach);
-                            // (And where a road crosses over the stretch, by
-                            // the one at its level.)
-                            let level = track.nearest_at(at, petal.ground.y);
+                            // (And where another road crosses over the
+                            // stretch, by the stretch itself.)
+                            let beside = |i: usize| {
+                                around.contains(i as f32 * track.step_length(), lap)
+                                    && track.surface_point(i, 0.0).xz().distance(at) <= reach + 2.0
+                            };
                             assert!(
-                                [nearest, level]
-                                    .iter()
-                                    .any(|nearest| around.contains(track.along(nearest), lap))
+                                around.contains(track.along(&nearest), lap)
+                                    || (0..track.sample_count()).any(beside),
+                                "{}: {at}",
+                                circuit.name
                             );
                         }
                         PetalArea::Round { center, radius } => {
