@@ -127,7 +127,8 @@ pub fn spawn_lava(
     scenery: &Scenery,
     assets: &mut Assets3d,
 ) {
-    if scenery.lava_streams.is_empty() && scenery.lava_falls.is_empty() {
+    spawn_falls(world, scenery.lava_falls, assets);
+    if scenery.lava_streams.is_empty() {
         return;
     }
     let mut runs = MeshBuilder::default();
@@ -135,20 +136,11 @@ pub fn spawn_lava(
     for stream in scenery.lava_streams {
         lay_stream(&mut runs, &mut banks, track, terrain, scenery, stream);
     }
-    let mut falls = MeshBuilder::default();
-    for fall in scenery.lava_falls {
-        pour(&mut falls, fall);
-    }
-    for (mesh, material) in [
-        (runs, LavaMaterial::running(STREAM, 1.0)),
-        (falls, LavaMaterial::fall(1.0)),
-    ] {
-        if !mesh.is_empty() {
-            world.spawn((
-                Mesh3d(assets.meshes.add(mesh.build())),
-                MeshMaterial3d(assets.lava.add(material)),
-            ));
-        }
+    if !runs.is_empty() {
+        world.spawn((
+            Mesh3d(assets.meshes.add(runs.build())),
+            MeshMaterial3d(assets.lava.add(LavaMaterial::running(STREAM, 1.0))),
+        ));
     }
     if !banks.is_empty() {
         let rock = assets.materials.add(StandardMaterial {
@@ -163,6 +155,22 @@ pub fn spawn_lava(
             MeshMaterial3d(rock),
         ));
     }
+}
+
+/// Puts falls of lava in the world: a circuit's own, or those a theme pours
+/// out of its models. (These light nothing: see [`lights`].)
+pub fn spawn_falls(world: &mut ChildSpawnerCommands, falls: &[LavaFall], assets: &mut Assets3d) {
+    if falls.is_empty() {
+        return;
+    }
+    let mut mesh = MeshBuilder::default();
+    for fall in falls {
+        pour(&mut mesh, fall);
+    }
+    world.spawn((
+        Mesh3d(assets.meshes.add(mesh.build())),
+        MeshMaterial3d(assets.lava.add(LavaMaterial::fall(1.0))),
+    ));
 }
 
 /// Where a stream runs: at each point of the lap along it, how far along it

@@ -468,6 +468,10 @@ pub enum BridgeStyle {
     /// overhead, between barriers lit along their tops
     /// ([`WallStyle::Barrier`]).
     Skyway,
+    /// A causeway of dark rock on clumps of six-sided columns of basalt,
+    /// between barriers as a skyway's, and with nothing over it: for where
+    /// the bikes fly.
+    Basalt,
     /// No bridge at all: the water itself, for bikes that hover, the lap a
     /// little over it, between rows of buoys joined by a line of light, with
     /// a beacon every so often (see `super::afloat`). The bikes raise spray

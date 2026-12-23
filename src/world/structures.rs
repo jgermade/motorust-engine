@@ -431,6 +431,7 @@ pub fn structure_pieces(
         let (deck, steel) = match bridge.style {
             BridgeStyle::Truss => truss_bridge_meshes(track, terrain, &indices),
             BridgeStyle::Skyway => skyway_meshes(track, track, terrain, &indices),
+            BridgeStyle::Basalt => basalt_meshes(track, terrain, &indices),
             _ => bridge_meshes(track, terrain, &indices),
         };
         pieces.push((
@@ -438,9 +439,13 @@ pub fn structure_pieces(
             StandardMaterial {
                 base_color: match bridge.style {
                     BridgeStyle::Skyway => SKYWAY_DECK,
+                    BridgeStyle::Basalt => BASALT,
                     _ => Color::srgb(0.7, 0.7, 0.68),
                 },
-                base_color_texture: Some(textures.plaster.clone()),
+                base_color_texture: Some(match bridge.style {
+                    BridgeStyle::Basalt => textures.granite.clone(),
+                    _ => textures.plaster.clone(),
+                }),
                 perceptual_roughness: 0.9,
                 ..default()
             },
@@ -1235,6 +1240,107 @@ const SKYWAY_MAST: f32 = 13.0;
 const SKYWAY_STAY: usize = 9;
 const SKYWAY_LUMENS: f32 = 1_400_000.0;
 
+/// Those of `piers` (of the points `indices`) with no road passing under the
+/// deck there (the lap, or a way off it, or the lap under a way off it): the
+/// deck spans it, with no pillar down onto it.
+fn clear_of_roads(whole: &Track, track: &Track, indices: &[usize], piers: &[usize]) -> Vec<usize> {
+    (piers.iter().copied())
+        .filter(|&k| {
+            [-1.0, 0.0, 1.0].iter().all(|side| {
+                let top = track.surface_point(indices[k], side * deck_half(track));
+                !whole.road_under(Vec2::new(top.x, top.z), top.y)
+            })
+        })
+        .collect()
+}
+
+/// A causeway of basalt's rock, over the granite's grey; how many points of
+/// the lap there are from a clump of its columns to the next, how thick a
+/// column is, from its middle to a corner, and how many rings of them there
+/// are round the one in the middle.
+const BASALT: Color = Color::srgb(0.4, 0.39, 0.42);
+const BASALT_PIER_EVERY: usize = 18;
+const BASALT_COLUMN: f32 = 2.1;
+const BASALT_RINGS: i32 = 2;
+
+/// A causeway of basalt (see [`BridgeStyle::Basalt`]): its deck, on clumps
+/// of six-sided columns side by side, those outside broken off lower down
+/// (the second mesh is empty).
+fn basalt_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, Mesh) {
+    let mut rock = concrete_deck(track, terrain, indices, &[]);
+    // How many points of the lap a clump reaches ahead and behind.
+    let reach = (3.2 * BASALT_COLUMN * BASALT_RINGS as f32 / track.step_length()).ceil() as usize;
+    for k in (reach..indices.len().saturating_sub(reach)).step_by(BASALT_PIER_EVERY) {
+        let along = [k - reach, k - reach / 2, k, k + reach / 2, k + reach];
+        if clear_of_roads(track, track, indices, &along).len() < along.len() {
+            continue;
+        }
+        let i = indices[k];
+        let right = (track.surface_point(i, -1.0) - track.surface_point(i, 0.0)).xz();
+        let right = right.normalize_or(Vec2::X);
+        for (clump, share) in [-0.62, 0.0, 0.62].into_iter().enumerate() {
+            let lateral = share * deck_half(track);
+            // Side by side as the cells of a honeycomb.
+            for q in -BASALT_RINGS..=BASALT_RINGS {
+                for r in -BASALT_RINGS..=BASALT_RINGS {
+                    let ring = q.abs().max(r.abs()).max((q + r).abs());
+                    if ring > BASALT_RINGS {
+                        continue;
+                    }
+                    let across = 3.0_f32.sqrt() * BASALT_COLUMN * (q as f32 + 0.5 * r as f32);
+                    let over = track.surface_point(i, lateral - across);
+                    let at = over.xz() + right.perp() * 1.5 * BASALT_COLUMN * r as f32;
+                    let foot = terrain.height(at) - 3.0;
+                    let random = random01((i * 3 + clump) as u32 * 64 + (q * 8 + r + 27) as u32);
+                    let whole = over.y - DECK_DEPTH;
+                    let top = match ring < BASALT_RINGS {
+                        true => whole,
+                        false => foot.lerp(whole, 0.25 + 0.6 * random),
+                    };
+                    if top > foot {
+                        column(&mut rock, at, foot, top);
+                    }
+                }
+            }
+        }
+    }
+    (rock.build(), MeshBuilder::default().build())
+}
+
+/// Adds a six-sided column at `at` (x, z) to `mesh`, from one height to
+/// another.
+fn column(mesh: &mut MeshBuilder, at: Vec2, foot: f32, top: f32) {
+    let corner = |k: usize| {
+        at + BASALT_COLUMN * Vec2::from_angle((k as f32 + 0.5) * std::f32::consts::FRAC_PI_3)
+    };
+    let up = (top - foot) / DECK_TILE;
+    for k in 0..6 {
+        let (a, b) = (corner(k), corner(k + 1));
+        let point = |p: Vec2, y: f32, u: f32, v: f32| (Vec3::new(p.x, y, p.y), Vec2::new(u, v));
+        let out = (a + b) / 2.0 - at;
+        let u = BASALT_COLUMN / DECK_TILE;
+        mesh.quad(
+            [
+                point(a, foot, 0.0, 0.0),
+                point(b, foot, u, 0.0),
+                point(b, top, u, up),
+                point(a, top, 0.0, up),
+            ],
+            Vec3::new(out.x, 0.0, out.y),
+            Color::WHITE,
+        );
+        mesh.triangle(
+            [
+                point(at, top, 0.0, 0.0),
+                point(a, top, u, 0.0),
+                point(b, top, 0.0, u),
+            ],
+            Vec3::Y,
+            Color::WHITE,
+        );
+    }
+}
+
 /// A skyway: its deck on pairs of pylons every so often, and nothing more
 /// (the second mesh is empty).
 fn skyway_meshes(
@@ -1248,18 +1354,7 @@ fn skyway_meshes(
         .step_by(SKYWAY_PIER_EVERY)
         .chain(std::iter::once(last))
         .collect();
-    // No pillar down onto a road passing under the deck (the lap, or a way
-    // off it, or the lap under a way off it): the deck spans it.
-    let pillars: Vec<usize> = piers
-        .iter()
-        .copied()
-        .filter(|&k| {
-            [-1.0, 0.0, 1.0].iter().all(|side| {
-                let top = track.surface_point(indices[k], side * deck_half(track));
-                !whole.road_under(Vec2::new(top.x, top.z), top.y)
-            })
-        })
-        .collect();
+    let pillars = clear_of_roads(whole, track, indices, &piers);
     let mut deck = concrete_deck(track, terrain, indices, &pillars);
     // What it is built on, in sight from the road: at each pair of pylons
     // a mast either side, rising over the deck, a beam across between
@@ -1952,6 +2047,7 @@ pub mod tests {
                     BridgeStyle::RedArches => bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Truss => truss_bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Skyway => skyway_meshes(&track, &track, &terrain, &indices),
+                    BridgeStyle::Basalt => basalt_meshes(&track, &terrain, &indices),
                     BridgeStyle::Rampart => (
                         rampart::deck(&track, &indices),
                         Mesh::from(Cuboid::default()),
@@ -1982,6 +2078,31 @@ pub mod tests {
                     });
                     assert!((top - road.y).abs() < 0.1, "{top} {}", road.y);
                     checked += 1;
+                }
+                // A causeway of basalt: nothing over it, and no column on a
+                // road that passes under it.
+                if bridge.style == BridgeStyle::Basalt {
+                    let first = track.surface_point(indices[0], 0.0).y;
+                    let highest =
+                        top_under(&deck, track.surface_point(middle, 0.0) + 60.0 * Vec3::Y);
+                    assert!(highest.is_none_or(|y| y < first + 1.0), "{highest:?}");
+                    let near = |i: usize| {
+                        let at = track.surface_point(i, 0.0).xz();
+                        (indices.iter().step_by(8))
+                            .any(|&k| track.surface_point(k, 0.0).xz().distance(at) < 40.0)
+                    };
+                    let others = (0..track.sample_count()).filter(|i| !indices.contains(i));
+                    for i in others.filter(|&i| near(i)) {
+                        // (Not where the causeway itself begins or ends.)
+                        if track.surface_point(i, 0.0).y > first - 15.0 {
+                            continue;
+                        }
+                        for lateral in [-by_the_wall, 0.0, by_the_wall] {
+                            let under = track.surface_point(i, lateral);
+                            let over = top_under(&deck, under + 5.0 * Vec3::Y);
+                            assert!(over.is_none(), "a column at {under}");
+                        }
+                    }
                 }
             }
         }

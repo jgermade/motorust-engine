@@ -870,6 +870,13 @@ impl Terrain {
         shaded(self.grass_tint(p, normal, 0.0), self.grass_shade)
     }
 
+    /// How far the shore of a lake of lava is from `p` (m): nought where the
+    /// lava is a sea's, round the land.
+    fn lava_shore(&self, p: Vec3) -> f32 {
+        let point = Vec2::new(p.x, p.z);
+        (self.waters).map_or(0.0, |waters| waters.distance(point).max(0.0))
+    }
+
     /// The colour of `ground` at `p`, facing `normal`, as a tint over its
     /// texture (linear RGBA), as the circuit's soil draws it: a desert
     /// canyon's earth and rock, the Moon's regolith (outside the Earth portal
@@ -881,7 +888,7 @@ impl Terrain {
             (Soil::Floor, _) => floor_vertex_color(p),
             (Soil::Mine, _) => canyon_vertex_color(ground, p, normal),
             (Soil::Ice, _) => ice_vertex_color(ground, p, normal),
-            (Soil::Basalt, _) => basalt_vertex_color(ground, p, normal),
+            (Soil::Basalt, _) => basalt_vertex_color(ground, p, normal, self.lava_shore(p)),
             (Soil::Isles, _) => misted(
                 ground,
                 p,
@@ -1063,9 +1070,12 @@ impl Terrain {
                                     }
                                     (Soil::Mine, ..) => canyon_vertex_color(ground_type, p, normal),
                                     (Soil::Ice, ..) => ice_vertex_color(ground_type, p, normal),
-                                    (Soil::Basalt, ..) => {
-                                        basalt_vertex_color(ground_type, p, normal)
-                                    }
+                                    (Soil::Basalt, ..) => basalt_vertex_color(
+                                        ground_type,
+                                        p,
+                                        normal,
+                                        self.lava_shore(p),
+                                    ),
                                     (Soil::Dunes, Ground::Sand | Ground::Rock, _) => {
                                         sand_color(p, normal, dampness(p))
                                     }
@@ -3059,8 +3069,9 @@ fn ice_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
 /// The colours of the inside of a volcano: its rock, over the grey of the
 /// granite's texture, near black, streaked down its faces and rusty in
 /// patches; its ash, over the sand's, dark grey, paler where it has drifted;
-/// and low over the lava, both red in its glow, the most what faces it.
-fn basalt_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
+/// and low over the lava and near it (`shore`: how far off it is, m), both
+/// red in its glow, the most what faces it.
+fn basalt_vertex_color(ground: Ground, p: Vec3, normal: Vec3, shore: f32) -> [f32; 4] {
     let at = Vec2::new(p.x, p.z);
     let patch = fbm(at * 0.016, 3);
     let color = match ground {
@@ -3083,7 +3094,8 @@ fn basalt_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
         ),
     };
     let low = 1.0 - smoothstep(0.0, GLOW_REACH, p.y - SEA_LEVEL);
-    let glow = low * low * (1.0 - 0.45 * normal.y);
+    let near = 1.0 - smoothstep(0.0, GLOW_SPREAD, shore);
+    let glow = low * low * near * (1.0 - 0.45 * normal.y);
     let [r, g, b, a] = color.to_linear().to_f32_array();
     [r + 1.9 * glow, g + 0.4 * glow, b + 0.07 * glow, a]
 }
@@ -3123,6 +3135,8 @@ const MIST_REACH: f32 = 11.0;
 
 /// How high over a lake of lava its glow reddens the rock (m).
 const GLOW_REACH: f32 = 16.0;
+/// How far from its shore (m), where it is a lake in the land.
+const GLOW_SPREAD: f32 = 42.0;
 
 /// What the ground of a desert of dunes is at `p`: sand whatever its slope,
 /// and bare rock on the steep faces (`up`: see [`Site::up`]) of the
@@ -3995,8 +4009,8 @@ pub mod tests {
         assert_eq!((at(1.0), at(0.3)), (Some(Ground::Sand), Some(Ground::Rock)));
         let high = Vec3::new(3.0, SEA_LEVEL + 40.0, 8.0);
         let low = Vec3::new(3.0, SEA_LEVEL + 1.0, 8.0);
-        let ash = basalt_vertex_color(Ground::Sand, high, Vec3::Y);
-        let rock = basalt_vertex_color(Ground::Rock, high, Vec3::X);
+        let ash = basalt_vertex_color(Ground::Sand, high, Vec3::Y, 0.0);
+        let rock = basalt_vertex_color(Ground::Rock, high, Vec3::X, 0.0);
         assert!(
             ash[..3].iter().chain(&rock[..3]).all(|&c| c < 0.5),
             "{ash:?} {rock:?}"
@@ -4006,8 +4020,11 @@ pub mod tests {
             ash[0] < 1.3 * ash[2] && rock[0] < 2.5 * rock[2],
             "{ash:?} {rock:?}"
         );
-        let lit = basalt_vertex_color(Ground::Rock, low, Vec3::X);
+        let lit = basalt_vertex_color(Ground::Rock, low, Vec3::X, 0.0);
         assert!(lit[0] > rock[0] + 0.5 && lit[0] > 2.5 * lit[1], "{lit:?}");
+        // Nor low down, far from its shore.
+        let far = basalt_vertex_color(Ground::Rock, low, Vec3::X, 80.0);
+        assert!(far[0] < 0.5, "{far:?}");
     }
 
     /// A desert of dunes round a circuit, a river 400 m to its east, with a
