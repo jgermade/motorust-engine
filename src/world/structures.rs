@@ -161,7 +161,7 @@ pub fn structure_pieces(
             plain: None,
         }));
         let rock = match scenery.soil {
-            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Floor => StandardMaterial {
+            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Floor | Soil::Arena => StandardMaterial {
                 base_color: Color::srgb(0.85, 0.75, 0.6),
                 base_color_texture: Some(textures.rock.clone()),
                 perceptual_roughness: 0.9,
@@ -217,7 +217,8 @@ pub fn structure_pieces(
             | Soil::Isles
             | Soil::Ice
             | Soil::Basalt
-            | Soil::Floor => StandardMaterial {
+            | Soil::Floor
+            | Soil::Arena => StandardMaterial {
                 base_color: Color::srgb(0.95, 0.78, 0.52),
                 base_color_texture: Some(textures.panels.clone()),
                 emissive: LinearRgba::rgb(0.12, 0.08, 0.035),
@@ -432,13 +433,17 @@ pub fn structure_pieces(
             BridgeStyle::Truss => truss_bridge_meshes(track, terrain, &indices),
             BridgeStyle::Skyway => skyway_meshes(track, track, terrain, &indices),
             BridgeStyle::Basalt => basalt_meshes(track, terrain, &indices),
+            BridgeStyle::Staging => (
+                concrete_deck(track, terrain, &indices, &[]).build(),
+                MeshBuilder::default().build(),
+            ),
             _ => bridge_meshes(track, terrain, &indices),
         };
         pieces.push((
             deck,
             StandardMaterial {
                 base_color: match bridge.style {
-                    BridgeStyle::Skyway => SKYWAY_DECK,
+                    BridgeStyle::Skyway | BridgeStyle::Staging => SKYWAY_DECK,
                     BridgeStyle::Basalt => BASALT,
                     _ => Color::srgb(0.7, 0.7, 0.68),
                 },
@@ -2048,6 +2053,10 @@ pub mod tests {
                     BridgeStyle::Truss => truss_bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Skyway => skyway_meshes(&track, &track, &terrain, &indices),
                     BridgeStyle::Basalt => basalt_meshes(&track, &terrain, &indices),
+                    BridgeStyle::Staging => (
+                        concrete_deck(&track, &terrain, &indices, &[]).build(),
+                        MeshBuilder::default().build(),
+                    ),
                     BridgeStyle::Rampart => (
                         rampart::deck(&track, &indices),
                         Mesh::from(Cuboid::default()),

@@ -1347,7 +1347,9 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             }
             BridgeStyle::Wooden | BridgeStyle::OldWooden => None,
             // A toy track's own borders.
-            BridgeStyle::Skyway | BridgeStyle::Basalt => Some(WallStyle::Barrier),
+            BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
+                Some(WallStyle::Barrier)
+            }
             // Over the water, its buoys (see `super::afloat`).
             BridgeStyle::Tube | BridgeStyle::Water => None,
             // Its battlements (see `rampart`).
@@ -2638,7 +2640,7 @@ pub mod tests {
                     BridgeStyle::RedArches | BridgeStyle::Truss => {
                         assert_eq!(wall, Some(WallStyle::Concrete))
                     }
-                    BridgeStyle::Skyway | BridgeStyle::Basalt => {
+                    BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
                         assert_eq!(wall, Some(WallStyle::Barrier));
                     }
                     BridgeStyle::Tube | BridgeStyle::Water | BridgeStyle::Rampart => {

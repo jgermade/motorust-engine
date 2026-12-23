@@ -2788,6 +2788,11 @@ pub mod tests {
         curves_are_drivable_on(&crate::testing::DEMO);
     }
 
+    /// How far past a bridge's ends the earth it rests on may be near the
+    /// road it goes over (m), and by how much it must be clear of its walls.
+    const ABUTMENT: f32 = 12.0;
+    const ABUTMENT_CLEAR: f32 = 1.5;
+
     pub fn walls_of_distant_stretches_do_not_meet_on(circuits: &'static crate::circuits::Circuits) {
         for circuit in circuits.iter() {
             let (name, track) = (circuit.name, Track::new(&circuit.layout));
@@ -2819,18 +2824,30 @@ pub mod tests {
                     } else {
                         (j, i)
                     };
-                    // or rides a bridge well above it (a skyway, a tube).
+                    // or rides a bridge well above it (a skyway, a tube), or
+                    // is on the earth its end rests on, past its walls.
                     let on_bridge = |i: usize| {
                         let along = i as f32 * track.step;
-                        circuit
-                            .scenery
-                            .bridges
-                            .iter()
-                            .any(|bridge| bridge.span.contains(along, lap))
+                        circuit.scenery.bridges.iter().any(|bridge| {
+                            let rests = crate::world::scenery::Span {
+                                from: bridge.span.from - ABUTMENT,
+                                to: bridge.span.to + ABUTMENT,
+                            };
+                            bridge.span.contains(along, lap)
+                                || rests.contains(along, lap)
+                                    && distance > 2.0 * track.wall() + ABUTMENT_CLEAR
+                        })
+                    };
+                    // A motocross track's bridge is as high as its bikes
+                    // need: higher than any flies under it, and than what
+                    // tells the two stretches apart (see [`LEVEL_REACH`]).
+                    let over = match circuit.motocross {
+                        true => LEVEL_REACH + 2.0,
+                        false => 12.0,
                     };
                     assert!(
                         (in_tunnel(low) || on_bridge(high))
-                            && track.elevation[high] - track.elevation[low] > 12.0,
+                            && track.elevation[high] - track.elevation[low] > over,
                         "los puntos {i} y {j} de {name} se tocan"
                     );
                 }

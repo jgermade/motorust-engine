@@ -1168,6 +1168,8 @@ pub mod tests {
     struct Ridden {
         falls: usize,
         touches: usize,
+        /// Where along the lap each fall was (m).
+        fell_at: Vec<f32>,
     }
 
     /// Rides `pack` round `track` for `seconds` as the game does, step by
@@ -1248,6 +1250,8 @@ pub mod tests {
                 if let Some(hit) = wall.filter(|hit| wall_knocks_down(hit, 1.0)) {
                     racer.crash = fall_against_wall(&mut racer.state, &mut racer.knock, &hit);
                     ridden.falls += 1;
+                    let here = track.nearest_at(racer.state.position, racer.state.elevation);
+                    ridden.fell_at.push(track.along(&here));
                 }
                 crate::bike::carry(&mut racer.state, &mut racer.knock, track, dt);
             }
@@ -1276,6 +1280,10 @@ pub mod tests {
                         continue;
                     };
                     ridden.touches += 1;
+                    if contact.a.falls || contact.b.falls {
+                        let here = track.nearest_at(a.state.position, a.state.elevation);
+                        ridden.fell_at.push(track.along(&here));
+                    }
                     if contact.a.falls {
                         a.crash = fall(&mut a.state, &mut a.knock, &contact.a);
                         ridden.falls += 1;
@@ -1384,10 +1392,11 @@ pub mod tests {
             })
             .collect();
         let n = track.sample_count() as i64;
-        let mut last: Vec<i64> = pack
-            .iter()
-            .map(|racer| track.nearest_index(racer.state.position) as i64)
-            .collect();
+        // On the stretch it is on, where the lap passes over itself.
+        let here = |racer: &Racer| {
+            (track.nearest_at(racer.state.position, racer.state.elevation)).index as i64
+        };
+        let mut last: Vec<i64> = pack.iter().map(here).collect();
         let mut progress = vec![0; pack.len()];
         // Long enough for a lap of the longest track.
         let ridden = ride_pack(track, tuning, &mut pack, 100.0, |pack| {
@@ -1398,15 +1407,16 @@ pub mod tests {
                     "el rival {i} se ha salido de {name} en {:?}",
                     racer.state.position
                 );
-                let index = track.nearest_index(racer.state.position) as i64;
+                let index = here(racer);
                 progress[i] += (index - last[i] + n + n / 2) % n - n / 2;
                 last[i] = index;
             }
         });
         assert!(
             ridden.falls <= most_falls,
-            "se caen {} veces en {name}",
-            ridden.falls
+            "se caen {} veces en {name}: {:?}",
+            ridden.falls,
+            ridden.fell_at
         );
         for (i, progress) in progress.iter().enumerate() {
             assert!(

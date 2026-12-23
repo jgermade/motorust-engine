@@ -272,6 +272,18 @@ pub enum Soil {
     /// stretch of the road), which draw nothing of their own (the toy
     /// store's, a theme's).
     Floor,
+    /// The floor of a stadium, for a motocross track: earth brought in and
+    /// rolled flat, with nothing of the land round it, heaped up under the
+    /// track where it climbs, in mounds of its own width (see
+    /// `super::terrain`); the stadium itself is a theme's.
+    Arena,
+}
+
+impl Soil {
+    /// Whether it is a floor, laid flat, with no land round it, nor sea.
+    pub fn laid_flat(self) -> bool {
+        matches!(self, Soil::Floor | Soil::Arena)
+    }
 }
 
 /// The light of a track: a summer day, as an arcade game draws it or as a
@@ -303,6 +315,10 @@ pub enum SkyStyle {
     /// by; what is lit of its own (strips of light, windows, a bike's pads)
     /// stands out.
     Night,
+    /// A stadium at night, under its floodlights: white light from high
+    /// overhead, plenty of it in the shade, as it comes from all sides, and
+    /// over it a black sky with hardly a star.
+    Floodlit,
     /// A great city's night under its own haze: no stars, the sky a dull
     /// glow of amber and rust low down from the city's lights, dark teal
     /// overhead, the haze closing in a few hundred metres off and swallowing
@@ -472,6 +488,9 @@ pub enum BridgeStyle {
     /// between barriers as a skyway's, and with nothing over it: for where
     /// the bikes fly.
     Basalt,
+    /// A staging's slim dark deck, between barriers as a skyway's, and
+    /// nothing under it: what holds it up is a theme's.
+    Staging,
     /// No bridge at all: the water itself, for bikes that hover, the lap a
     /// little over it, between rows of buoys joined by a line of light, with
     /// a beacon every so often (see `super::afloat`). The bikes raise spray

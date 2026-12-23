@@ -1334,19 +1334,39 @@ pub mod tests {
 
     /// The steepest downhill of the laps of all the circuits: the track, the
     /// point of its centre line and how steep it is there.
+    /// The steepest hill down of all, and how steep it is there: one long
+    /// enough to slide down, not the side of a mound on a motocross track.
     pub fn steepest_downhill(circuits: &'static crate::circuits::Circuits) -> (Track, usize, f32) {
         circuits
             .iter()
             .map(|circuit| {
                 let track = Track::new(&circuit.layout);
-                let (index, grade) = (0..track.sample_count())
+                let height = |index: usize| {
+                    let (point, _) = track.pose_at(index % track.sample_count());
+                    track.road_height(point)
+                };
+                let hill = (30.0 / track.step_length()) as usize;
+                let index = (0..track.sample_count())
+                    .min_by(|&a, &b| {
+                        let drop = |index: usize| {
+                            // (The least steep of its halves.)
+                            let [top, middle, foot] =
+                                [index, index + hill / 2, index + hill].map(height);
+                            (middle - top).max(foot - middle)
+                        };
+                        drop(a).total_cmp(&drop(b))
+                    })
+                    .expect("a lap has points");
+                // Where it is steepest, over its first half.
+                let (index, grade) = (index..=index + hill / 2)
                     .map(|index| {
+                        let index = index % track.sample_count();
                         let (point, heading) = track.pose_at(index);
                         let height = track.road_height(point);
                         (index, track.grade(point, forward(heading), height))
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .expect("a lap has points");
+                    .expect("a hill has points");
                 (track, index, grade)
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))

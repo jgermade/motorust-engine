@@ -1636,11 +1636,12 @@ pub mod tests {
         // ...and arrive, hidden, as they are ready. That they arrive is what
         // is checked, not how soon: a game's eight circuits, prepared while
         // every other test runs on a CI runner's few cores, took over two
-        // minutes (the bound only stops a test that would wait for ever).
+        // minutes (the bound, so long for each of them, only stops a test that
+        // would wait for ever).
         let started = std::time::Instant::now();
         while roots_query.iter(app.world()).count() < circuits.len() {
             assert!(
-                started.elapsed().as_secs() < 600,
+                started.elapsed().as_secs() < 75 * circuits.len().max(8) as u64,
                 "the circuits never arrive"
             );
             app.update();

@@ -389,6 +389,37 @@ impl Palette {
                 glint: GLINT,
                 deep_water: Some(Color::srgb(0.01, 0.03, 0.08)),
             },
+            // A stadium's floodlights: no sun, but white light from all round
+            // its roof, taken as one from high overhead, a little to a side
+            // so that the jumps show their shape, and a lot of it filling the
+            // shade; over it a sky black to eyes used to the light, a dull
+            // glow of the city low down; hardly any haze, and the picture
+            // crisp.
+            SkyStyle::Floodlit => Self {
+                zenith: Color::srgb(0.008, 0.01, 0.03),
+                above_horizon: Color::srgb(0.02, 0.025, 0.055),
+                horizon: Color::srgb(0.06, 0.06, 0.09),
+                glow: 0.0,
+                glow_color: Color::srgb(0.4, 0.5, 0.8),
+                sun_azimuth: 0.62 * std::f32::consts::PI,
+                sun_elevation: 0.95,
+                sun_disc: Color::NONE,
+                sunlight: Color::srgb(0.95, 0.97, 1.0),
+                sunlight_strength: 0.75,
+                ambient: Color::srgb(0.8, 0.87, 1.0),
+                ambient_brightness: 620.0,
+                clouds: Color::srgba(0.5, 0.5, 0.6, 0.0),
+                fog: (320.0, 2600.0),
+                grade: Grade {
+                    saturation: 1.0,
+                    contrast: 1.12,
+                    exposure: 0.1,
+                    warmth: -0.002,
+                    highlight_saturation: 0.9,
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
             // The polar winter's twilight: deep blue overhead, lighter and
             // then lilac down to the horizon, the first stars out; the
             // light the Moon's and the sky's, cold, and plenty of it, as

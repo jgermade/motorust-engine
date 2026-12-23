@@ -111,6 +111,7 @@ fn terrain_surface(ground: Ground, soil: Soil) -> Surface {
         (Soil::Ice, _) => Surface::Dirt(Dust::Snow),
         // In a volcano, ash and cinders.
         (Soil::Basalt, _) => Surface::Dirt(Dust::Slate),
+        (Soil::Arena, _) => Surface::Dirt(Dust::Earth),
         (_, Ground::Sand) => Surface::Dirt(Dust::Sand),
         (_, Ground::Grass) => Surface::Grass,
         (Soil::Rock | Soil::Granite | Soil::Isles | Soil::Dunes, Ground::Rock) => {

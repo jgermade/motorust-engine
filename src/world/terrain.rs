@@ -886,6 +886,7 @@ impl Terrain {
         let earth = self.soil == Soil::Lunar && is_earth_realm(Vec2::new(p.x, p.z));
         match (self.soil, ground) {
             (Soil::Floor, _) => floor_vertex_color(p),
+            (Soil::Arena, _) => arena_vertex_color(p, normal),
             (Soil::Mine, _) => canyon_vertex_color(ground, p, normal),
             (Soil::Ice, _) => ice_vertex_color(ground, p, normal),
             (Soil::Basalt, _) => basalt_vertex_color(ground, p, normal, self.lava_shore(p)),
@@ -1064,6 +1065,7 @@ impl Terrain {
                                     });
                                 let color = match (self.soil, ground_type, flowers) {
                                     (Soil::Floor, ..) => floor_vertex_color(p),
+                                    (Soil::Arena, ..) => arena_vertex_color(p, normal),
                                     (_, _, Some(kind)) => self.meadow_color(p, normal, kind),
                                     (Soil::Checkered, Ground::Rock, _) => {
                                         soil_vertex_color(p, normal)
@@ -1346,6 +1348,7 @@ impl Terrain {
         let mountain = self.mountain[index];
         let color = match (self.soil, ground, flowers) {
             (Soil::Floor, ..) => floor_vertex_color(p),
+            (Soil::Arena, ..) => arena_vertex_color(p, slope),
             (_, _, Some(kind)) => self.meadow_color(p, slope, kind),
             (_, Ground::Grass, _) => {
                 let at = Vec2::new(p.x, p.z);
@@ -1650,9 +1653,10 @@ pub fn ground_look(
         (Ground::Grass, Soil::Floor) => (Some(&textures.floor), 0.6, 0.35),
         (Ground::Grass, _) => (Some(&textures.grass), 0.90, 0.18),
         (Ground::Sand, _) => (Some(&textures.sand), 0.88, 0.28),
-        (Ground::Rock, Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Lunar | Soil::Floor) => {
-            (Some(&textures.rock), 0.78, 0.42)
-        }
+        (
+            Ground::Rock,
+            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Lunar | Soil::Floor | Soil::Arena,
+        ) => (Some(&textures.rock), 0.78, 0.42),
         (Ground::Rock, Soil::Checkered) => (Some(&textures.soil), 0.92, 0.2),
         (Ground::Rock, Soil::Granite | Soil::Isles) => (Some(&textures.granite), 0.82, 0.4),
         // A glacier's ice, over a grey rock's grain, and shining.
@@ -2097,6 +2101,9 @@ impl<'a> Shaper<'a> {
         if self.scenery.soil == Soil::Floor {
             return self.floor(nearest);
         }
+        if self.scenery.soil == Soil::Arena {
+            return self.arena(nearest);
+        }
         let mountains = self.scenery.mountains.height(point);
         let Some(nearest) = nearest else {
             let wild = self.natural(point) + self.slopes(point) + self.rocks(point) + mountains;
@@ -2237,7 +2244,41 @@ impl Shaper<'_> {
         let road = self.track.level_beside(nearest) - UNDER_ROAD;
         floor.lerp(road, 1.0 - smoothstep(FLAT, FLAT + 6.0, nearest.distance))
     }
+
+    /// In a stadium (see [`Soil::Arena`]), its floor: flat, but heaped up
+    /// under the track where it climbs, and where a bend banks, as wide as
+    /// the track and as steep down its sides as earth stands. Under a
+    /// bridge it stays flat. (The mounds its jumps are, the road draws
+    /// itself, with their flanks.)
+    fn arena(&self, nearest: Option<&Nearest>) -> f32 {
+        let floor = BASE_ELEVATION - UNDER_ROAD;
+        let Some(nearest) = nearest else {
+            return floor;
+        };
+        let along = self.track.along(nearest);
+        let on_a_bridge =
+            (self.scenery.bridges.iter()).any(|bridge| bridge.span.contains(along, self.lap));
+        if on_a_bridge {
+            return floor;
+        }
+        let road = self.track.height_beside(nearest)
+            - self.track.jump_beside(nearest)
+            - UNDER_ROAD
+            - ARENA_UNDER;
+        let top = self.track.road(nearest.road).wall_at(nearest.index) + ARENA_VERGE;
+        let foot = top + ((road - floor).abs() * ARENA_SLOPE).max(1.0);
+        floor.lerp(road, 1.0 - smoothstep(top, foot, nearest.distance))
+    }
 }
+
+/// How far past a track's walls the top of the earth heaped under it goes in
+/// a stadium (m): a grid's cell or so, for it to be up everywhere under the
+/// track; and how far out its side goes for each metre it stands.
+const ARENA_VERGE: f32 = 2.0;
+const ARENA_SLOPE: f32 = 1.1;
+/// How much further under the track than elsewhere the ground is (m): its
+/// grid cuts straight across where a bend eases into its bank.
+const ARENA_UNDER: f32 = 0.11;
 
 /// How far under the road the ground lies `along` the lap where the road
 /// runs along the top of a rampart (m; see
@@ -2261,6 +2302,26 @@ fn floor_vertex_color(p: Vec3) -> [f32; 4] {
     let v = 0.9 + 0.12 * (fbm(Vec2::new(p.x, p.z) / 60.0, 2) - 0.5);
     [v, v, v, 1.0]
 }
+
+/// The colour of the earth on a stadium's floor at `p` (linear RGBA), over
+/// the sand's texture: a little drier and paler than what is ridden on, in
+/// patches, marked by the rollers that laid it, up and down the floor; damper
+/// down the sides of its mounds.
+fn arena_vertex_color(p: Vec3, normal: Vec3) -> [f32; 4] {
+    let at = Vec2::new(p.x, p.z);
+    let patches = smoothstep(0.35, 0.7, fbm(at / 14.0, 3));
+    let rolled = 0.05 * (at.x * std::f32::consts::TAU / ROLLER).sin();
+    let steep = smoothstep(0.02, 0.3, 1.0 - normal.y);
+    let shade = (0.92 + 0.3 * patches + rolled) * (1.0 - 0.28 * steep);
+    let [r, g, b, a] = ARENA_EARTH.to_linear().to_f32_array();
+    // (Over the mean colour of the texture.)
+    [shade * r / 0.55, shade * g / 0.48, shade * b / 0.36, a]
+}
+
+/// The earth of a stadium's floor, and how wide the machine that rolls it is
+/// (m).
+const ARENA_EARTH: Color = Color::srgb(0.43, 0.315, 0.215);
+const ROLLER: f32 = 9.0;
 
 /// The ground of an open pit `land` metres from the water (see [`Pit`]),
 /// where it would otherwise be at `ground`: under the water as it was; then,
@@ -3006,8 +3067,8 @@ fn dampness(p: Vec3) -> f32 {
 
 /// What the ground at `p` is whatever its height, where the soil says so: a
 /// desert's sand (see [`desert`]), a glacier's snow, ice on its steep faces
-/// (`up`: see [`Site::up`]), a volcano's ash, rock on its, or the grass of an
-/// island in the sky, rock on its.
+/// (`up`: see [`Site::up`]), a volcano's ash, rock on its, the grass of an
+/// island in the sky, rock on its, or a stadium's earth, as steep as it is.
 fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> Option<Ground> {
     if soil == Soil::Ice {
         return Some(match up < ICE_FACE {
@@ -3020,6 +3081,9 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
             true => Ground::Rock,
             false => Ground::Sand,
         });
+    }
+    if soil == Soil::Arena {
+        return Some(Ground::Sand);
     }
     if soil == Soil::Isles {
         return Some(match up < ICE_FACE {
@@ -3417,7 +3481,9 @@ pub mod tests {
                     // Por debajo del asfalto (si no, asomaría), pero muy cerca.
                     assert!(
                         ground < road.y + 0.02,
-                        "el terreno tapa la carretera en {index} de {name}"
+                        "el terreno tapa la carretera en {index} de {name}, a {lateral} m: \
+                         {ground} sobre {}",
+                        road.y
                     );
                     // Where it banks raised, its outside stands on risers:
                     // the ground is under its inside, as it would lie level.
@@ -4001,6 +4067,24 @@ pub mod tests {
         let snow = ice_vertex_color(Ground::Snow, Vec3::new(3.0, 5.0, 8.0), Vec3::Y);
         let ice = ice_vertex_color(Ground::Rock, Vec3::new(3.0, 5.0, 8.0), Vec3::X);
         assert!(snow[0] > 0.6 && ice[2] > 1.3 * ice[0], "{snow:?} {ice:?}");
+    }
+
+    #[test]
+    fn a_stadium_s_floor_is_earth_even_down_the_sides_of_its_mounds() {
+        let laid_as = |up: f32| laid(Soil::Arena, None, Vec3::new(10.0, 3.0, 5.0), 0.0, up);
+        assert_eq!(
+            (laid_as(1.0), laid_as(0.3)),
+            (Some(Ground::Sand), Some(Ground::Sand))
+        );
+        assert!(Soil::Arena.laid_flat() && Soil::Floor.laid_flat() && !Soil::Rock.laid_flat());
+        for k in 0..40 {
+            let p = Vec3::new(k as f32 * 7.3, 2.0, k as f32 * -4.1);
+            // Brown, and darker down a side.
+            let [r, g, b, _] = arena_vertex_color(p, Vec3::Y);
+            assert!(r * 0.55 > g * 0.48 && g * 0.48 > b * 0.36, "{r} {g} {b}");
+            let side = arena_vertex_color(p, Vec3::new(0.7, 0.7, 0.0));
+            assert!(side[0] < r, "{side:?}");
+        }
     }
 
     #[test]

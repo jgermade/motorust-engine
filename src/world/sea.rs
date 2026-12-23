@@ -834,8 +834,7 @@ pub mod tests {
         // where the sea lies under the floor, never seen, and nothing is
         // worked out for it to mirror.
         for circuit in circuits.iter() {
-            let cartoon =
-                circuit.name == name || circuit.scenery.soil == crate::world::scenery::Soil::Floor;
+            let cartoon = circuit.name == name || circuit.scenery.soil.laid_flat();
             assert_eq!(circuit.scenery.cartoon_water, cartoon, "{}", circuit.name);
         }
         let mirroring = SeaWater {
@@ -908,10 +907,10 @@ pub mod tests {
     }
 
     pub fn every_circuit_has_shore_near_its_road_on(circuits: &'static crate::circuits::Circuits) {
-        // Indoors, there is no sea.
+        // Indoors, or in a stadium, there is no sea.
         for circuit in circuits
             .iter()
-            .filter(|circuit| circuit.scenery.soil != crate::world::scenery::Soil::Floor)
+            .filter(|circuit| !circuit.scenery.soil.laid_flat())
         {
             let track = Track::new(&circuit.layout);
             let terrain = Terrain::new(&track, &circuit.scenery);
