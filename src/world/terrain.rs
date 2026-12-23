@@ -895,7 +895,7 @@ impl Terrain {
                 p,
                 match ground {
                     Ground::Rock => isle_rock_color(p, normal),
-                    _ => self.grass_color(p, normal),
+                    _ => isle_grass_color(self.grass_color(p, normal)),
                 },
             ),
             (Soil::Dunes, Ground::Sand | Ground::Rock) => sand_color(p, normal, dampness(p)),
@@ -1085,7 +1085,8 @@ impl Terrain {
                                         misted(ground_type, p, isle_rock_color(p, normal))
                                     }
                                     (Soil::Isles, ..) => {
-                                        misted(ground_type, p, self.grass_color(p, normal))
+                                        let grass = isle_grass_color(self.grass_color(p, normal));
+                                        misted(ground_type, p, grass)
                                     }
                                     (Soil::Granite, Ground::Rock, _) => {
                                         let turf = blend(indices.map(|index| {
@@ -3176,6 +3177,14 @@ fn isle_rock_color(p: Vec3, normal: Vec3) -> [f32; 4] {
         .mix(&Color::srgb(0.66, 0.66, 0.72), 0.7 * crack)
         .to_linear()
         .to_f32_array()
+}
+
+/// The grass of an island in the sky, `greens` as the circuit has them: thin,
+/// silvery, as high up a mountain.
+fn isle_grass_color(greens: [f32; 4]) -> [f32; 4] {
+    // (What makes its texture, on the average, the grey of dry grass.)
+    const DRY: [f32; 4] = [0.95, 0.37, 1.87, 1.0];
+    [0, 1, 2, 3].map(|k| 0.28 * greens[k] + 0.72 * DRY[k])
 }
 
 /// `color`, a tint over the texture of `ground`, at `p` over a sea of clouds:

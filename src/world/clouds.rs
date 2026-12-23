@@ -9,7 +9,7 @@
 //!
 //! [`Water::Clouds`]: super::scenery::Water::Clouds
 
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
@@ -44,15 +44,39 @@ const RINGS: (f32, f32) = (2.0, 5900.0);
 const RING_COUNT: usize = 160;
 const SECTORS: usize = 224;
 
-/// A storm's body: how far from the road's middle its inside is (m) and its
-/// outside, and how much either comes and goes; every how many metres along
-/// the road it is shaped, and with how many sides.
+/// A storm's body: how far from the road's middle its inside is (m), and how
+/// much it comes and goes; every how many metres along the road it is shaped,
+/// and with how many sides.
 const INSIDE: (f32, f32) = (47.0, 11.0);
-const OUTSIDE: (f32, f32) = (92.0, 30.0);
 const STATION: f32 = 11.0;
-/// How far a storm's puffs stand out of it, outside (m).
-const PUFFED: f32 = 34.0;
 const SIDES: usize = 36;
+/// The puffs it is heaped up of outside: how big (m, from its middle to its
+/// edge, the least and the most), how far its inside is from their edges at
+/// least (less round its mouths), how many there are round the road and every
+/// how many metres along it; round its mouths, smaller ones.
+const PUFF: (f32, f32) = (24.0, 42.0);
+const PUFF_CLEAR: f32 = 15.0;
+const MOUTH_CLEAR: f32 = 4.0;
+const PUFFS_ROUND: usize = 9;
+const PUFFS_EVERY: f32 = 30.0;
+const MOUTH_PUFF: (f32, f32) = (13.0, 21.0);
+/// The tower over its middle, how high it stands over the road (m) and how
+/// far it spreads at its top, as an anvil; and how flat what is there is.
+const TOWER: f32 = 250.0;
+const ANVIL: f32 = 150.0;
+const ANVIL_FLAT: f32 = 0.42;
+/// How many facets a puff has round it, and from top to bottom; and how
+/// lumpy it is, for each metre of its size.
+const PUFF_FACETS: (usize, usize) = (15, 9);
+const LUMPY: f32 = 0.4;
+/// How big what of it hides all behind it is, and how far the mist round that
+/// reaches, for each metre of its size.
+const CORE: f32 = 0.74;
+const MIST: f32 = 1.5;
+/// The veils of mist across its mouths: how far in each is (m), and how
+/// wide, from its middle to its edge.
+const VEILS: [f32; 3] = [6.0, 24.0, 44.0];
+const VEIL: f32 = 58.0;
 /// Over how many metres from its ends it grows from its mouth.
 const MOUTH: f32 = 70.0;
 
@@ -88,6 +112,18 @@ pub struct CloudMaterial {
     pub sea: Vec4,
     #[uniform(0)]
     pub lap: Vec4,
+    /// Whether what is behind it shows through.
+    pub sheer: bool,
+}
+
+/// What of a storm's a material is for: its inside, the puffs outside, the
+/// mist round each of them, or the veils across its mouths.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Part {
+    Inside,
+    Puffs,
+    Mist,
+    Veils,
 }
 
 impl CloudMaterial {
@@ -103,31 +139,41 @@ impl CloudMaterial {
             sun: palette.sun_direction().extend(0.0),
             sea: Vec4::new(SEA_LEVEL + SEA_TOP, SEA_DEEP, from, from + BANKS_OVER),
             lap: Vec4::new(middle.x, middle.y, 1.0, SEA_DRIFT),
+            sheer: false,
         }
     }
 
-    /// A storm's: dark, whatever the sky, but for the sun on its outside. Its
-    /// `inside` is a little lighter from overhead, as in thick fog.
-    fn storm(sky: SkyStyle, inside: bool, long: f32) -> Self {
+    /// A storm's: dark, whatever the sky, but for the sun on the top of it,
+    /// `high` (m). Its inside, `long` metres, is a little lighter from
+    /// overhead, as in thick fog.
+    fn storm(sky: SkyStyle, part: Part, long: f32, high: f32) -> Self {
         let palette = Palette::of(sky);
         let (lit, _) = palette.close_clouds();
+        let (lit, shade, sun) = match part {
+            Part::Inside => (
+                Vec3::new(0.055, 0.064, 0.09),
+                Vec3::new(0.018, 0.022, 0.034),
+                Vec3::new(0.0, -0.75, 0.0),
+            ),
+            _ => (
+                lit * 0.62,
+                Vec3::new(0.07, 0.083, 0.118),
+                palette.sun_direction(),
+            ),
+        };
+        let kind = match part {
+            Part::Inside => 0.0,
+            Part::Puffs => 1.0,
+            Part::Veils => 2.0,
+            Part::Mist => 3.0,
+        };
         Self {
-            lit: match inside {
-                true => Vec3::new(0.055, 0.064, 0.09),
-                false => lit * Vec3::new(0.09, 0.09, 0.1) + Vec3::new(0.085, 0.1, 0.14),
-            }
-            .extend(1.0),
-            shade: match inside {
-                true => Vec4::new(0.018, 0.022, 0.034, 1.0),
-                false => Vec4::new(0.085, 0.1, 0.14, 1.0),
-            },
-            sun: match inside {
-                true => Vec3::new(0.0, -0.75, 0.0),
-                false => palette.sun_direction(),
-            }
-            .extend(0.0),
-            sea: Vec4::new(long, if inside { 0.0 } else { PUFFED }, 0.0, 0.0),
+            lit: lit.extend(1.0),
+            shade: shade.extend(1.0),
+            sun: sun.extend(0.0),
+            sea: Vec4::new(long, kind, high - TOWER, high),
             lap: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            sheer: matches!(part, Part::Veils | Part::Mist),
         }
     }
 }
@@ -143,6 +189,13 @@ impl Material for CloudMaterial {
 
     fn enable_prepass() -> bool {
         false
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        match self.sheer {
+            true => AlphaMode::Blend,
+            false => AlphaMode::Opaque,
+        }
     }
 
     // A storm is seen from within too.
@@ -230,79 +283,242 @@ pub fn storm_depth(storms: &[Storm], track: &Track, at: Vec3) -> f32 {
         .fold(0.0, f32::max)
 }
 
-/// A storm's body along its stretch of the lap: a tunnel through a cloud, its
-/// inside and its outside, which meet round its mouths.
-fn body(track: &Track, storm: &Storm) -> ([Mesh; 2], f32) {
-    let lap = track.lap_length();
-    let points = indices(track, storm.span, lap);
+/// The inside of a storm along its stretch of the lap: a tunnel through a
+/// cloud; and how long it is (m).
+fn inside(track: &Track, storm: &Storm) -> (Mesh, f32) {
+    let points = indices(track, storm.span, track.lap_length());
     let every = (STATION / track.step_length()).round().max(1.0) as usize;
     let mut stations: Vec<usize> = (0..points.len()).step_by(every).collect();
     if stations.last() != Some(&(points.len() - 1)) {
         stations.push(points.len() - 1);
     }
     let step = track.step_length();
-    let length = (points.len() - 1) as f32 * step;
     // Across, `side` metres to the left and `up` metres over the road.
-    let ring = |station: usize, (radius, wander): (f32, f32), shell: f32| -> Vec<Vec3> {
+    let ring = |station: usize| -> Vec<Vec3> {
         let index = points[station];
         let along = station as f32 * step;
         let middle = track.surface_point(index, 0.0);
-        let grown = smoothstep(0.0, MOUTH, along.min(length - along));
-        // At its mouths both are one.
-        let radius = INSIDE.0.lerp(radius, grown.sqrt());
-        let wander = INSIDE.1.lerp(wander, grown);
         (0..=SIDES)
             .map(|side| {
                 // (From the bottom, where the puffs do not meet.)
                 let angle = (side % SIDES) as f32 / SIDES as f32 * TAU - FRAC_PI_2;
                 let (up, left) = angle.sin_cos();
-                let lump = |shell: f32| {
-                    let at = Vec2::new(along / 75.0 + 0.9 * left + shell, 0.9 * up + 0.4 * shell);
-                    2.0 * fbm(at, 3) - 1.0
-                };
-                // (Ragged at its mouths too, the same in both.)
-                let radius = radius + wander * 1.6 * lump(0.0).lerp(lump(shell), grown);
+                let at = Vec2::new(along / 75.0 + 0.9 * left, 0.9 * up);
+                let radius = INSIDE.0 + INSIDE.1 * 1.6 * (2.0 * fbm(at, 3) - 1.0);
                 let at = track.offset_point(index, left * radius);
                 Vec3::new(at.x, middle.y + up * radius, at.y)
             })
             .collect()
     };
-    let uv = |along: f32, side: usize, radius: f32| {
-        Vec2::new(along, side as f32 / SIDES as f32 * TAU * radius)
+    let rings: Vec<(f32, Vec3, Vec<Vec3>)> = stations
+        .iter()
+        .map(|&station| {
+            (
+                station as f32 * step,
+                track.surface_point(points[station], 0.0),
+                ring(station),
+            )
+        })
+        .collect();
+    let mut mesh = MeshBuilder::default();
+    for pair in rings.windows(2) {
+        let ((from, here, a), (to, there, b)) = (&pair[0], &pair[1]);
+        for side in 0..SIDES {
+            let corner = |p: Vec3, middle: Vec3, along: f32, side: usize| {
+                let normal = (middle - p).normalize_or(Vec3::Y);
+                let round = side as f32 / SIDES as f32 * TAU * INSIDE.0;
+                (p, normal, Vec2::new(along, round))
+            };
+            mesh.smooth_quad(
+                [
+                    corner(a[side], *here, *from, side),
+                    corner(b[side], *there, *to, side),
+                    corner(b[side + 1], *there, *to, side + 1),
+                    corner(a[side + 1], *here, *from, side + 1),
+                ],
+                Color::WHITE,
+            );
+        }
+    }
+    (mesh.build(), (points.len() - 1) as f32 * step)
+}
+
+/// A puff of a storm's outside: where its middle is, and how big it is (m),
+/// across and up.
+#[derive(Clone, Copy, Debug)]
+struct Heap {
+    at: Vec3,
+    wide: f32,
+    tall: f32,
+}
+
+/// What a storm is heaped up of outside: puffs all round the road, smaller
+/// ones round its mouths, and a tower of them over its middle, spread out at
+/// its top as an anvil.
+fn heaps(track: &Track, storm: &Storm) -> Vec<Heap> {
+    let length = storm.span.length(track.lap_length());
+    let mut heaps = Vec::new();
+    let mut round = |along: f32, count: usize, size: (f32, f32), clear: f32, seed: u32| {
+        let index = track.index_at(storm.span.from + along);
+        let middle = track.surface_point(index, 0.0);
+        for k in 0..count {
+            let random = |n: u32| random01(seed * 101 + k as u32 * 7 + n);
+            let wide = size.0.lerp(size.1, random(1));
+            let angle = TAU * (k as f32 + 0.8 * random(2)) / count as f32;
+            let (up, left) = angle.sin_cos();
+            let out = INSIDE.0 + clear + wide * (1.0 + 0.25 * random(3));
+            let at = track.offset_point(index, left * out);
+            heaps.push(Heap {
+                at: Vec3::new(at.x, middle.y + up * out, at.y),
+                wide,
+                tall: 0.9 * wide,
+            });
+        }
     };
-    let shells = [(3.0, INSIDE, -1.0), (17.0, OUTSIDE, 1.0)].map(|(shell, shape, out)| {
-        let mut mesh = MeshBuilder::default();
-        let rings: Vec<(f32, Vec3, Vec<Vec3>)> = stations
-            .iter()
-            .map(|&station| {
-                (
-                    station as f32 * step,
-                    track.surface_point(points[station], 0.0),
-                    ring(station, shape, shell),
-                )
-            })
-            .collect();
-        for pair in rings.windows(2) {
-            let ((from, here, a), (to, there, b)) = (&pair[0], &pair[1]);
-            for side in 0..SIDES {
-                let corner = |p: Vec3, middle: Vec3, along: f32, side: usize| {
-                    let normal = (p - middle).normalize_or(Vec3::Y) * out;
-                    (p, normal, uv(along, side, shape.0))
-                };
+    for (number, along) in [2.0, 16.0].into_iter().enumerate() {
+        round(along, 19, MOUTH_PUFF, MOUTH_CLEAR, 3 + number as u32);
+        round(
+            length - along,
+            19,
+            MOUTH_PUFF,
+            MOUTH_CLEAR,
+            7 + number as u32,
+        );
+    }
+    let from = PUFF.1;
+    let stations = ((length - 2.0 * from) / PUFFS_EVERY).max(0.0) as usize;
+    for station in 0..=stations {
+        let along = from + (length - 2.0 * from) * station as f32 / stations.max(1) as f32;
+        round(along, PUFFS_ROUND, PUFF, PUFF_CLEAR, 11 + station as u32);
+    }
+    // The tower, narrower as it goes up, to its anvil.
+    let middle = track.index_at(storm.span.from + 0.5 * length);
+    let foot = track.surface_point(middle, 0.0);
+    let (_, heading) = track.pose_at(middle);
+    let ahead = crate::geometry::forward(heading);
+    let mut heap = |along: f32, left: f32, up: f32, wide: f32, flat: f32| {
+        let at = foot.xz() + ahead * along + ahead.perp() * left;
+        heaps.push(Heap {
+            at: Vec3::new(at.x, foot.y + up, at.y),
+            wide,
+            tall: flat * wide,
+        });
+    };
+    const FLOORS: u32 = 6;
+    let low = INSIDE.0 + PUFF.1;
+    for floor in 0..FLOORS {
+        let share = floor as f32 / FLOORS as f32;
+        let up = low + (TOWER - low) * share;
+        let reach = (0.36 * length).lerp(70.0, share.sqrt());
+        let count = 9 - floor;
+        for k in 0..count {
+            let random = |n: u32| random01(900 + floor * 31 + k * 5 + n);
+            let angle = TAU * (k as f32 + 0.7 * random(0)) / count as f32;
+            let (across, on) = angle.sin_cos();
+            let wide = (1.35 * PUFF.1).lerp(PUFF.1, share) * (0.75 + 0.4 * random(1));
+            let up = up + 18.0 * (random(2) - 0.5);
+            heap(
+                on * reach * (0.6 + 0.4 * random(3)),
+                across * 48.0,
+                up,
+                wide,
+                0.92,
+            );
+        }
+        heap(0.0, 0.0, up, 62.0, 0.9);
+    }
+    const SPREAD: u32 = 13;
+    for k in 0..SPREAD {
+        let random = |n: u32| random01(1700 + k * 5 + n);
+        let (across, on) = (TAU * (k as f32 + 0.5 * random(0)) / SPREAD as f32).sin_cos();
+        let out = ANVIL * (0.45 + 0.4 * random(1));
+        let up = TOWER - 14.0 * random(2);
+        heap(on * out * 1.35, across * out, up, 0.38 * ANVIL, ANVIL_FLAT);
+    }
+    heap(0.0, 0.0, TOWER, 0.6 * ANVIL, ANVIL_FLAT);
+    heaps
+}
+
+/// The outside of a storm, all its puffs, lumpy.
+fn outside(track: &Track, storm: &Storm) -> Mesh {
+    let (round, rings) = PUFF_FACETS;
+    let mut mesh = MeshBuilder::default();
+    for heap in heaps(track, storm) {
+        let turn = heap.at.x + heap.at.z;
+        let point = |ring: usize, k: usize| {
+            let (across, up) = (PI * ring as f32 / rings as f32).sin_cos();
+            let angle = TAU * (k % round) as f32 / round as f32 + turn;
+            let way = Vec3::new(across * angle.cos(), up, across * angle.sin());
+            // Lumps, where it is in the world: no seams between puffs.
+            let at = heap.at + way * heap.wide;
+            let lump = fbm(
+                Vec2::new(at.x + 0.7 * at.y, at.z - 0.6 * at.y) / (0.55 * heap.wide),
+                3,
+            );
+            let out = CORE * (1.0 + LUMPY * (lump - 0.5));
+            let size = Vec3::new(heap.wide, heap.tall, heap.wide);
+            let normal = (way / size).normalize_or(Vec3::Y);
+            // (How far from the mouths, for the shader: well in.)
+            (heap.at + way * size * out, normal, Vec2::ZERO)
+        };
+        for ring in 0..rings {
+            for k in 0..round {
                 mesh.smooth_quad(
                     [
-                        corner(a[side], *here, *from, side),
-                        corner(b[side], *there, *to, side),
-                        corner(b[side + 1], *there, *to, side + 1),
-                        corner(a[side + 1], *here, *from, side + 1),
+                        point(ring, k),
+                        point(ring, k + 1),
+                        point(ring + 1, k + 1),
+                        point(ring + 1, k),
                     ],
                     Color::WHITE,
                 );
             }
         }
-        mesh.build()
-    });
-    (shells, length)
+    }
+    mesh.build()
+}
+
+/// The mist round a storm's puffs, for them to be soft: a square for each,
+/// all its corners in the middle of its puff, which the vertex shader draws
+/// out to face the camera; which corner each is, its uv, and how far out it
+/// goes (m), its normal.
+fn mist(track: &Track, storm: &Storm) -> Mesh {
+    let mut mesh = MeshBuilder::default();
+    for heap in heaps(track, storm) {
+        let size = MIST * Vec3::new(heap.wide, heap.tall, 0.0);
+        mesh.smooth_quad(
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+                .map(|corner| (heap.at, size, Vec2::from(corner))),
+            Color::WHITE,
+        );
+    }
+    mesh.build()
+}
+
+/// The veils of mist across a storm's mouths, each a round sheet across the
+/// road; where it is on its sheet, from its middle to its edge (1), its uv.
+fn veils(track: &Track, storm: &Storm) -> Mesh {
+    const ROUND: usize = 24;
+    let length = storm.span.length(track.lap_length());
+    let mut mesh = MeshBuilder::default();
+    for into in VEILS.into_iter().flat_map(|into| [into, length - into]) {
+        let index = track.index_at(storm.span.from + into);
+        let middle = track.surface_point(index, 0.0);
+        let left = (track.offset_point(index, 1.0) - track.offset_point(index, 0.0)).normalize();
+        let left = Vec3::new(left.x, 0.0, left.y);
+        let corner = |k: usize| {
+            let way = Vec2::from_angle(TAU * k as f32 / ROUND as f32);
+            (middle + VEIL * (way.x * left + way.y * Vec3::Y), way)
+        };
+        for k in 0..ROUND {
+            mesh.triangle(
+                [(middle, Vec2::ZERO), corner(k), corner(k + 1)],
+                left.cross(Vec3::Y),
+                Color::WHITE,
+            );
+        }
+    }
+    mesh.build()
 }
 
 /// A bolt of lightning, by its number: seen only as it strikes.
@@ -379,14 +595,24 @@ pub fn spawn_storms(
     let lap = track.lap_length();
     let mut number = 0;
     for storm in scenery.storms {
-        // (It casts its shadow: the sun does not come in.)
-        let (shells, long) = body(track, storm);
-        for (mesh, inside) in shells.into_iter().zip([true, false]) {
-            let cloud = CloudMaterial::storm(scenery.sky, inside, long);
-            world.spawn((
+        let (tunnel, long) = inside(track, storm);
+        let middle = track.index_at(storm.span.from + 0.5 * long);
+        let top = track.surface_point(middle, 0.0).y + TOWER;
+        for (mesh, part) in [
+            (tunnel, Part::Inside),
+            (outside(track, storm), Part::Puffs),
+            (mist(track, storm), Part::Mist),
+            (veils(track, storm), Part::Veils),
+        ] {
+            let cloud = CloudMaterial::storm(scenery.sky, part, long, top);
+            let mut cloud = world.spawn((
                 Mesh3d(assets.meshes.add(mesh)),
                 MeshMaterial3d(assets.clouds.add(cloud)),
             ));
+            // (The rest casts its shadow: the sun does not come in.)
+            if matches!(part, Part::Veils | Part::Mist) {
+                cloud.insert(NotShadowCaster);
+            }
         }
         let rain = Petals {
             area: PetalArea::Road {
@@ -601,11 +827,36 @@ mod tests {
                 to: 300.0,
             },
         };
-        for p in body(&track, &storm).0.iter().flat_map(positions) {
+        let meshes = [inside(&track, &storm).0, outside(&track, &storm)];
+        for p in meshes.iter().flat_map(positions) {
             let nearest = track.nearest(Vec2::new(p.x, p.z));
             let up = p.y - track.surface_point(nearest.index, 0.0).y;
             let away = Vec2::new(nearest.distance, up).length();
             assert!(away > 28.0, "{away} m from the road's middle");
+        }
+    }
+
+    #[test]
+    fn a_storm_is_heaped_up_round_its_road_and_towers_over_it() {
+        let (track, scenery) = a_city_in_the_sky();
+        let storm = &scenery.storms[0];
+        let foot = track.surface_point(track.index_at(600.0), 0.0);
+        let points = positions(&outside(&track, storm));
+        let top = points.iter().map(|p| p.y - foot.y).fold(0.0, f32::max);
+        assert!((TOWER - 20.0..TOWER + 80.0).contains(&top), "{top}");
+        // A puff every so often all along it, on both sides of the road.
+        let heaps = heaps(&track, storm);
+        for along in (300..=900).step_by(30) {
+            let at = track.surface_point(track.index_at(along as f32), 0.0);
+            let near = heaps.iter().filter(|heap| heap.at.distance(at) < 120.0);
+            assert!(near.count() >= 6, "{along}");
+        }
+        assert!(points.len() < 200_000, "{}", points.len());
+        // Across each mouth, its veils.
+        let veils = positions(&veils(&track, storm));
+        for along in [300.0, 900.0] {
+            let mouth = track.surface_point(track.index_at(along), 0.0);
+            assert!(veils.iter().any(|p| p.distance(mouth) < 12.0));
         }
     }
 

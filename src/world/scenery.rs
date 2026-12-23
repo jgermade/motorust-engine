@@ -234,6 +234,10 @@ pub enum WallStyle {
     /// strip of light along its top in the first colour of the circuit's
     /// curbs.
     Barrier,
+    /// A low wall of cream stone, a sea-green course along its foot, as high
+    /// as a race track's barrier and with its strip of light: where the lap
+    /// has it, its bridges of that kind have it too.
+    Marble,
 }
 
 /// What the steep faces of the terrain (cliffs, rock walls and the rock
@@ -863,6 +867,12 @@ pub enum Paving {
     /// each edge in the first colour of the circuit's curbs; no painted
     /// lines and no skid marks.
     Plates,
+    /// The flagstones of a white city's street, laid from wall to wall:
+    /// cream slabs, no two of one shade, chevrons of sea-green stone let into
+    /// the middle, a course of it across every so often, a border of darker
+    /// blocks past the strips of light along its edges; no painted lines and
+    /// no skid marks.
+    Flagstones,
     /// The beaten earth of a motocross track, rutted along where the bikes
     /// ride, out to its walls: no painted lines, no curbs. It raises dust
     /// of its kind.
@@ -1222,8 +1232,9 @@ pub struct LavaStream {
 }
 
 /// A storm: along `span` of the lap the road goes through a thundercloud,
-/// some 95 m from its middle to its outside all round, dark inside, with rain
-/// and lightning. Nothing else of the lap should come that near.
+/// some 130 m from its middle to its outside all round, with a tower over
+/// it, dark inside, with rain and lightning. Nothing else of the lap should
+/// come that near.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Storm {

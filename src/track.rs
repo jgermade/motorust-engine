@@ -1362,18 +1362,24 @@ impl Track {
             return nearest;
         }
         let reach = nearest.distance + LEVEL_SPREAD;
-        let level = if self.searches_grid(point) {
-            self.nearest_in_grid(point, reach, |here| {
-                on_level_with(self.height_on_road(here), height)
-            })
-        } else {
-            (0..self.sample_count())
-                .map(|index| self.project(index, point))
-                .filter(|here| on_level_with(self.height_on_road(here), height))
-                .min_by(|a, b| a.distance.total_cmp(&b.distance))
+        let meant = |level: fn(f32, f32) -> bool| {
+            let found = if self.searches_grid(point) {
+                self.nearest_in_grid(point, reach, |here| {
+                    level(self.height_on_road(here), height)
+                })
+            } else {
+                (0..self.sample_count())
+                    .map(|index| self.project(index, point))
+                    .filter(|here| level(self.height_on_road(here), height))
+                    .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            };
+            found.filter(|here| here.distance <= reach && !self.same_stretch(here, &nearest))
         };
-        level
-            .filter(|level| level.distance <= reach && !self.same_stretch(level, &nearest))
+        meant(on_level_with)
+            .or_else(|| {
+                let overhead = !under(self.height_on_road(&nearest), height);
+                overhead.then(|| meant(under)).flatten()
+            })
             .unwrap_or(nearest)
     }
 
@@ -1880,13 +1886,7 @@ impl Track {
         };
         let nearest = closest(&|_| true, f32::INFINITY).unwrap_or(0);
         let reach = self.centerline[nearest].distance(point) + LEVEL_SPREAD;
-        height
-            .and_then(|height| {
-                closest(&|index| on_level_with(self.elevation[index], height), reach)
-            })
-            .filter(|&index| self.centerline[index].distance(point) <= reach)
-            .filter(|&index| !self.near_along(index, nearest))
-            .unwrap_or(nearest)
+        self.index_meant(point, height, nearest, |level| closest(level, reach))
     }
 
     /// Like [`Self::nearest_index_on`], going through every point.
@@ -1902,11 +1902,34 @@ impl Track {
             best.map(|(_, index)| index)
         };
         let nearest = closest(&|_| true).unwrap_or(0);
+        self.index_meant(point, height, nearest, closest)
+    }
+
+    /// Of this road's points, the one under something at `height` over
+    /// `point`: `nearest`, or the `closest` of those on its level (or, if
+    /// that one is far overhead, of those under it), if near enough to count
+    /// and of another stretch.
+    fn index_meant(
+        &self,
+        point: Vec2,
+        height: Option<f32>,
+        nearest: usize,
+        closest: impl Fn(&dyn Fn(usize) -> bool) -> Option<usize>,
+    ) -> usize {
+        let Some(height) = height else {
+            return nearest;
+        };
         let reach = self.centerline[nearest].distance(point) + LEVEL_SPREAD;
-        height
-            .and_then(|height| closest(&|index| on_level_with(self.elevation[index], height)))
-            .filter(|&index| self.centerline[index].distance(point) <= reach)
-            .filter(|&index| !self.near_along(index, nearest))
+        let meant = |level: fn(f32, f32) -> bool| {
+            closest(&|index| level(self.elevation[index], height))
+                .filter(|&index| self.centerline[index].distance(point) <= reach)
+                .filter(|&index| !self.near_along(index, nearest))
+        };
+        meant(on_level_with)
+            .or_else(|| {
+                let overhead = !under(self.elevation[nearest], height);
+                overhead.then(|| meant(under)).flatten()
+            })
             .unwrap_or(nearest)
     }
 
@@ -1953,11 +1976,18 @@ impl Track {
             return nearest;
         };
         let reach = nearest.distance + LEVEL_SPREAD;
-        nearest_where(reach, &|road, here| {
-            on_level_with(road.height_on_road(here), height)
-        })
-        .filter(|level| level.distance <= reach && !self.same_stretch(level, &nearest))
-        .unwrap_or(nearest)
+        let meant = |level: fn(f32, f32) -> bool| {
+            nearest_where(reach, &|road, here| {
+                level(road.height_on_road(here), height)
+            })
+            .filter(|here| here.distance <= reach && !self.same_stretch(here, &nearest))
+        };
+        meant(on_level_with)
+            .or_else(|| {
+                let road = self.road(nearest.road).height_on_road(&nearest);
+                (!under(road, height)).then(|| meant(under)).flatten()
+            })
+            .unwrap_or(nearest)
     }
 
     /// Whether this road's grid can find the nearest segment to `point`: a
@@ -1991,17 +2021,39 @@ impl Track {
 
     /// Like [`Self::nearest_on`], going through every segment.
     fn nearest_every(&self, point: Vec2, height: Option<f32>) -> Nearest {
-        let (mut nearest, mut on_level) = self.search(point, height, 0);
-        for (road, side_road) in self.side_roads.iter().enumerate() {
-            let (here, level) = side_road.search(point, height, road + 1);
-            nearest = closer(nearest, here);
-            on_level = closer(on_level, level);
-        }
-        let nearest = nearest.expect("el trazado tiene puntos");
-        on_level
-            .filter(|level| level.distance <= nearest.distance + LEVEL_SPREAD)
-            .filter(|level| !self.same_stretch(level, &nearest))
+        let nearest = self
+            .nearest_where(point, |_| true)
+            .expect("el trazado tiene puntos");
+        let Some(height) = height else {
+            return nearest;
+        };
+        let meant = |level: fn(f32, f32) -> bool| {
+            self.nearest_where(point, |road| level(road, height))
+                .filter(|here| here.distance <= nearest.distance + LEVEL_SPREAD)
+                .filter(|here| !self.same_stretch(here, &nearest))
+        };
+        meant(on_level_with)
+            .or_else(|| {
+                let road = self.road(nearest.road).height_on_road(&nearest);
+                (!under(road, height)).then(|| meant(under)).flatten()
+            })
             .unwrap_or(nearest)
+    }
+
+    /// The nearest point to `point` of the segments of every road, of those
+    /// where the road is at a height `level` says yes to.
+    fn nearest_where(&self, point: Vec2, level: impl Fn(f32) -> bool) -> Option<Nearest> {
+        (0..=self.side_roads.len()).fold(None, |best, number| {
+            let road = self.road(number);
+            let here = (0..road.segment_count())
+                .map(|index| Nearest {
+                    road: number,
+                    ..road.project(index, point)
+                })
+                .filter(|here| level(road.height_on_road(here)))
+                .min_by(|a, b| a.distance.total_cmp(&b.distance));
+            closer(best, here)
+        })
     }
 
     /// The nearest point of this road's own centre line to `point`, and the
@@ -2344,6 +2396,13 @@ const STRETCH: f32 = 2.0 * LEVEL_SPREAD;
 /// [`Track::nearest_at`]).
 fn on_level_with(road: f32, height: f32) -> bool {
     (road - height).abs() <= LEVEL_REACH
+}
+
+/// Whether a road at `road` may be under something at `height`, however far
+/// down (a bike in a long flight, off the lip of a leap): not over it, as a
+/// bridge the bike flies under is.
+fn under(road: f32, height: f32) -> bool {
+    road - height <= LEVEL_REACH
 }
 
 /// Height `u` (0..1) of the way along a smooth curve (a cubic) that leaves
@@ -3432,6 +3491,59 @@ pub mod tests {
                 assert!(nearest.distance < 2.3, "{index}, {over} m up: {nearest:?}");
                 assert_eq!(track.nearest_index_at(point, height), index);
             }
+        }
+    }
+
+    #[test]
+    fn a_bike_flying_under_a_bridge_is_over_the_road_below_it() {
+        const LINE: &[Vec2] = &[
+            Vec2::new(-300.0, 0.0),
+            Vec2::new(-150.0, 0.0),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(150.0, 0.0),
+            Vec2::new(300.0, 0.0),
+            Vec2::new(420.0, -150.0),
+            Vec2::new(300.0, -300.0),
+            Vec2::new(150.0, -270.0),
+            Vec2::new(0.0, -150.0),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.0, 150.0),
+            Vec2::new(-150.0, 270.0),
+            Vec2::new(-300.0, 300.0),
+            Vec2::new(-420.0, 150.0),
+        ];
+        // An eight, its second stretch forty metres over the first.
+        let track = Track::new(&Layout {
+            control_points: LINE,
+            elevation: &[(0.0, 0.0), (700.0, 0.0), (1300.0, 40.0), (1900.0, 40.0)],
+            ..crate::testing::motocross_oval(&[])
+        });
+        let below = track.nearest_index_at(Vec2::ZERO, 2.0);
+        let above = track.nearest_index_at(Vec2::ZERO, 42.0);
+        let (low, high) = (track.elevation[below], track.elevation[above]);
+        assert!(high - low > 30.0, "{low} {high}");
+        // Off the line's middle, by the bridge's own.
+        let point = track.offset_point(below, 3.0) + Vec2::X;
+        assert!(track.near_along(track.nearest(point).index, above));
+        for over in [0.0, 5.0, 9.0, 15.0, 22.0] {
+            let height = low + over;
+            let nearest = track.nearest_at(point, height);
+            assert!(
+                track.near_along(nearest.index, below),
+                "{over}: {nearest:?}"
+            );
+            assert!(track.near_along(track.nearest_index_at(point, height), below));
+            assert!(track.near_along(track.project_on_lap_at(point, height).index, below));
+            let every = track.nearest_every(point, Some(height));
+            assert_eq!(every.index, nearest.index);
+        }
+        // On the bridge, or over it, on the bridge.
+        for over in [0.0, 5.0, 15.0] {
+            let nearest = track.nearest_at(point, high + over);
+            assert!(
+                track.near_along(nearest.index, above),
+                "{over}: {nearest:?}"
+            );
         }
     }
 

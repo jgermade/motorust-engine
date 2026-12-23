@@ -8,6 +8,7 @@ use bevy::{
 
 pub mod bank;
 mod dirt;
+mod flagstones;
 pub mod rampart;
 
 use super::Assets3d;
@@ -16,7 +17,7 @@ use super::quads::MeshBuilder;
 use super::scenery::{BridgeStyle, Gantry, Paving, Scenery, Side, Soil, Span, WallStyle};
 use super::terrain::{Terrain, shaded};
 use super::textures::{STONE_WALL, WorldTextures};
-use crate::geometry::{fbm, smoothstep};
+use crate::geometry::{fbm, random01, smoothstep};
 use crate::track::{CURB_WIDTH, Dust, SURFACE_Y, Track};
 
 /// Tamaño (m) que cubre cada repetición de la textura del asfalto.
@@ -671,8 +672,7 @@ pub fn road_edges(track: &Track, scenery: &Scenery, number: usize, index: usize)
     const STEPS: usize = 50;
     let line = track.road(number);
     let (along, lap) = (line.lap_along_at(index), track.lap_length());
-    let to_the_walls = matches!(scenery.paving, Paving::Dirt(_) | Paving::Plates)
-        && scenery.soil != Soil::Floor
+    let to_the_walls = !matches!(scenery.paving, Paving::Asphalt) && scenery.soil != Soil::Floor
         || number == 0
             && scenery
                 .bridges
@@ -737,7 +737,7 @@ fn spawn_surface(
         |index: usize, corners: [Vec2; 4]| corners.iter().all(|&p| road.on_other_asphalt(p, index));
     let indoors = scenery.soil == Soil::Floor;
     let arcade = scenery.look.voxel_size().is_some() && !indoors;
-    let plated = scenery.paving == Paving::Plates && !indoors;
+    let plated = matches!(scenery.paving, Paving::Plates | Paving::Flagstones) && !indoors;
     let earthen = match scenery.paving {
         Paving::Dirt(dust) if !indoors => Some(dust),
         _ => None,
@@ -770,13 +770,7 @@ fn spawn_surface(
         let shown = |index: usize, corners| {
             (road.number == 0 || !covered(index, corners)) && !planked(index)
         };
-        let plates = || StandardMaterial {
-            perceptual_roughness: 0.55,
-            reflectance: 0.5,
-            ..default()
-        };
-        // Stretch after stretch of the road its own design (see
-        // [`plate_design`]). The plates under them all:
+        let flagged = scenery.paving == Paving::Flagstones;
         // Where it fills the nitro, its bars, whatever the design there.
         let recharges = |index: usize| {
             let along = line.lap_along_at(index);
@@ -786,17 +780,33 @@ fn spawn_surface(
                     < (recharge.to - recharge.from).rem_euclid(lap)
             })
         };
+        let plates = || StandardMaterial {
+            perceptual_roughness: 0.55,
+            reflectance: 0.5,
+            ..default()
+        };
+        // Stretch after stretch of the road its own design (see
+        // [`plate_design`]). The plates under them all:
         let design = |index: usize| match recharges(index) {
             true => PlateDesign::Bars,
             false => plate_design(index as f32 * line.step_length()),
         };
+        // (Of flagstones, only its bars and the strips along its edges are as
+        // on a road of plates.)
         let is = |index: usize, corners, wanted: PlateDesign| {
-            shown(index, corners) && design(index) == wanted
+            shown(index, corners)
+                && design(index) == wanted
+                && (!flagged || wanted == PlateDesign::Bars)
         };
+        if flagged {
+            flagstones::lay(spawn, road, |index, corners| {
+                (shown(index, corners), recharges(index))
+            });
+        }
         spawn(
             ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index, corners| {
                 let band = index / PLATE_POINTS % 2;
-                shown(index, corners).then(|| match design(index) {
+                (shown(index, corners) && !flagged).then(|| match design(index) {
                     PlateDesign::Panels => PLATES[band],
                     PlateDesign::Hazard => PANEL,
                     PlateDesign::Neon | PlateDesign::Bars => CARBON,
@@ -827,7 +837,7 @@ fn spawn_surface(
                 PAINT_LIFT,
                 1.0,
                 |index, corners| {
-                    if !shown(index, corners) {
+                    if !shown(index, corners) || flagged {
                         return None;
                     }
                     match design(index) {
@@ -881,6 +891,7 @@ fn spawn_surface(
                 spawn(
                     ribbon(road, from, to, PAINT_LIFT, 1.0, |index, corners| {
                         if !shown(index, corners)
+                            || flagged
                             || (index + strip) % CHEVRON_EVERY >= CHEVRON_POINTS
                         {
                             return None;
@@ -904,7 +915,7 @@ fn spawn_surface(
                 2.0 * PAINT_LIFT,
                 1.0,
                 |index, corners| {
-                    (shown(index, corners) && index % AMBER_EVERY == 0).then_some(AMBER)
+                    (shown(index, corners) && !flagged && index % AMBER_EVERY == 0).then_some(AMBER)
                 },
             ),
             plates(),
@@ -1153,6 +1164,13 @@ fn spawn_surface(
                 ..default()
             },
         ),
+        (
+            WallStyle::Marble,
+            StandardMaterial {
+                perceptual_roughness: 0.7,
+                ..default()
+            },
+        ),
     ] {
         let banded = arcade && arcade_wall_color(wanted, 0, 0.0).is_some();
         let mesh = walls(road, terrain, wanted, banded, |index, side| {
@@ -1177,7 +1195,11 @@ fn spawn_surface(
         (Side::Right, -top - BARRIER_LIGHT.1, -top),
     ] {
         let strip = ribbon(road, from, to, BARRIER_HEIGHT + 0.012, 1.0, |index, _| {
-            (style(index, side) == Some(WallStyle::Barrier)).then_some(Color::WHITE)
+            matches!(
+                style(index, side),
+                Some(WallStyle::Barrier | WallStyle::Marble)
+            )
+            .then_some(Color::WHITE)
         });
         if strip.count_vertices() > 0 {
             spawn(strip, light_strip(scenery.curbs[0]));
@@ -1348,7 +1370,14 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             BridgeStyle::Wooden | BridgeStyle::OldWooden => None,
             // A toy track's own borders.
             BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
-                Some(WallStyle::Barrier)
+                // (Of marble, where the rest of the lap has them of it.)
+                let marble = |run: &&super::scenery::WallRun| {
+                    run.side == side && run.style == WallStyle::Marble
+                };
+                Some(match scenery.walls.iter().find(marble) {
+                    Some(run) if run.span.contains(along, lap) => WallStyle::Marble,
+                    _ => WallStyle::Barrier,
+                })
             }
             // Over the water, its buoys (see `super::afloat`).
             BridgeStyle::Tube | BridgeStyle::Water => None,
@@ -1538,7 +1567,7 @@ fn profile(style: WallStyle) -> Profile {
             4,
             Vec2::splat(WALL_TILE),
         ),
-        WallStyle::Barrier => (
+        WallStyle::Barrier | WallStyle::Marble => (
             &[
                 (0.0, foot),
                 (0.0, 0.12),
@@ -1734,6 +1763,20 @@ fn wall_tint(style: WallStyle, p: Vec3, up: f32) -> Color {
                 AMBER
             } else {
                 Color::srgb(0.11, 0.12, 0.15)
+            }
+        }
+        // Cream stone, its coping paler, a course of sea-green along its
+        // foot, broken by a block of stone every so often.
+        WallStyle::Marble => {
+            let along = p.x + p.z;
+            let block = random01(((along / 2.0).floor() as i32 + 40_000) as u32);
+            let v = 0.94 + 0.09 * block;
+            if up > BARRIER_HEIGHT - 0.1 {
+                Color::srgb(0.88, 0.85, 0.78)
+            } else if up < BARRIER_SKIRT && (along / BARRIER_BAND).floor().rem_euclid(4.0) > 0.0 {
+                Color::srgb(0.24, 0.42, 0.4)
+            } else {
+                Color::srgb(0.77 * v, 0.73 * v, 0.65 * v)
             }
         }
         WallStyle::Hedge => {
@@ -2641,7 +2684,14 @@ pub mod tests {
                         assert_eq!(wall, Some(WallStyle::Concrete))
                     }
                     BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
-                        assert_eq!(wall, Some(WallStyle::Barrier));
+                        // Of marble, where the lap's walls are of it.
+                        let marble = (scenery.walls.iter())
+                            .any(|run| run.side == Side::Left && run.style == WallStyle::Marble);
+                        let style = match marble {
+                            true => WallStyle::Marble,
+                            false => WallStyle::Barrier,
+                        };
+                        assert_eq!(wall, Some(style), "{}", circuit.name);
                     }
                     BridgeStyle::Tube | BridgeStyle::Water | BridgeStyle::Rampart => {
                         assert_eq!(wall, None)
