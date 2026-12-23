@@ -881,6 +881,7 @@ impl Terrain {
             (Soil::Floor, _) => floor_vertex_color(p),
             (Soil::Mine, _) => canyon_vertex_color(ground, p, normal),
             (Soil::Ice, _) => ice_vertex_color(ground, p, normal),
+            (Soil::Basalt, _) => basalt_vertex_color(ground, p, normal),
             (Soil::Dunes, Ground::Sand | Ground::Rock) => sand_color(p, normal, dampness(p)),
             (Soil::Lunar, _) if !earth => lunar_vertex_color(ground, p, normal),
             (Soil::Checkered, Ground::Rock) => soil_vertex_color(p, normal),
@@ -1054,6 +1055,9 @@ impl Terrain {
                                     }
                                     (Soil::Mine, ..) => canyon_vertex_color(ground_type, p, normal),
                                     (Soil::Ice, ..) => ice_vertex_color(ground_type, p, normal),
+                                    (Soil::Basalt, ..) => {
+                                        basalt_vertex_color(ground_type, p, normal)
+                                    }
                                     (Soil::Dunes, Ground::Sand | Ground::Rock, _) => {
                                         sand_color(p, normal, dampness(p))
                                     }
@@ -1629,6 +1633,7 @@ pub fn ground_look(
         (Ground::Rock, Soil::Granite) => (Some(&textures.granite), 0.82, 0.4),
         // A glacier's ice, over a grey rock's grain, and shining.
         (Ground::Rock, Soil::Ice) => (Some(&textures.granite), 0.42, 0.55),
+        (Ground::Rock, Soil::Basalt) => (Some(&textures.granite), 0.8, 0.3),
         // Snow, white but for its shading (see `ground_vertex_color`).
         (Ground::Snow, _) => (None, 0.55, 0.35),
     }
@@ -2967,8 +2972,8 @@ fn dampness(p: Vec3) -> f32 {
 }
 
 /// What the ground at `p` is whatever its height, where the soil says so: a
-/// desert's sand (see [`desert`]), or a glacier's snow, ice on its steep
-/// faces (`up`: see [`Site::up`]).
+/// desert's sand (see [`desert`]), a glacier's snow, ice on its steep faces
+/// (`up`: see [`Site::up`]), or a volcano's ash, rock on its.
 fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> Option<Ground> {
     if soil == Soil::Ice {
         return Some(match up < ICE_FACE {
@@ -2976,11 +2981,18 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
             false => Ground::Snow,
         });
     }
+    if soil == Soil::Basalt {
+        return Some(match up < ICE_FACE {
+            true => Ground::Rock,
+            false => Ground::Sand,
+        });
+    }
     desert(soil, waters, p, mountain, up)
 }
 
 /// How little a glacier's ground faces up where the snow does not lie on it,
-/// and the ice shows (the upward part of its normal).
+/// and the ice shows (the upward part of its normal); and a volcano's, the
+/// ash and the rock.
 const ICE_FACE: f32 = 0.74;
 
 /// The colours of a glacier: its ice, over the grey of the granite's
@@ -3013,6 +3025,41 @@ fn ice_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
         .to_linear()
         .to_f32_array()
 }
+
+/// The colours of the inside of a volcano: its rock, over the grey of the
+/// granite's texture, near black, streaked down its faces and rusty in
+/// patches; its ash, over the sand's, dark grey, paler where it has drifted;
+/// and low over the lava, both red in its glow, the most what faces it.
+fn basalt_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
+    let at = Vec2::new(p.x, p.z);
+    let patch = fbm(at * 0.016, 3);
+    let color = match ground {
+        Ground::Rock => {
+            let across = Vec2::new(-normal.z, normal.x).normalize_or_zero().dot(at);
+            let streak = fbm(Vec2::new(across * 0.3, p.y * 0.02), 3);
+            Color::srgb(0.33, 0.33, 0.36)
+                .mix(
+                    &Color::srgb(0.52, 0.51, 0.54),
+                    smoothstep(0.5, 0.75, streak),
+                )
+                .mix(
+                    &Color::srgb(0.46, 0.33, 0.28),
+                    0.6 * smoothstep(0.55, 0.75, patch),
+                )
+        }
+        _ => Color::srgb(0.26, 0.29, 0.37).mix(
+            &Color::srgb(0.4, 0.45, 0.57),
+            smoothstep(0.4, 0.7, fbm(at * 0.05 + patch, 3)),
+        ),
+    };
+    let low = 1.0 - smoothstep(0.0, GLOW_REACH, p.y - SEA_LEVEL);
+    let glow = low * low * (1.0 - 0.45 * normal.y);
+    let [r, g, b, a] = color.to_linear().to_f32_array();
+    [r + 1.9 * glow, g + 0.4 * glow, b + 0.07 * glow, a]
+}
+
+/// How high over a lake of lava its glow reddens the rock (m).
+const GLOW_REACH: f32 = 16.0;
 
 /// What the ground of a desert of dunes is at `p`: sand whatever its slope,
 /// and bare rock on the steep faces (`up`: see [`Site::up`]) of the
@@ -3877,6 +3924,27 @@ pub mod tests {
         let snow = ice_vertex_color(Ground::Snow, Vec3::new(3.0, 5.0, 8.0), Vec3::Y);
         let ice = ice_vertex_color(Ground::Rock, Vec3::new(3.0, 5.0, 8.0), Vec3::X);
         assert!(snow[0] > 0.6 && ice[2] > 1.3 * ice[0], "{snow:?} {ice:?}");
+    }
+
+    #[test]
+    fn a_volcano_is_dark_ash_and_rock_reddened_low_over_its_lava() {
+        let at = |up: f32| laid(Soil::Basalt, None, Vec3::new(10.0, 70.0, 5.0), 0.0, up);
+        assert_eq!((at(1.0), at(0.3)), (Some(Ground::Sand), Some(Ground::Rock)));
+        let high = Vec3::new(3.0, SEA_LEVEL + 40.0, 8.0);
+        let low = Vec3::new(3.0, SEA_LEVEL + 1.0, 8.0);
+        let ash = basalt_vertex_color(Ground::Sand, high, Vec3::Y);
+        let rock = basalt_vertex_color(Ground::Rock, high, Vec3::X);
+        assert!(
+            ash[..3].iter().chain(&rock[..3]).all(|&c| c < 0.5),
+            "{ash:?} {rock:?}"
+        );
+        // Neither has a colour of its own to speak of, away from the lava.
+        assert!(
+            ash[0] < 1.3 * ash[2] && rock[0] < 2.5 * rock[2],
+            "{ash:?} {rock:?}"
+        );
+        let lit = basalt_vertex_color(Ground::Rock, low, Vec3::X);
+        assert!(lit[0] > rock[0] + 0.5 && lit[0] > 2.5 * lit[1], "{lit:?}");
     }
 
     /// A desert of dunes round a circuit, a river 400 m to its east, with a

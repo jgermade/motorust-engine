@@ -13,6 +13,7 @@ pub mod flowers;
 mod foliage;
 mod lamps;
 pub mod landmarks;
+pub mod lava;
 mod lawn;
 pub mod lettering;
 mod lod;
@@ -76,6 +77,7 @@ pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "sea.wgsl");
+        embedded_asset!(app, "lava.wgsl");
         embedded_asset!(app, "mirror.wgsl");
         embedded_asset!(app, "grid.wgsl");
         // Without the renderer (in the tests), the sea's and the mirroring
@@ -83,11 +85,13 @@ impl Plugin for WorldPlugin {
         if app.is_plugin_added::<PbrPlugin>() {
             app.add_plugins((
                 MaterialPlugin::<sea::SeaMaterial>::default(),
+                MaterialPlugin::<lava::LavaMaterial>::default(),
                 MaterialPlugin::<mirror::MirrorMaterial>::default(),
                 MaterialPlugin::<sea::GridMaterial>::default(),
             ));
         } else {
             app.init_asset::<sea::SeaMaterial>()
+                .init_asset::<lava::LavaMaterial>()
                 .init_asset::<mirror::MirrorMaterial>()
                 .init_asset::<sea::GridMaterial>();
         }
@@ -369,7 +373,7 @@ fn prepare(
         }
     }
     let lakes = dam::prepare_lakes(&track, &terrain, scenery, textures, urgency.threads());
-    let sea_mirror = (!scenery.cartoon_water).then(|| {
+    let sea_mirror = lava::mirrors(scenery).then(|| {
         mirror::sky_mirror(
             scenery,
             &sea::mirror_reach(&track),
@@ -416,7 +420,7 @@ fn realm_ground(terrain: &terrain::Terrain, threads: usize) -> Vec<terrain::Grou
 fn prepare_rest(basis: &Basis, textures: &textures::WorldTextures, urgency: Urgency) -> Rest {
     let scenery = &basis.circuit.scenery;
     let (track, terrain, shore) = (&*basis.track, &*basis.terrain, &*basis.shore);
-    let sea_mirror = (!scenery.cartoon_water).then(|| {
+    let sea_mirror = lava::mirrors(scenery).then(|| {
         mirror::prepare_mirror(
             track,
             terrain,
@@ -1169,6 +1173,7 @@ struct Builder<'w> {
     packs: ResMut<'w, prop_pack::PropPacks>,
     sea: Res<'w, Sea>,
     sea_materials: ResMut<'w, Assets<sea::SeaMaterial>>,
+    lava_materials: ResMut<'w, Assets<lava::LavaMaterial>>,
     mirror_materials: ResMut<'w, Assets<mirror::MirrorMaterial>>,
     grid_materials: ResMut<'w, Assets<sea::GridMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1235,9 +1240,11 @@ fn build(
                 )),
             )
         });
-    let cartoon_sea = builder
-        .sea_materials
-        .add(basis.shore.material(shore_image, scenery.water));
+    let cartoon_sea = basis.shore.material(shore_image, scenery.water);
+    // A lake of lava in place of the sea.
+    let lava_lake = (scenery.water == scenery::Water::Lava)
+        .then(|| (builder.lava_materials).add(lava::LavaMaterial::lake(&cartoon_sea)));
+    let cartoon_sea = builder.sea_materials.add(cartoon_sea);
     let lakes: Vec<_> = lakes
         .into_iter()
         .map(|lake| {
@@ -1265,6 +1272,7 @@ fn build(
         flowers: None,
         meshes: &mut builder.meshes,
         materials: &mut builder.materials,
+        lava: &mut builder.lava_materials,
         images: &mut builder.images,
         mirrored: Vec::new(),
         mirrored_leaves: Vec::new(),
@@ -1361,10 +1369,12 @@ fn build(
             };
             let mut sea = world.spawn((
                 Mesh3d(builder.sea.0.clone()),
-                MeshMaterial3d(sea_water.cartoon.clone()),
-                sea_water,
                 Transform::from_xyz(0.0, terrain::SEA_LEVEL, 0.0),
             ));
+            match lava_lake {
+                Some(lava) => sea.insert(MeshMaterial3d(lava)),
+                None => sea.insert((MeshMaterial3d(sea_water.cartoon.clone()), sea_water)),
+            };
             // The Moon has no seas: on a split circuit, the sea is the
             // Earth's.
             if split {
@@ -1425,6 +1435,7 @@ fn finish(commands: &mut Commands, shown: Shown, rest: Rest, builder: &mut Build
         flowers: None,
         meshes: &mut builder.meshes,
         materials: &mut builder.materials,
+        lava: &mut builder.lava_materials,
         images: &mut builder.images,
         mirrored: Vec::new(),
         mirrored_leaves: Vec::new(),
@@ -1495,6 +1506,7 @@ pub struct Assets3d<'a> {
     pub packs: &'a prop_pack::PropPacks,
     pub meshes: &'a mut Assets<Mesh>,
     pub materials: &'a mut Assets<StandardMaterial>,
+    pub lava: &'a mut Assets<lava::LavaMaterial>,
     pub images: &'a mut Assets<Image>,
     /// Points over the surfaces of what is built round the water, and over
     /// the crowns of the trees in colour, as they are put in the world, for

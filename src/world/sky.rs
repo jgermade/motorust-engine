@@ -417,6 +417,36 @@ impl Palette {
                 glint: GLINT,
                 deep_water: Some(Color::srgb(0.02, 0.07, 0.13)),
             },
+            // Inside a volcano by night: black smoke overhead, lit a dull
+            // red from below towards the horizon; the light the glow the
+            // smoke throws back, from high up and warm, and more of it
+            // filling the shade, as it comes from all round; the smoke
+            // closing in half a kilometre off.
+            SkyStyle::Volcano => Self {
+                zenith: Color::srgb(0.035, 0.03, 0.036),
+                above_horizon: Color::srgb(0.115, 0.066, 0.06),
+                horizon: Color::srgb(0.25, 0.115, 0.08),
+                glow: 0.0,
+                glow_color: Color::srgb(0.9, 0.4, 0.15),
+                sun_azimuth: 0.3 * std::f32::consts::PI,
+                sun_elevation: 1.0,
+                sun_disc: Color::NONE,
+                sunlight: Color::srgb(1.0, 0.92, 0.85),
+                sunlight_strength: 0.4,
+                ambient: Color::srgb(1.0, 0.88, 0.83),
+                ambient_brightness: 720.0,
+                clouds: Color::srgba(0.17, 0.1, 0.09, 0.9),
+                fog: (260.0, 2700.0),
+                grade: Grade {
+                    saturation: 0.95,
+                    contrast: 1.12,
+                    exposure: 0.15,
+                    highlight_saturation: 0.95,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
             // A great city's night under its haze: deep blue overhead, the
             // haze low down lit violet and magenta by the city's signs, and
             // near, so that the city's feet are lost in it; a dim light from
@@ -974,7 +1004,10 @@ pub fn light_the_sky(
     // In space, the sun with no air round it: small and sharp.
     let space = style == SkyStyle::Space;
     let retro = style == SkyStyle::Synthwave;
-    let sun_size = if matches!(style, SkyStyle::Night | SkyStyle::Smog | SkyStyle::Polar) {
+    let sun_size = if matches!(
+        style,
+        SkyStyle::Night | SkyStyle::Smog | SkyStyle::Polar | SkyStyle::Volcano
+    ) {
         // The light is the Moon's, which is drawn as itself.
         0.0
     } else if space {
@@ -2278,6 +2311,20 @@ mod tests {
         assert!((0.7..0.9).contains(&inland.grade.saturation));
         assert!(inland.grade.warmth > 0.0 && inland.grade.warmth < 0.02);
         assert!(inland.fog.1 < super::super::sea::SEA_EXTENT);
+    }
+
+    #[test]
+    fn a_volcano_s_night_is_black_smoke_lit_from_below_and_light_enough_to_race() {
+        let volcano = Palette::of(SkyStyle::Volcano);
+        let light = |color: Color| color.to_linear().to_vec3().element_sum();
+        assert!(light(volcano.zenith) < light(volcano.above_horizon));
+        assert!(light(volcano.above_horizon) < light(volcano.horizon));
+        let horizon = volcano.horizon.to_linear();
+        assert!(horizon.red > 2.0 * horizon.green && horizon.red < 0.1);
+        // As light as the city's night at least, by the lamps of neither.
+        let city = Palette::of(SkyStyle::Smog);
+        assert!(volcano.ambient_brightness >= city.ambient_brightness);
+        assert_eq!(volcano.sun_disc, Color::NONE);
     }
 
     #[test]

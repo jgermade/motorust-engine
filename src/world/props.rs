@@ -156,7 +156,8 @@ pub fn spawn_props(
         assets,
     );
     landmarks::spawn_rings(world, track, scenery.rings, assets);
-    landmarks::spawn_waterfalls(world, track, terrain, scenery.waterfalls, assets);
+    landmarks::spawn_waterfalls(world, track, terrain, scenery, assets);
+    super::lava::spawn_lava(world, track, terrain, scenery, assets);
     for lighthouse in scenery.lighthouses {
         spawn_lighthouse(world, terrain, lighthouse, assets);
         occupied.push(lighthouse_clearing(lighthouse));

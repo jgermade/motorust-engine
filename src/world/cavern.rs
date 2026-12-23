@@ -107,6 +107,8 @@ const PLANK_TILE: f32 = 4.0;
 const PLANK_LIFT: f32 = 0.035;
 /// The light that comes through the walls of a cave in a glacier.
 const ICE_GLOW: LinearRgba = LinearRgba::rgb(0.03, 0.11, 0.24);
+/// How much the lava running through a tube of basalt lights its rock.
+const LAVA_GLOW: LinearRgba = LinearRgba::rgb(0.015, 0.004, 0.0015);
 /// Masonry's blocks repeat every this many metres.
 const MASONRY_TILE: f32 = 5.0;
 /// Where a hall is wider than the road, the low walls either side of it:
@@ -152,9 +154,9 @@ pub fn cavern_pieces(
 #[derive(Default)]
 struct Parts {
     /// The walls and the roof, by stone (see [`Stone::index`]).
-    rock: [MeshBuilder; 7],
+    rock: [MeshBuilder; Stone::ALL.len()],
     /// The floor beside the roads, by stone.
-    floor: [MeshBuilder; 7],
+    floor: [MeshBuilder; Stone::ALL.len()],
     /// The outside of the rock.
     outside: MeshBuilder,
     /// Timber: sets, posts, frames, and the planks that line walls and
@@ -199,6 +201,13 @@ impl Parts {
                         base_color: Color::srgb(0.78, 0.88, 0.97),
                         base_color_texture: Some(textures.granite.clone()),
                         perceptual_roughness: 0.6,
+                        ..default()
+                    },
+                    // A volcano's: dark, under the ash.
+                    Soil::Basalt => StandardMaterial {
+                        base_color: Color::srgb(0.36, 0.34, 0.35),
+                        base_color_texture: Some(textures.granite.clone()),
+                        perceptual_roughness: 0.85,
                         ..default()
                     },
                     _ => StandardMaterial {
@@ -255,7 +264,7 @@ impl Parts {
 }
 
 impl Stone {
-    const ALL: [Stone; 7] = [
+    const ALL: [Stone; 8] = [
         Stone::Timbered,
         Stone::Sandstone,
         Stone::Slate,
@@ -263,6 +272,7 @@ impl Stone {
         Stone::Masonry,
         Stone::Cave,
         Stone::Ice,
+        Stone::Basalt,
     ];
 
     fn index(self) -> usize {
@@ -274,6 +284,7 @@ impl Stone {
             Stone::Masonry => 4,
             Stone::Cave => 5,
             Stone::Ice => 6,
+            Stone::Basalt => 7,
         }
     }
 
@@ -319,10 +330,13 @@ fn rock_material(stone: Stone, textures: &WorldTextures) -> StandardMaterial {
         Stone::Masonry => (Color::srgb(0.82, 0.82, 0.86), &textures.wall, 0.9),
         Stone::Cave => (Color::srgb(0.9, 0.9, 0.94), &textures.granite, 0.9),
         Stone::Ice => (Color::srgb(0.66, 0.84, 1.0), &textures.granite, 0.38),
+        Stone::Basalt => (Color::srgb(0.46, 0.41, 0.41), &textures.granite, 0.7),
     };
-    // Through a glacier's ice the daylight comes, dim and blue.
+    // Through a glacier's ice the daylight comes, dim and blue; on a lava
+    // tube's rock, the glow of the lava.
     let through = match stone {
         Stone::Ice => ICE_GLOW,
+        Stone::Basalt => LAVA_GLOW,
         _ => LinearRgba::BLACK,
     };
     StandardMaterial {
@@ -373,6 +387,7 @@ fn floor_material(stone: Stone, textures: &WorldTextures) -> StandardMaterial {
         Stone::Masonry => (Color::srgb(0.5, 0.5, 0.54), &textures.wall),
         Stone::Cave => (Color::srgb(0.42, 0.42, 0.45), &textures.granite),
         Stone::Ice => (Color::srgb(0.7, 0.85, 0.96), &textures.granite),
+        Stone::Basalt => (Color::srgb(0.24, 0.22, 0.22), &textures.granite),
     };
     StandardMaterial {
         base_color: base,
@@ -703,7 +718,7 @@ impl<'a> Cave<'a> {
             let along = index as f32 * step;
             if matches!(
                 self.stone(track.centerline()[index], along),
-                Stone::Masonry | Stone::Cave | Stone::Ice
+                Stone::Masonry | Stone::Cave | Stone::Ice | Stone::Basalt
             ) {
                 continue;
             }
@@ -743,7 +758,7 @@ impl<'a> Cave<'a> {
                 // Dwarves' lamps stand on posts of iron.
                 let iron = matches!(
                     self.stone(ground, along),
-                    Stone::Masonry | Stone::Cave | Stone::Ice
+                    Stone::Masonry | Stone::Cave | Stone::Ice | Stone::Basalt
                 );
                 let inward = -spot.out;
                 let at = |reach: f32, height: f32| {

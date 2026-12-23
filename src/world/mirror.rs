@@ -41,6 +41,7 @@ const DEEP: Color = Color::srgb(0.06, 0.17, 0.22);
 const DEEP_IRON: Color = Color::srgb(0.24, 0.06, 0.04);
 /// High country's rivers and lakes: deep green and grey.
 const DEEP_RIVER: Color = Color::srgb(0.07, 0.18, 0.2);
+const DEEP_LAVA: Color = Color::srgb(0.12, 0.03, 0.02);
 /// The ground as it is lit for the mirror: its colour times this much in
 /// the shade, and this much more facing the sun.
 const MIRROR_SHADE: f32 = 0.55;
@@ -430,6 +431,8 @@ pub fn deep(water: Water) -> Color {
         Water::Sea => DEEP,
         Water::Iron => DEEP_IRON,
         Water::River => DEEP_RIVER,
+        // (It mirrors nothing: as dark as its crust.)
+        Water::Lava => DEEP_LAVA,
     }
 }
 
@@ -625,7 +628,7 @@ fn texel(
             (Ground::Grass, Soil::Mine) | (Ground::Sand, _) => SAND_AVERAGE,
             (Ground::Grass, _) => [grass_average.red, grass_average.green, grass_average.blue],
             (Ground::Rock, Soil::Checkered) => SOIL_AVERAGE,
-            (Ground::Rock, Soil::Ice) => [0.5; 3],
+            (Ground::Rock, Soil::Ice | Soil::Basalt) => [0.5; 3],
             (Ground::Rock, _) => ROCK_AVERAGE,
             (Ground::Snow, _) => [0.9, 0.92, 0.95],
         };

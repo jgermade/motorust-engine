@@ -104,6 +104,7 @@ pub fn structure_pieces(
     let mut ground = Vec::new();
     let lap = track.lap_length();
     let wanted = |span: &Span| within.is_none_or(|stretch| span.overlaps(&stretch, lap));
+    lamps.extend(super::lava::lights(track, terrain, scenery, within));
     for tunnel in scenery.tunnels.iter().filter(|tunnel| wanted(tunnel)) {
         // Indoors, a tunnel is only a stretch under something else (a table,
         // another stretch of the road), which draws itself.
@@ -175,6 +176,12 @@ pub fn structure_pieces(
                 perceptual_roughness: 0.6,
                 ..default()
             },
+            Soil::Basalt => StandardMaterial {
+                base_color: Color::srgb(0.36, 0.34, 0.35),
+                base_color_texture: Some(textures.granite.clone()),
+                perceptual_roughness: 0.85,
+                ..default()
+            },
             Soil::Lunar => StandardMaterial {
                 base_color: Color::srgb(0.58, 0.62, 0.70),
                 base_color_texture: Some(textures.rock.clone()),
@@ -200,15 +207,19 @@ pub fn structure_pieces(
                 metallic: 0.3,
                 ..default()
             },
-            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Granite | Soil::Ice | Soil::Floor => {
-                StandardMaterial {
-                    base_color: Color::srgb(0.95, 0.78, 0.52),
-                    base_color_texture: Some(textures.panels.clone()),
-                    emissive: LinearRgba::rgb(0.12, 0.08, 0.035),
-                    perceptual_roughness: 0.85,
-                    ..default()
-                }
-            }
+            Soil::Rock
+            | Soil::Mine
+            | Soil::Dunes
+            | Soil::Granite
+            | Soil::Ice
+            | Soil::Basalt
+            | Soil::Floor => StandardMaterial {
+                base_color: Color::srgb(0.95, 0.78, 0.52),
+                base_color_texture: Some(textures.panels.clone()),
+                emissive: LinearRgba::rgb(0.12, 0.08, 0.035),
+                perceptual_roughness: 0.85,
+                ..default()
+            },
             Soil::Lunar => StandardMaterial {
                 base_color: Color::srgb(0.72, 0.82, 0.96),
                 base_color_texture: Some(textures.panels.clone()),
@@ -284,7 +295,7 @@ pub fn structure_pieces(
         };
         // Through granite, the frame is cut from it, as a gate in a mountain.
         let frame = match scenery.soil {
-            Soil::Granite | Soil::Ice => rock.clone(),
+            Soil::Granite | Soil::Ice | Soil::Basalt => rock.clone(),
             _ => concrete.clone(),
         };
         let (rock, grass, lining, frame, concrete) = match voxel {

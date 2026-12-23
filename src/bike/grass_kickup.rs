@@ -19,9 +19,11 @@ use bevy::{
 };
 
 use super::{BikeState, DespawnOnExit, GameState};
+use crate::circuits::{Circuits, CurrentCircuit};
 use crate::geometry::{fbm, forward, smoothstep, to_world};
 use crate::track::{Dust, Surface, Track};
 use crate::world::generate_mipmaps;
+use crate::world::scenery::Water;
 
 /// Per-bike accumulator for continuous particle emission based on forward speed.
 #[derive(Component, Default, Debug, Clone)]
@@ -35,6 +37,8 @@ pub enum Puff {
     Dust(Dust),
     /// Water thrown up: it falls back, as dust does not.
     Spray,
+    /// Sparks off lava.
+    Sparks,
 }
 
 /// A puff of dust raised by a wheel: it swells and thins out as it hangs
@@ -76,6 +80,10 @@ const DUST_CARRY: f32 = 0.45;
 const SPRAY_RATE: f32 = 1.4;
 const SPRAY_FALL: f32 = 11.0;
 const SPRAY_GLOW: f32 = 0.45;
+/// Over lava it raises sparks instead: how much they glow, and how wide they
+/// are against the drops.
+const SPARKS_GLOW: f32 = 6.0;
+const SPARKS_SIZE: f32 = 0.3;
 /// How much of the bike's speed the spray goes along with it at first, at
 /// least, and how much more at most: at these speeds, what is left behind is
 /// gone past the camera before it is seen.
@@ -83,7 +91,7 @@ const SPRAY_CARRY: (f32, f32) = (0.72, 0.22);
 
 /// The colour of each kind of puff (sRGB): dust a little lighter than the
 /// ground it comes off, as dust in the air is; spray, white with a touch of
-/// the water's blue.
+/// the water's blue; sparks, orange.
 fn puff_color(puff: Puff) -> Color {
     match puff {
         Puff::Dust(Dust::Sand) => Color::srgb(0.92, 0.87, 0.74),
@@ -92,16 +100,18 @@ fn puff_color(puff: Puff) -> Color {
         Puff::Dust(Dust::Slate) => Color::srgb(0.55, 0.54, 0.55),
         Puff::Dust(Dust::Snow) => Color::srgb(0.9, 0.95, 1.0),
         Puff::Spray => Color::srgb(0.86, 0.94, 1.0),
+        Puff::Sparks => Color::srgb(1.0, 0.5, 0.12),
     }
 }
 
-const PUFFS: [Puff; 6] = [
+const PUFFS: [Puff; 7] = [
     Puff::Dust(Dust::Sand),
     Puff::Dust(Dust::Earth),
     Puff::Dust(Dust::Desert),
     Puff::Dust(Dust::Slate),
     Puff::Dust(Dust::Snow),
     Puff::Spray,
+    Puff::Sparks,
 ];
 
 /// The shared mesh of the puffs and their materials: one per kind of puff
@@ -139,6 +149,7 @@ impl FromWorld for DustAssets {
                         let glow = match puff {
                             Puff::Dust(_) => 0.25,
                             Puff::Spray => SPRAY_GLOW,
+                            Puff::Sparks => SPARKS_GLOW,
                         };
                         materials.add(StandardMaterial {
                             base_color: color.with_alpha(alpha),
@@ -407,6 +418,7 @@ pub fn kick_up_grass(
     track: Res<Track>,
     grass_assets: Res<GrassAssets>,
     dust_assets: Res<DustAssets>,
+    circuit: (Option<Res<Circuits>>, Option<Res<CurrentCircuit>>),
     mut commands: Commands,
     mut bikes: Query<(&BikeState, &mut GrassKickup)>,
 ) {
@@ -419,6 +431,15 @@ pub fn kick_up_grass(
     let mut random = || {
         rng_seed = rng_seed.wrapping_mul(1664525).wrapping_add(1013904223);
         (rng_seed >> 16) as f32 / 65535.0
+    };
+
+    // What a bike raises off the water: off lava, sparks.
+    let over = match circuit {
+        (Some(circuits), Some(current)) => match circuits.get(*current).scenery.water {
+            Water::Lava => Puff::Sparks,
+            _ => Puff::Spray,
+        },
+        _ => Puff::Spray,
     };
 
     for (state, mut kickup) in &mut bikes {
@@ -444,6 +465,7 @@ pub fn kick_up_grass(
         if surface == Surface::Water {
             raise_spray(
                 state,
+                over,
                 &mut kickup,
                 dt,
                 &mut random,
@@ -581,9 +603,10 @@ fn raise_dust(
 }
 
 /// Throws up the wake of a bike that hovers over the water: a sheet of spray
-/// out and up either side of it, and a plume behind.
+/// out and up either side of it, and a plume behind; over lava, of sparks.
 fn raise_spray(
     state: &BikeState,
+    puff: Puff,
     kickup: &mut GrassKickup,
     dt: f32,
     random: &mut impl FnMut() -> f32,
@@ -613,10 +636,14 @@ fn raise_spray(
             + right_3d * side * out * strength
             + Vec3::Y * up * strength.sqrt();
         // Drops, not clouds.
-        let start = 0.1 + 0.12 * random();
+        let size = match puff {
+            Puff::Sparks => SPARKS_SIZE,
+            _ => 1.0,
+        };
+        let start = size * (0.1 + 0.12 * random());
         commands.spawn((
             Mesh3d(assets.mesh.clone()),
-            MeshMaterial3d(assets.material(Puff::Spray, DUST_LEVELS - 1)),
+            MeshMaterial3d(assets.material(puff, DUST_LEVELS - 1)),
             Transform::from_translation(spawn)
                 .with_rotation(Quat::from_rotation_y(random() * TAU))
                 .with_scale(Vec3::splat(start)),
@@ -627,8 +654,8 @@ fn raise_spray(
                 spin: (random() - 0.5) * 2.0,
                 lifetime: 0.0,
                 max_lifetime: 0.3 + 0.25 * random(),
-                size: (start, 0.35 + 0.5 * random()),
-                puff: Puff::Spray,
+                size: (start, size * (0.35 + 0.5 * random())),
+                puff,
                 level: DUST_LEVELS - 1,
             },
             DespawnOnExit(GameState::Race),
@@ -678,7 +705,7 @@ pub fn update_dust_puffs(
         puff.velocity.y -= dt
             * match puff.puff {
                 Puff::Dust(_) => 0.4,
-                Puff::Spray => SPRAY_FALL,
+                Puff::Spray | Puff::Sparks => SPRAY_FALL,
             };
 
         let progress = puff.lifetime / puff.max_lifetime;

@@ -259,6 +259,10 @@ pub enum Soil {
     /// A glacier: snow on all the land, whatever its height, and its steep
     /// faces, cliffs and cut walls of blue ice.
     Ice,
+    /// The inside of a volcano: black ash on all the land, whatever its
+    /// height, and dark rock on its steep faces; low over its lava
+    /// ([`Water::Lava`]), reddened by its glow.
+    Basalt,
     /// The floor of a room, indoors: flat boards, with no rock, sand nor
     /// grass; its tunnels are what stands over the road (a table, another
     /// stretch of the road), which draw nothing of their own (the toy
@@ -306,6 +310,10 @@ pub enum SkyStyle {
     /// an aurora over them (see `super::aurora`), and light enough on the
     /// snow to race by.
     Polar,
+    /// Inside a volcano by night, under its smoke: no stars, a black sky
+    /// that the lava lights a dull red low down; the light warm and dim, the
+    /// shade filled by the glow, and a haze of smoke not far off.
+    Volcano,
     /// A retro sunset, as the covers and the arcade racers of the 1980s drew
     /// theirs: indigo overhead, magenta down to the horizon, orange and
     /// yellow round a huge sun low in the west-south-west, yellow to magenta, striped across
@@ -323,6 +331,9 @@ pub enum Water {
     /// The rivers and lakes of high country: deep green and grey, clearer
     /// over the shallows.
     River,
+    /// Lava: dark crust over the melt, that lights itself and mirrors
+    /// nothing (see `super::lava`). The waterfalls are of it too.
+    Lava,
 }
 
 /// An open-pit mine round the water (see [`Scenery::pit`]): benches cut in
@@ -742,6 +753,11 @@ pub struct Scenery {
     /// Waterfalls pouring down the rock walls of the cuttings.
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub waterfalls: &'static [Waterfall],
+    /// The streams and the falls of lava.
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub lava_streams: &'static [LavaStream],
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub lava_falls: &'static [LavaFall],
     /// The light: day or dusk.
     pub sky: SkyStyle,
     /// The colour of the sea, the lakes and the rivers.
@@ -956,6 +972,10 @@ pub enum PetalKind {
     Gold,
     /// Snowflakes: many more of them than petals, and quicker down.
     Snow,
+    /// Flakes of grey ash, as many as snowflakes, coming down slowly.
+    Ash,
+    /// Embers, glowing, going up.
+    Embers,
 }
 
 /// What a small prop by the road stands on, so that it is seen over the
@@ -1089,6 +1109,9 @@ pub enum Stone {
     /// A cave in a glacier: blue ice with the light coming dimly through
     /// it, over snow.
     Ice,
+    /// A tube that lava left as it drained: dark rock, warm in the glow of
+    /// what still runs through it, over cinders.
+    Basalt,
 }
 
 /// A carved totem pole beside the road, facing it.
@@ -1130,6 +1153,36 @@ pub struct Waterfall {
     pub along: f32,
     pub side: Side,
     pub width: f32,
+}
+
+/// A stream of lava beside the road along `span`, its middle `lateral` metres
+/// from the road's and `width` wide, over the ground, between banks it has
+/// built up for itself (some 2.5 m each), `lift` metres higher than it would
+/// lie, on a ledge of them, to be seen over the road's wall; in a tunnel, on
+/// its floor.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LavaStream {
+    pub span: Span,
+    pub side: Side,
+    pub lateral: f32,
+    pub width: f32,
+    #[serde(default)]
+    pub lift: f32,
+}
+
+/// A fall of lava from the edge of a rock at `at` (x, z), `width` metres
+/// wide, towards `heading` (rad), from a height to another (m), landing
+/// `reach` metres out.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LavaFall {
+    pub at: Vec2,
+    pub heading: f32,
+    pub width: f32,
+    pub from: f32,
+    pub to: f32,
+    pub reach: f32,
 }
 
 /// Un faro costero sobre un peñasco o cabo.
