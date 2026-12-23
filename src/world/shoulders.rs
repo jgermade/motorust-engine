@@ -107,6 +107,8 @@ fn terrain_surface(ground: Ground, soil: Soil) -> Surface {
         // On the Moon all unpaved ground (classified as Sand or Rock) is grey
         // lunar regolith dust; the Earth portal sector has Ground::Grass.
         (Soil::Lunar, Ground::Sand | Ground::Rock) => Surface::Dirt(Dust::Slate),
+        // On a glacier, all of it is snow.
+        (Soil::Ice, _) => Surface::Dirt(Dust::Snow),
         (_, Ground::Sand) => Surface::Dirt(Dust::Sand),
         (_, Ground::Grass) => Surface::Grass,
         (Soil::Rock | Soil::Granite | Soil::Dunes, Ground::Rock) => Surface::Dirt(Dust::Sand),
@@ -127,6 +129,7 @@ fn stone_surface(stone: Stone) -> Surface {
         Stone::Clay => Surface::Dirt(Dust::Earth),
         Stone::Masonry => Surface::Paved,
         Stone::Cave => Surface::Dirt(Dust::Slate),
+        Stone::Ice => Surface::Dirt(Dust::Snow),
     }
 }
 

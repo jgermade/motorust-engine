@@ -169,6 +169,12 @@ pub fn structure_pieces(
                 perceptual_roughness: 0.9,
                 ..default()
             },
+            Soil::Ice => StandardMaterial {
+                base_color: Color::srgb(0.78, 0.88, 0.97),
+                base_color_texture: Some(textures.granite.clone()),
+                perceptual_roughness: 0.6,
+                ..default()
+            },
             Soil::Lunar => StandardMaterial {
                 base_color: Color::srgb(0.58, 0.62, 0.70),
                 base_color_texture: Some(textures.rock.clone()),
@@ -194,7 +200,7 @@ pub fn structure_pieces(
                 metallic: 0.3,
                 ..default()
             },
-            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Granite | Soil::Floor => {
+            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Granite | Soil::Ice | Soil::Floor => {
                 StandardMaterial {
                     base_color: Color::srgb(0.95, 0.78, 0.52),
                     base_color_texture: Some(textures.panels.clone()),
@@ -278,7 +284,7 @@ pub fn structure_pieces(
         };
         // Through granite, the frame is cut from it, as a gate in a mountain.
         let frame = match scenery.soil {
-            Soil::Granite => rock.clone(),
+            Soil::Granite | Soil::Ice => rock.clone(),
             _ => concrete.clone(),
         };
         let (rock, grass, lining, frame, concrete) = match voxel {
@@ -1822,6 +1828,12 @@ pub mod tests {
     /// The height of the highest upward-facing triangle of `mesh` over
     /// `point` (x and z), if any.
     fn top_at(mesh: &Mesh, point: Vec2) -> Option<f32> {
+        top_under(mesh, Vec3::new(point.x, f32::MAX, point.y))
+    }
+
+    /// The same, of what of it is lower than `under`.
+    fn top_under(mesh: &Mesh, under: Vec3) -> Option<f32> {
+        let point = under.xz();
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -1846,6 +1858,7 @@ pub mod tests {
                 let w = 1.0 - u - v;
                 (u >= 0.0 && v >= 0.0 && w >= 0.0).then_some(a.y * u + b.y * v + c.y * w)
             })
+            .filter(|&top| top < under.y)
             .reduce(f32::max)
     }
 
@@ -1944,7 +1957,8 @@ pub mod tests {
                 let by_the_wall = track.wall_at(middle) - 0.3;
                 for lateral in [-by_the_wall, -beside, beside, by_the_wall] {
                     let road = track.surface_point(middle, lateral);
-                    let top = top_at(&deck, Vec2::new(road.x, road.z)).unwrap_or_else(|| {
+                    // (Not the beam over it between a skyway's masts.)
+                    let top = top_under(&deck, road + 5.0 * Vec3::Y).unwrap_or_else(|| {
                         panic!("{}: a hole {lateral} m from the centre", circuit.name)
                     });
                     assert!((top - road.y).abs() < 0.1, "{top} {}", road.y);

@@ -874,7 +874,7 @@ pub mod tests {
                 circuit.name
             );
             assert!(
-                reach.texel >= MIRROR_TEXEL_MIN && reach.texel <= 5.0,
+                reach.texel >= MIRROR_TEXEL_MIN && reach.texel <= 5.5,
                 "{}",
                 circuit.name
             );

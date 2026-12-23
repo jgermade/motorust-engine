@@ -90,15 +90,17 @@ fn puff_color(puff: Puff) -> Color {
         Puff::Dust(Dust::Earth) => Color::srgb(0.7, 0.57, 0.43),
         Puff::Dust(Dust::Desert) => Color::srgb(0.92, 0.7, 0.55),
         Puff::Dust(Dust::Slate) => Color::srgb(0.55, 0.54, 0.55),
+        Puff::Dust(Dust::Snow) => Color::srgb(0.9, 0.95, 1.0),
         Puff::Spray => Color::srgb(0.86, 0.94, 1.0),
     }
 }
 
-const PUFFS: [Puff; 5] = [
+const PUFFS: [Puff; 6] = [
     Puff::Dust(Dust::Sand),
     Puff::Dust(Dust::Earth),
     Puff::Dust(Dust::Desert),
     Puff::Dust(Dust::Slate),
+    Puff::Dust(Dust::Snow),
     Puff::Spray,
 ];
 

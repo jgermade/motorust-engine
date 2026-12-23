@@ -3,6 +3,7 @@
 //! un cielo de verano. Al cambiar de pista se vuelve a construir.
 
 mod afloat;
+mod aurora;
 mod boosters;
 pub mod cavern;
 pub mod dam;
@@ -150,6 +151,7 @@ impl Plugin for WorldPlugin {
                     landmarks::spin,
                     landmarks::flow,
                     sky::drift_clouds,
+                    aurora::drift_aurora,
                     sky::light_the_sky,
                     portals::spin_portals,
                     prop_pack::turn_wheels,

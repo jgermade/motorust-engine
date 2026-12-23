@@ -1493,10 +1493,13 @@ pub mod tests {
             let name = circuit.name;
             // On a motocross track they are what it is about: higher (m)
             // and longer (s), though not for ever.
-            let (highest, longest) = if circuit.motocross {
-                (5.5, 1.7)
-            } else {
-                (1.3, 0.75)
+            // (And bikes that hover, three times as fast, over those of a
+            // lap that has them, off the lip of a frozen fall into the sea.)
+            let leaping = circuit.hover && !circuit.layout.jumps.is_empty();
+            let (highest, longest) = match (circuit.motocross, leaping) {
+                (true, _) => (5.5, 1.7),
+                (_, true) => (18.0, 2.9),
+                _ => (1.3, 0.75),
             };
             // Long enough for a jump on two laps of the longest track, whose
             // only jump flat out may be on a single stretch.
@@ -1588,8 +1591,14 @@ pub mod tests {
                         let index = track.nearest_index_at(state.position, state.elevation);
                         let radius = 1.0 / track.smoothed_curvature(index, 6).abs().max(1e-6);
                         let along = index as f32 * track.step_length();
-                        // (A motocross bike, as much slower, less so.)
-                        let straight = if circuit.motocross { 70.0 } else { 600.0 };
+                        // (A motocross bike, as much slower, less so; nor one
+                        // that hovers over jumps, steered in the air.)
+                        let leaping = circuit.hover && !circuit.layout.jumps.is_empty();
+                        let straight = match (circuit.motocross, leaping) {
+                            (true, _) => 70.0,
+                            (_, true) => 220.0,
+                            _ => 600.0,
+                        };
                         assert!(
                             radius > straight,
                             "{} takes off or lands in a bend of {radius:.0} m at {along:.0} m",

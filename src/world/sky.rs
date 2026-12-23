@@ -22,6 +22,7 @@ use bevy::{
     render::view::ColorGrading,
 };
 
+use super::aurora::hang_aurora;
 use super::generate_mipmaps;
 use super::realm::Realm;
 use super::scenery::SkyStyle;
@@ -388,6 +389,34 @@ impl Palette {
                 glint: GLINT,
                 deep_water: Some(Color::srgb(0.01, 0.03, 0.08)),
             },
+            // The polar winter's twilight: deep blue overhead, lighter and
+            // then lilac down to the horizon, the first stars out; the
+            // light the Moon's and the sky's, cold, and plenty of it, as
+            // the snow throws it back; and a thin haze over the ice.
+            SkyStyle::Polar => Self {
+                zenith: Color::srgb(0.05, 0.1, 0.24),
+                above_horizon: Color::srgb(0.2, 0.31, 0.5),
+                horizon: Color::srgb(0.62, 0.63, 0.75),
+                glow: 0.25,
+                glow_color: Color::srgb(0.8, 0.84, 0.96),
+                sun_azimuth: MOON_AZIMUTH,
+                sun_elevation: BODY_ELEVATION,
+                sun_disc: Color::WHITE,
+                sunlight: Color::srgb(0.96, 0.95, 1.0),
+                sunlight_strength: 0.66,
+                ambient: Color::srgb(0.72, 0.8, 1.0),
+                ambient_brightness: 850.0,
+                clouds: Color::srgba(0.6, 0.62, 0.8, 0.0),
+                fog: (500.0, 4400.0),
+                grade: Grade {
+                    saturation: 0.86,
+                    contrast: 1.1,
+                    exposure: 0.1,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: Some(Color::srgb(0.02, 0.07, 0.13)),
+            },
             // A great city's night under its haze: deep blue overhead, the
             // haze low down lit violet and magenta by the city's signs, and
             // near, so that the city's feet are lost in it; a dim light from
@@ -524,6 +553,8 @@ pub struct SkyParts {
     /// The sun as it looks through the air, and in space.
     sun_images: [Handle<Image>; 3],
     space_sky: Entity,
+    /// The aurora (see [`super::aurora`]).
+    aurora: Entity,
     /// Each cloud's material and how opaque it is.
     clouds: Vec<(Handle<StandardMaterial>, f32)>,
 }
@@ -731,6 +762,7 @@ pub fn spawn_sky(
 
     let mut sun = Entity::PLACEHOLDER;
     let mut space_sky = Entity::PLACEHOLDER;
+    let mut aurora = Entity::PLACEHOLDER;
     commands
         .spawn((
             Sky,
@@ -766,8 +798,8 @@ pub fn spawn_sky(
                         NotShadowCaster,
                     ));
                     space.spawn((
-                        Mesh3d(stars),
-                        MeshMaterial3d(star_material),
+                        Mesh3d(stars.clone()),
+                        MeshMaterial3d(star_material.clone()),
                         Transform::default(),
                         NotShadowCaster,
                     ));
@@ -778,7 +810,7 @@ pub fn spawn_sky(
                         body(MOON_AZIMUTH, MOON_DIAMETER, 0.0, sun, Body::Moon);
                     space.spawn((
                         Mesh3d(meshes.add(moon_mesh)),
-                        MeshMaterial3d(moon_material),
+                        MeshMaterial3d(moon_material.clone()),
                         moon_place,
                         Visibility::Inherited,
                         Realm::Earth.layers(),
@@ -818,6 +850,25 @@ pub fn spawn_sky(
                     ));
                 })
                 .id();
+            aurora = hang_aurora(sky, &mut meshes, &mut materials, &mut images);
+            // With the brighter stars, and the Moon (the Milky Way does not
+            // show in the twilight).
+            sky.commands().entity(aurora).with_children(|twilight| {
+                twilight.spawn((
+                    Mesh3d(stars),
+                    MeshMaterial3d(star_material),
+                    Transform::default(),
+                    NotShadowCaster,
+                ));
+                let sun = Palette::of(SkyStyle::Space).sun_direction();
+                let (place, _, moon) = body(MOON_AZIMUTH, MOON_DIAMETER, 0.0, sun, Body::Moon);
+                twilight.spawn((
+                    Mesh3d(meshes.add(moon)),
+                    MeshMaterial3d(moon_material.clone()),
+                    place,
+                    NotShadowCaster,
+                ));
+            });
             sky.spawn((Clouds, Transform::default(), Visibility::default()))
                 .with_children(|sky| {
                     for (material, _, at, size) in &clouds {
@@ -840,6 +891,7 @@ pub fn spawn_sky(
         sun_material,
         sun_images,
         space_sky,
+        aurora,
         clouds: clouds
             .into_iter()
             .map(|(material, opacity, ..)| (material, opacity))
@@ -912,11 +964,17 @@ pub fn light_the_sky(
             Visibility::Hidden
         };
     }
+    if let Ok(mut visibility) = visibilities.get_mut(parts.aurora) {
+        *visibility = match style {
+            SkyStyle::Polar => Visibility::Inherited,
+            _ => Visibility::Hidden,
+        };
+    }
     let sun = palette.sun_direction();
     // In space, the sun with no air round it: small and sharp.
     let space = style == SkyStyle::Space;
     let retro = style == SkyStyle::Synthwave;
-    let sun_size = if matches!(style, SkyStyle::Night | SkyStyle::Smog) {
+    let sun_size = if matches!(style, SkyStyle::Night | SkyStyle::Smog | SkyStyle::Polar) {
         // The light is the Moon's, which is drawn as itself.
         0.0
     } else if space {

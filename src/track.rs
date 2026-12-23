@@ -445,6 +445,8 @@ pub enum Dust {
     Desert,
     /// Black slate gravel.
     Slate,
+    /// Snow, packed down to blue ice where it is ridden.
+    Snow,
 }
 
 /// Datos estáticos del circuito.
@@ -1371,8 +1373,27 @@ impl Track {
                 .min_by(|a, b| a.distance.total_cmp(&b.distance))
         };
         level
-            .filter(|level| level.distance <= reach)
+            .filter(|level| level.distance <= reach && !self.same_stretch(level, &nearest))
             .unwrap_or(nearest)
+    }
+
+    /// Whether two points of the roads are a little way from each other
+    /// along the same one. Then the one at a bike's height is not another
+    /// stretch that it is on: it flies high off a jump, and the road it left
+    /// is as high as it is, behind it.
+    fn same_stretch(&self, a: &Nearest, b: &Nearest) -> bool {
+        a.road == b.road && self.road(a.road).near_along(a.index, b.index)
+    }
+
+    /// Whether two of this road's points are within [`STRETCH`] of each
+    /// other along it.
+    fn near_along(&self, a: usize, b: usize) -> bool {
+        let apart = a.abs_diff(b);
+        let apart = match self.closed {
+            true => apart.min(self.sample_count() - apart),
+            false => apart,
+        };
+        apart as f32 * self.step_length() <= STRETCH
     }
 
     /// Like [`Self::project_on_lap`], going through every segment.
@@ -1864,6 +1885,7 @@ impl Track {
                 closest(&|index| on_level_with(self.elevation[index], height), reach)
             })
             .filter(|&index| self.centerline[index].distance(point) <= reach)
+            .filter(|&index| !self.near_along(index, nearest))
             .unwrap_or(nearest)
     }
 
@@ -1884,6 +1906,7 @@ impl Track {
         height
             .and_then(|height| closest(&|index| on_level_with(self.elevation[index], height)))
             .filter(|&index| self.centerline[index].distance(point) <= reach)
+            .filter(|&index| !self.near_along(index, nearest))
             .unwrap_or(nearest)
     }
 
@@ -1933,7 +1956,7 @@ impl Track {
         nearest_where(reach, &|road, here| {
             on_level_with(road.height_on_road(here), height)
         })
-        .filter(|level| level.distance <= reach)
+        .filter(|level| level.distance <= reach && !self.same_stretch(level, &nearest))
         .unwrap_or(nearest)
     }
 
@@ -1977,6 +2000,7 @@ impl Track {
         let nearest = nearest.expect("el trazado tiene puntos");
         on_level
             .filter(|level| level.distance <= nearest.distance + LEVEL_SPREAD)
+            .filter(|level| !self.same_stretch(level, &nearest))
             .unwrap_or(nearest)
     }
 
@@ -2310,6 +2334,11 @@ const PILLAR_CLEAR: f32 = 4.0;
 /// itself, the two stretches are close. Something high in the air (falling
 /// off a loop) is not over some far stretch that happens to be that high.
 const LEVEL_SPREAD: f32 = 2.0 * WALL_DISTANCE;
+
+/// How far apart along a road two of its points may be and still be the same
+/// stretch of it (m), not one that passes over the other: no lap comes back
+/// over itself in less.
+const STRETCH: f32 = 2.0 * LEVEL_SPREAD;
 
 /// Whether something at `height` is on the level of road at `road` (see
 /// [`Track::nearest_at`]).
@@ -3295,7 +3324,10 @@ pub mod tests {
             let track = Track::new(&circuit.layout);
             let lap = track.lap_length();
             // Only on the tracks whose bikes fly well.
-            assert!(jumps.is_empty() || circuit.motocross, "{name}");
+            assert!(
+                jumps.is_empty() || circuit.motocross || circuit.hover,
+                "{name}"
+            );
             for jump in jumps {
                 let (up, down) = jump.steepest();
                 assert!(
@@ -3365,6 +3397,25 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!((read.count, read.top, read.length()), (1, 0.0, 10.0));
+    }
+
+    #[test]
+    fn a_bike_high_over_a_slope_is_over_it_and_not_behind_on_it() {
+        let track = Track::new(&Layout {
+            elevation: &[(0.0, 0.0), (150.0, 25.0), (330.0, 0.0)],
+            ..crate::testing::motocross_oval(&[])
+        });
+        for index in 0..track.sample_count() {
+            let point = track.offset_point(index, 2.0);
+            for over in [0.0, 5.0, 8.0, 14.0] {
+                let height = track.elevation[index] + over;
+                let nearest = track.nearest_at(point, height);
+                assert!((nearest.lateral - 2.0).abs() < 0.3, "{index}: {nearest:?}");
+                assert!(track.near_along(nearest.index, index));
+                assert!(nearest.distance < 2.3, "{index}, {over} m up: {nearest:?}");
+                assert_eq!(track.nearest_index_at(point, height), index);
+            }
+        }
     }
 
     #[test]

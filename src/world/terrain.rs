@@ -569,7 +569,7 @@ impl Terrain {
                         hollow,
                         mountain,
                         up,
-                        painted(p).or_else(|| desert(soil, waters, p, mountain, up)),
+                        painted(p).or_else(|| laid(soil, waters, p, mountain, up)),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -701,8 +701,8 @@ impl Terrain {
             self.on_grid(&self.mountain, point),
             self.on_grid(&self.up, point),
         );
-        if let Some(sand) = desert(self.soil, self.waters, p, mountain, up) {
-            return sand;
+        if let Some(ground) = laid(self.soil, self.waters, p, mountain, up) {
+            return ground;
         }
         if self.soil == Soil::Lunar && !is_earth_realm(point) && ground != Ground::Rock {
             Ground::Sand
@@ -770,7 +770,7 @@ impl Terrain {
                 .or_else(|| {
                     let mountain = self.on_grid(&self.mountain, point);
                     let up = self.on_grid(&self.up, point);
-                    desert(self.soil, self.waters, p, mountain, up)
+                    laid(self.soil, self.waters, p, mountain, up)
                 }),
         )
     }
@@ -880,6 +880,7 @@ impl Terrain {
         match (self.soil, ground) {
             (Soil::Floor, _) => floor_vertex_color(p),
             (Soil::Mine, _) => canyon_vertex_color(ground, p, normal),
+            (Soil::Ice, _) => ice_vertex_color(ground, p, normal),
             (Soil::Dunes, Ground::Sand | Ground::Rock) => sand_color(p, normal, dampness(p)),
             (Soil::Lunar, _) if !earth => lunar_vertex_color(ground, p, normal),
             (Soil::Checkered, Ground::Rock) => soil_vertex_color(p, normal),
@@ -1052,6 +1053,7 @@ impl Terrain {
                                         soil_vertex_color(p, normal)
                                     }
                                     (Soil::Mine, ..) => canyon_vertex_color(ground_type, p, normal),
+                                    (Soil::Ice, ..) => ice_vertex_color(ground_type, p, normal),
                                     (Soil::Dunes, Ground::Sand | Ground::Rock, _) => {
                                         sand_color(p, normal, dampness(p))
                                     }
@@ -1625,6 +1627,8 @@ pub fn ground_look(
         }
         (Ground::Rock, Soil::Checkered) => (Some(&textures.soil), 0.92, 0.2),
         (Ground::Rock, Soil::Granite) => (Some(&textures.granite), 0.82, 0.4),
+        // A glacier's ice, over a grey rock's grain, and shining.
+        (Ground::Rock, Soil::Ice) => (Some(&textures.granite), 0.42, 0.55),
         // Snow, white but for its shading (see `ground_vertex_color`).
         (Ground::Snow, _) => (None, 0.55, 0.35),
     }
@@ -2040,11 +2044,22 @@ impl<'a> Shaper<'a> {
             .map(|cutting| {
                 let inside = cutting.span.weight(along, self.lap, 30.0);
                 // Una franja de roca de unos 40 m detrás del muro, con la cima llana.
-                let band = 1.0 - smoothstep(FLAT + 30.0, FLAT + 75.0, nearest.distance);
+                let distance = self.past_walls(nearest);
+                let band = 1.0 - smoothstep(FLAT + 30.0, FLAT + 75.0, distance);
+                // From the walls' foot, or a ledge past them.
+                let ledge = smoothstep(FLAT - 0.5, FLAT + 4.0, distance - cutting.ledge);
+                let foot = if cutting.ledge > 0.0 { ledge } else { 1.0 };
                 let rugged = 0.75 + 0.5 * fbm(point / 17.0, 3);
-                cutting.height * inside * band * rugged
+                cutting.height * inside * band * foot * rugged
             })
             .fold(0.0, f32::max)
+    }
+
+    /// How far a point is from the road `nearest` it (m), as if its walls
+    /// stood no farther from its middle than most tracks' do, where the
+    /// ground is let go of the road ([`FLAT`]).
+    fn past_walls(&self, nearest: &Nearest) -> f32 {
+        nearest.distance - (self.track.wall() - WALL_DISTANCE).max(0.0)
     }
 
     /// Altura del terreno en un punto. `nearest` es la carretera más cercana,
@@ -2067,7 +2082,7 @@ impl<'a> Shaper<'a> {
         let track = self.track;
         let along = track.along(nearest);
         let rock = self.rocks(point).max(self.cutting(nearest, along, point));
-        let distance = nearest.distance;
+        let distance = self.past_walls(nearest);
         // (Under a jump, the ground it was built on.)
         // Under a rampart, well under its deck: the crest of its ridge.
         let under = under_rampart(self.scenery, self.lap, along);
@@ -2080,7 +2095,7 @@ impl<'a> Shaper<'a> {
         if under > 0.0 {
             // Its ridge falls away steeply, from just past its foot.
             let (from, to) = RIDGE;
-            let falls = smoothstep(track.wall() + from, track.wall() + to, distance);
+            let falls = smoothstep(track.wall() + from, track.wall() + to, nearest.distance);
             blend = blend.lerp(falls, (under / rampart::DEPTH).min(1.0));
         }
         if self.shore.is_some() || matches!(self.scenery.coast, Coast::Inland(_)) {
@@ -2951,6 +2966,54 @@ fn dampness(p: Vec3) -> f32 {
     ((BEACH_HEIGHT - p.y) / (BEACH_HEIGHT - SEA_LEVEL)).clamp(0.0, 1.0)
 }
 
+/// What the ground at `p` is whatever its height, where the soil says so: a
+/// desert's sand (see [`desert`]), or a glacier's snow, ice on its steep
+/// faces (`up`: see [`Site::up`]).
+fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> Option<Ground> {
+    if soil == Soil::Ice {
+        return Some(match up < ICE_FACE {
+            true => Ground::Rock,
+            false => Ground::Snow,
+        });
+    }
+    desert(soil, waters, p, mountain, up)
+}
+
+/// How little a glacier's ground faces up where the snow does not lie on it,
+/// and the ice shows (the upward part of its normal).
+const ICE_FACE: f32 = 0.74;
+
+/// The colours of a glacier: its ice, over the grey of the granite's
+/// texture, in wavy bands of pale and deep blue, as the snow of each year
+/// was pressed, deeper down its foot and in its cracks; and its snow,
+/// blown into long low waves, blue in their hollows.
+fn ice_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
+    let at = Vec2::new(p.x, p.z);
+    if ground != Ground::Rock {
+        let waves = fbm(Vec2::new(p.x * 0.05 + p.z * 0.02, p.z * 0.012), 3);
+        let shade = (1.0 - normal.y) * 1.4 + smoothstep(0.42, 0.7, waves) * 0.3;
+        return Color::srgb(0.93, 0.96, 1.0)
+            .mix(&Color::srgb(0.66, 0.76, 0.9), shade.clamp(0.0, 0.7))
+            .to_linear()
+            .to_f32_array();
+    }
+    let wave = fbm(at * 0.012, 2) * 14.0;
+    let band = ((p.y + wave) * 0.55).sin() * 0.5 + 0.5;
+    let thin = ((p.y + wave) * 2.1).sin() * 0.5 + 0.5;
+    // Cracks down the face, dark and blue.
+    let across = Vec2::new(-normal.z, normal.x).normalize_or_zero().dot(at);
+    let cracks = fbm(Vec2::new(across * 0.11, p.y * 0.012), 3);
+    let crack = smoothstep(0.6, 0.7, cracks);
+    let pale = Color::srgb(1.12, 1.28, 1.4);
+    let blue = Color::srgb(0.68, 1.0, 1.3);
+    let deep = Color::srgb(0.32, 0.66, 1.0);
+    blue.mix(&pale, band * 0.75)
+        .mix(&deep, 0.3 * thin.powi(4))
+        .mix(&deep, 0.75 * crack)
+        .to_linear()
+        .to_f32_array()
+}
+
 /// What the ground of a desert of dunes is at `p`: sand whatever its slope,
 /// and bare rock on the steep faces (`up`: see [`Site::up`]) of the
 /// mountains round it (`mountain`); green by its water (`waters`), down to a
@@ -3282,7 +3345,10 @@ pub mod tests {
             // Nor on a circuit with no rock by its roads (one all on
             // bridges), or with its walls well short of it (a narrow one).
             let no_rock = circuit.scenery.cuttings.is_empty() && circuit.scenery.massifs.is_empty()
-                || track.wall() < track.half_width() + 1.0 && track.wall() < WALL_DISTANCE;
+                || track.wall() < track.half_width() + 1.0 && track.wall() < WALL_DISTANCE
+                // (Nor where they stand farther off than most, the rock is
+                // past them: see `Shaper::past_walls`.)
+                || track.wall() > WALL_DISTANCE;
             assert!(
                 inside > 0 || circuit.scenery.soil == Soil::Floor || no_rock,
                 "{}",
@@ -3795,6 +3861,22 @@ pub mod tests {
             mossy_faces > 100 && bare_faces > 40,
             "{mossy_faces} {bare_faces}"
         );
+    }
+
+    #[test]
+    fn a_glacier_is_snow_whatever_its_height_and_ice_on_its_steep_faces() {
+        let at =
+            |height: f32, up: f32| laid(Soil::Ice, None, Vec3::new(10.0, height, 5.0), 0.0, up);
+        assert_eq!(
+            (at(0.2, 1.0), at(90.0, 0.95)),
+            (Some(Ground::Snow), Some(Ground::Snow))
+        );
+        assert_eq!(at(20.0, 0.3), Some(Ground::Rock));
+        assert_eq!(laid(Soil::Rock, None, Vec3::ZERO, 0.0, 1.0), None);
+        // Its snow is near white and its ice blue.
+        let snow = ice_vertex_color(Ground::Snow, Vec3::new(3.0, 5.0, 8.0), Vec3::Y);
+        let ice = ice_vertex_color(Ground::Rock, Vec3::new(3.0, 5.0, 8.0), Vec3::X);
+        assert!(snow[0] > 0.6 && ice[2] > 1.3 * ice[0], "{snow:?} {ice:?}");
     }
 
     /// A desert of dunes round a circuit, a river 400 m to its east, with a

@@ -107,6 +107,10 @@ pub struct Cutting {
     pub span: Span,
     pub side: Side,
     pub height: f32,
+    /// How wide a ledge there is between the road's wall and the foot of the
+    /// rock (m): none, right behind it.
+    #[serde(default)]
+    pub ledge: f32,
 }
 
 /// The greens of a track's grass.
@@ -252,6 +256,9 @@ pub enum Soil {
     /// A desert's sand (see `super::dunes`): golden, all over the land but
     /// for a green strip by its fresh water.
     Dunes,
+    /// A glacier: snow on all the land, whatever its height, and its steep
+    /// faces, cliffs and cut walls of blue ice.
+    Ice,
     /// The floor of a room, indoors: flat boards, with no rock, sand nor
     /// grass; its tunnels are what stands over the road (a table, another
     /// stretch of the road), which draw nothing of their own (the toy
@@ -294,6 +301,11 @@ pub enum SkyStyle {
     /// what is far; the light dim and warm from above, the shade cold; what
     /// is lit of its own burns through it.
     Smog,
+    /// The blue twilight of the polar winter: the sun just under the horizon,
+    /// a band of rose along it, deep blue overhead with the first stars and
+    /// an aurora over them (see `super::aurora`), and light enough on the
+    /// snow to race by.
+    Polar,
     /// A retro sunset, as the covers and the arcade racers of the 1980s drew
     /// theirs: indigo overhead, magenta down to the horizon, orange and
     /// yellow round a huge sun low in the west-south-west, yellow to magenta, striped across
@@ -942,6 +954,8 @@ pub enum PetalKind {
     Cherry,
     /// The golden leaves of the mallorns.
     Gold,
+    /// Snowflakes: many more of them than petals, and quicker down.
+    Snow,
 }
 
 /// What a small prop by the road stands on, so that it is seen over the
@@ -1072,6 +1086,9 @@ pub enum Stone {
     Masonry,
     /// A natural cave in grey granite, over grit.
     Cave,
+    /// A cave in a glacier: blue ice with the light coming dimly through
+    /// it, over snow.
+    Ice,
 }
 
 /// A carved totem pole beside the road, facing it.

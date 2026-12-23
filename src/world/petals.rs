@@ -28,6 +28,14 @@ const PETAL_FALL: (f32, f32) = (0.7, 1.5);
 const PETAL_SWAY: (f32, f32) = (0.4, 1.6);
 const PETAL_DRIFT: Vec2 = Vec2::new(0.45, 0.2);
 const PETALS_SEEN: f32 = 170.0;
+/// Snowflakes fall in flurries, as one petal would, so that there are many
+/// times more of them for as little: how many flurries to a square metre, how
+/// many flakes in each and how far from its middle (m), and how many times
+/// as fast as a petal they fall.
+const FLURRIES: f32 = 1.0 / 110.0;
+const FLAKES: u32 = 16;
+const FLURRY_REACH: f32 = 4.5;
+const FLAKE_FALL: f32 = 2.2;
 
 /// A petal in the air: the ground under where it falls, how high it falls
 /// from (m), how fast (m/s), where it starts (m into its fall), how far it
@@ -96,11 +104,17 @@ pub fn drift_petals(
 /// its own pace and sway (see [`Petal`]).
 fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> Vec<Petal> {
     let lap = track.lap_length();
+    let snow = petals.kind == PetalKind::Snow;
+    let quicker = if snow { FLAKE_FALL } else { 1.0 };
+    let (on_road, round) = match snow {
+        true => (FLURRIES, FLURRIES),
+        false => (PETALS_ON_ROAD, PETALS_ROUND),
+    };
     let (count, spot): (usize, Box<dyn Fn(f32, f32) -> Vec2>) = match petals.area {
         PetalArea::Road { span, reach } => {
             let length = span.length(lap);
             (
-                (length * 2.0 * reach * PETALS_ON_ROAD) as usize,
+                (length * 2.0 * reach * on_road) as usize,
                 Box::new(move |u: f32, v: f32| {
                     let index = track.index_at(span.from + u * length);
                     track.offset_point(index, (2.0 * v - 1.0) * reach)
@@ -108,7 +122,7 @@ fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> 
             )
         }
         PetalArea::Round { center, radius } => (
-            (std::f32::consts::PI * radius * radius * PETALS_ROUND) as usize,
+            (std::f32::consts::PI * radius * radius * round) as usize,
             Box::new(move |u: f32, v: f32| center + Vec2::from_angle(u * TAU) * radius * v.sqrt()),
         ),
     };
@@ -120,15 +134,17 @@ fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> 
             Petal {
                 ground: Vec3::new(at.x, ground, at.y),
                 column: PETAL_FALL_FROM * (0.7 + 0.3 * random(2)),
-                fall: PETAL_FALL.0.lerp(PETAL_FALL.1, random(3)),
+                fall: quicker * PETAL_FALL.0.lerp(PETAL_FALL.1, random(3)),
                 start: random(4) * PETAL_FALL_FROM,
                 sway: PETAL_SWAY.0.lerp(PETAL_SWAY.1, random(5)),
                 sway_rate: 0.8 + 1.2 * random(6),
-                spin: Vec3::new(
-                    1.0 + 3.0 * random(7),
-                    0.5 + 2.0 * random(2),
-                    2.0 * random(5),
-                ),
+                // (A flurry, as wide as it is, hardly.)
+                spin: if snow { 0.08 } else { 1.0 }
+                    * Vec3::new(
+                        1.0 + 3.0 * random(7),
+                        0.5 + 2.0 * random(2),
+                        2.0 * random(5),
+                    ),
             }
         })
         .collect()
@@ -146,6 +162,7 @@ pub fn spawn_petals(
         let (mesh, color) = match area.kind {
             PetalKind::Maple => (maple_leaf_mesh(), Color::srgb(0.7, 0.22, 0.12)),
             PetalKind::Cherry => (cherry_petal_mesh(), Color::srgb(0.98, 0.93, 0.95)),
+            PetalKind::Snow => (flurry_mesh(), Color::srgb(0.93, 0.96, 1.0)),
             PetalKind::Gold => (cherry_petal_mesh(), Color::srgb(0.93, 0.72, 0.24)),
         };
         let mesh = assets.meshes.add(mesh);
@@ -195,6 +212,32 @@ fn maple_leaf_mesh() -> Mesh {
                 ],
                 Vec3::Z,
                 white,
+            );
+        }
+    }
+    builder.build()
+}
+
+/// A flurry of snowflakes (m): six-sided crumbs scattered round its middle,
+/// each facing its own way.
+fn flurry_mesh() -> Mesh {
+    const RADIUS: f32 = 0.045;
+    let mut builder = MeshBuilder::default();
+    for flake in 0..FLAKES {
+        let random = |n: u32| random01(71 + flake * 8 + n);
+        let spread = Vec3::new(random(0), 0.6 * random(1), random(2)) * 2.0 - Vec3::splat(1.0);
+        let middle = spread * FLURRY_REACH;
+        let turn = Quat::from_rotation_y(TAU * random(3)) * Quat::from_rotation_x(random(4));
+        let size = RADIUS * (0.7 + 0.8 * random(5));
+        let corner = |k: usize| {
+            let at = Vec2::from_angle(k as f32 * TAU / 6.0) * size;
+            (middle + turn * at.extend(0.0), Vec2::ZERO)
+        };
+        for k in 1..5 {
+            builder.triangle(
+                [corner(0), corner(k), corner(k + 1)],
+                turn * Vec3::Z,
+                Color::WHITE,
             );
         }
     }

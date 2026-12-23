@@ -48,6 +48,9 @@ const RISE_GRAVITY: f32 = 2.0 * GRAVITY;
 const FALL_GRAVITY: f32 = 4.0 * GRAVITY;
 /// En el aire se puede corregir algo la dirección (fracción del giro normal).
 const AIR_STEERING: f32 = 0.3;
+/// The same for a bike that hovers, on its thrusters, where it flies far
+/// (see [`BikeTuning::hovering_over_jumps`]).
+const HOVER_AIR_STEERING: f32 = 0.6;
 /// Forma de la inclinación según el agarre usado: por debajo de 1 se tumba
 /// algo más al principio de la curva que al final.
 const LEAN_CURVE: f32 = 0.75;
@@ -731,6 +734,8 @@ pub struct BikeTuning {
     /// (see [`settle`]).
     pub rise_gravity: f32,
     pub fall_gravity: f32,
+    /// How much of its turning a bike has in the air (0 to 1).
+    pub air_steering: f32,
 }
 
 impl Default for BikeTuning {
@@ -757,6 +762,7 @@ impl Default for BikeTuning {
             motocross: false,
             rise_gravity: RISE_GRAVITY,
             fall_gravity: FALL_GRAVITY,
+            air_steering: AIR_STEERING,
         }
     }
 }
@@ -780,6 +786,20 @@ impl BikeTuning {
             // asks to lift, or to drift.
             max_lateral_accel: HOVER_GRIP,
             ..default()
+        }
+    }
+
+    /// The bikes that hover, where the lap has jumps for them (see
+    /// [`crate::track::Jump`]): they fly off them for as long as a motocross
+    /// bike would, a hundred and fifty metres and more at their speed, and
+    /// so far from the ground they are steered on their thrusters, better
+    /// than a bike with its wheels in the air.
+    pub fn hovering_over_jumps() -> Self {
+        Self {
+            rise_gravity: MOTOCROSS_RISE,
+            fall_gravity: MOTOCROSS_FALL,
+            air_steering: HOVER_AIR_STEERING,
+            ..Self::hovering()
         }
     }
 
@@ -812,7 +832,8 @@ impl BikeTuning {
     pub fn on(circuit: &crate::circuits::Circuit) -> Self {
         match circuit.machines() {
             Machines::Road => Self::default(),
-            Machines::Hover => Self::hovering(),
+            Machines::Hover if circuit.layout.jumps.is_empty() => Self::hovering(),
+            Machines::Hover => Self::hovering_over_jumps(),
             Machines::Motocross => Self::motocross(),
         }
     }
@@ -1071,7 +1092,10 @@ pub fn step(
     let max_yaw_rate = tuning.max_yaw_rate_with_grip(speed, corner_grip);
     // Con una rueda en el aire apenas se puede girar.
     let grip = state.chassis.steering_grip();
-    let traction = if state.grounded { 1.0 } else { AIR_STEERING };
+    let traction = match state.grounded {
+        true => 1.0,
+        false => tuning.air_steering,
+    };
     let yaw_rate = steer * max_yaw_rate * speed.signum() * traction * grip;
     let heading = state.heading + yaw_rate * dt;
 
@@ -4477,6 +4501,37 @@ pub mod tests {
             hover: true,
             ..default()
         }
+    }
+
+    #[test]
+    fn a_hover_bike_flies_far_off_a_jump_and_is_steered_in_the_air() {
+        let flying = BikeState {
+            grounded: false,
+            speed: 140.0,
+            climb: 10.0,
+            ..parked()
+        };
+        let airborne = |tuning: &BikeTuning| {
+            let flat = Ground::flat(Surface::Asphalt);
+            let (mut state, mut steps) = (flying, 0);
+            while !state.grounded {
+                settle(&mut state, &flat, 0.0, tuning, DT);
+                steps += 1;
+            }
+            steps as f32 * DT
+        };
+        let (near, far) = (BikeTuning::hovering(), BikeTuning::hovering_over_jumps());
+        assert!(airborne(&far) > 1.2 * airborne(&near));
+        let turned = |tuning: &BikeTuning| {
+            let input = BikeInput {
+                steer_direct: 1.0,
+                ..default()
+            };
+            let flat = Ground::flat(Surface::Asphalt);
+            step(&flying, &input, &flat, tuning, DT).heading.abs()
+        };
+        assert!(turned(&far) > 1.5 * turned(&near));
+        assert_eq!((far.hover, far.max_speed), (true, near.max_speed));
     }
 
     #[test]

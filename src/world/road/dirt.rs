@@ -66,6 +66,15 @@ pub(super) fn ramp_look(line: &Track, index: usize) -> (f32, f32) {
     )
 }
 
+/// What is drawn across a jump's lip: chalk, or on snow, where it would not
+/// show, orange dye, as on a ski slope.
+fn lip_color(dust: Dust) -> Color {
+    match dust {
+        Dust::Snow => Color::srgb(0.95, 0.36, 0.06),
+        _ => CHALK,
+    }
+}
+
 /// The colour of beaten earth of each kind (sRGB): that of its dust, but
 /// damper and darker, as the ground it comes off.
 pub fn earth_color(dust: Dust) -> Color {
@@ -74,6 +83,7 @@ pub fn earth_color(dust: Dust) -> Color {
         Dust::Earth => Color::srgb(0.385, 0.275, 0.185),
         Dust::Desert => Color::srgb(0.7, 0.43, 0.28),
         Dust::Slate => Color::srgb(0.32, 0.31, 0.32),
+        Dust::Snow => Color::srgb(0.66, 0.75, 0.84),
     }
 }
 
@@ -225,7 +235,7 @@ pub fn earth(road: Road, dust: Dust, texture: Color, shown: impl Fn(usize) -> bo
             let bare = Vec4::from_array(tint(earth, texture, shade.max(0.15)));
             // Worn off in patches, and none on the edges.
             let worn = chalk * smoothstep(0.75, 1.05, mottled) * (1.0 - sunk);
-            let white = Vec4::from_array(tint(CHALK, texture, 1.0));
+            let white = Vec4::from_array(tint(lip_color(dust), texture, 1.0));
             sheet.colors.push(bare.lerp(white, worn).to_array());
         }
         if index < line.segment_count() && shown(index) {
