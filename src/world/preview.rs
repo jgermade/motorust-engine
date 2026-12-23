@@ -82,7 +82,7 @@ pub(super) fn prepare_preview(
     // None left with nothing in it (see `super::prepare`).
     pieces.retain(|(mesh, _)| mesh.count_vertices() > 0);
     ground.extend(tops);
-    let sea_mirror = super::lava::mirrors(scenery).then(|| {
+    let sea_mirror = scenery.mirrors().then(|| {
         mirror::sky_mirror(
             scenery,
             &sea::mirror_reach(&track),

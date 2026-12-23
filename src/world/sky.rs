@@ -447,6 +447,31 @@ impl Palette {
                 glint: GLINT,
                 deep_water: None,
             },
+            // Dawn above the clouds: the sun ten degrees up, the air clean;
+            // gold round it, rose along the horizon, blue overhead; the light
+            // warm and the shade blue, the far clouds melting into the rose.
+            SkyStyle::Dawn => Self {
+                zenith: Color::srgb(0.2, 0.4, 0.72),
+                above_horizon: Color::srgb(0.6, 0.73, 0.87),
+                horizon: Color::srgb(1.0, 0.87, 0.82),
+                glow: 0.75,
+                glow_color: Color::srgb(1.0, 0.92, 0.74),
+                sun_azimuth: -0.28 * std::f32::consts::PI,
+                sun_elevation: 0.26,
+                sun_disc: Color::srgb(1.0, 0.95, 0.84),
+                sunlight: Color::srgb(1.0, 0.85, 0.68),
+                sunlight_strength: 0.95,
+                ambient: Color::srgb(0.8, 0.88, 1.0),
+                ambient_brightness: 900.0,
+                clouds: Color::srgb(1.0, 0.89, 0.82),
+                fog: (800.0, 5400.0),
+                grade: Grade {
+                    contrast: 1.06,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
             // A great city's night under its haze: deep blue overhead, the
             // haze low down lit violet and magenta by the city's signs, and
             // near, so that the city's feet are lost in it; a dim light from
@@ -546,6 +571,21 @@ impl Palette {
                 deep_water: Some(Color::srgb(0.2, 0.08, 0.32)),
             },
         }
+    }
+
+    /// The colour of the haze far off, and where it begins and where it hides
+    /// everything (m).
+    pub fn haze(&self) -> (Color, (f32, f32)) {
+        (self.horizon, self.fog)
+    }
+
+    /// Clouds close by, in the sun and in the shade (linear light): the first
+    /// the colour of the sunlight, the second of the sky's.
+    pub fn close_clouds(&self) -> (Vec3, Vec3) {
+        let sun = self.clouds.to_linear().to_vec3();
+        let sky = self.zenith.to_linear().to_vec3();
+        let light = self.ambient.to_linear().to_vec3();
+        (1.45 * sun, sky.lerp(light, 0.6))
     }
 
     /// Where the sun is.

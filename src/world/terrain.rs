@@ -18,8 +18,8 @@ use super::flowers::{FlowerMap, phlox_color};
 use super::realm::Realm;
 use super::road::rampart;
 use super::scenery::{
-    BridgeStyle, Coast, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil, Turf, over_some,
-    span,
+    BridgeStyle, Coast, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil, Turf, Water,
+    over_some, span,
 };
 use super::sky::MEDITERRANEAN_SUN;
 use super::structures::{TUNNEL_SHELL, Tunnels};
@@ -882,6 +882,14 @@ impl Terrain {
             (Soil::Mine, _) => canyon_vertex_color(ground, p, normal),
             (Soil::Ice, _) => ice_vertex_color(ground, p, normal),
             (Soil::Basalt, _) => basalt_vertex_color(ground, p, normal),
+            (Soil::Isles, _) => misted(
+                ground,
+                p,
+                match ground {
+                    Ground::Rock => isle_rock_color(p, normal),
+                    _ => self.grass_color(p, normal),
+                },
+            ),
             (Soil::Dunes, Ground::Sand | Ground::Rock) => sand_color(p, normal, dampness(p)),
             (Soil::Lunar, _) if !earth => lunar_vertex_color(ground, p, normal),
             (Soil::Checkered, Ground::Rock) => soil_vertex_color(p, normal),
@@ -1060,6 +1068,12 @@ impl Terrain {
                                     }
                                     (Soil::Dunes, Ground::Sand | Ground::Rock, _) => {
                                         sand_color(p, normal, dampness(p))
+                                    }
+                                    (Soil::Isles, Ground::Rock, _) => {
+                                        misted(ground_type, p, isle_rock_color(p, normal))
+                                    }
+                                    (Soil::Isles, ..) => {
+                                        misted(ground_type, p, self.grass_color(p, normal))
                                     }
                                     (Soil::Granite, Ground::Rock, _) => {
                                         let turf = blend(indices.map(|index| {
@@ -1271,7 +1285,7 @@ impl Terrain {
             Vec3::new(color.red, color.green, color.blue)
         };
         let rock = match soil {
-            Soil::Granite => colors.granite,
+            Soil::Granite | Soil::Isles => colors.granite,
             Soil::Checkered => colors.soil,
             _ => colors.rock,
         };
@@ -1630,7 +1644,7 @@ pub fn ground_look(
             (Some(&textures.rock), 0.78, 0.42)
         }
         (Ground::Rock, Soil::Checkered) => (Some(&textures.soil), 0.92, 0.2),
-        (Ground::Rock, Soil::Granite) => (Some(&textures.granite), 0.82, 0.4),
+        (Ground::Rock, Soil::Granite | Soil::Isles) => (Some(&textures.granite), 0.82, 0.4),
         // A glacier's ice, over a grey rock's grain, and shining.
         (Ground::Rock, Soil::Ice) => (Some(&textures.granite), 0.42, 0.55),
         (Ground::Rock, Soil::Basalt) => (Some(&textures.granite), 0.8, 0.3),
@@ -2078,11 +2092,11 @@ impl<'a> Shaper<'a> {
             let wild = self.natural(point) + self.slopes(point) + self.rocks(point) + mountains;
             let wild = self.terraced(point, wild, 1.0);
             let wild = self.pit(point, wild);
-            return self
+            let height = self
                 .dams
                 .iter()
-                .fold(wild, |height, dam| dam.shape(point, height, 1.0))
-                + self.shaped(point);
+                .fold(wild, |height, dam| dam.shape(point, height, 1.0));
+            return self.plunged(height + self.shaped(point));
         };
         let track = self.track;
         let along = track.along(nearest);
@@ -2170,7 +2184,16 @@ impl<'a> Shaper<'a> {
             height = dam.shape(point, height, free);
         }
         // As shaped by hand, past the walls (see `super::sculpt`).
-        height + self.shaped(point) * sculpt_reach(distance)
+        self.plunged(height + self.shaped(point) * sculpt_reach(distance))
+    }
+
+    /// The ground's height, or how far down it goes under a sea of clouds:
+    /// that has no bed.
+    fn plunged(&self, height: f32) -> f32 {
+        match self.scenery.water {
+            Water::Clouds if height < SEA_LEVEL => SEA_LEVEL + (height - SEA_LEVEL) * PLUNGE,
+            _ => height,
+        }
     }
 
     /// How much higher the ground was shaped by hand at `point`.
@@ -2973,7 +2996,8 @@ fn dampness(p: Vec3) -> f32 {
 
 /// What the ground at `p` is whatever its height, where the soil says so: a
 /// desert's sand (see [`desert`]), a glacier's snow, ice on its steep faces
-/// (`up`: see [`Site::up`]), or a volcano's ash, rock on its.
+/// (`up`: see [`Site::up`]), a volcano's ash, rock on its, or the grass of an
+/// island in the sky, rock on its.
 fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> Option<Ground> {
     if soil == Soil::Ice {
         return Some(match up < ICE_FACE {
@@ -2985,6 +3009,12 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
         return Some(match up < ICE_FACE {
             true => Ground::Rock,
             false => Ground::Sand,
+        });
+    }
+    if soil == Soil::Isles {
+        return Some(match up < ICE_FACE {
+            true => Ground::Rock,
+            false => Ground::Grass,
         });
     }
     desert(soil, waters, p, mountain, up)
@@ -3057,6 +3087,39 @@ fn basalt_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
     let [r, g, b, a] = color.to_linear().to_f32_array();
     [r + 1.9 * glow, g + 0.4 * glow, b + 0.07 * glow, a]
 }
+
+/// The rock of an island in the sky, over the granite's grey: pale, in level
+/// beds, darker down its cracks and where it hangs over.
+fn isle_rock_color(p: Vec3, normal: Vec3) -> [f32; 4] {
+    let at = Vec2::new(p.x, p.z);
+    let bed = fbm(Vec2::new(p.y * 0.22, 0.01 * (p.x + p.z)), 3);
+    let across = Vec2::new(-normal.z, normal.x).normalize_or_zero().dot(at);
+    let crack = smoothstep(0.58, 0.72, fbm(Vec2::new(across * 0.12, p.y * 0.015), 3));
+    Color::srgb(1.25, 1.2, 1.12)
+        .mix(&Color::srgb(0.95, 0.92, 0.92), smoothstep(0.42, 0.62, bed))
+        .mix(&Color::srgb(0.66, 0.66, 0.72), 0.7 * crack)
+        .to_linear()
+        .to_f32_array()
+}
+
+/// `color`, a tint over the texture of `ground`, at `p` over a sea of clouds:
+/// lost in white mist low down.
+fn misted(ground: Ground, p: Vec3, color: [f32; 4]) -> [f32; 4] {
+    let mist = 1.0 - smoothstep(-2.0, MIST_REACH, p.y - SEA_LEVEL);
+    // What makes its texture, on the average, the mist's colour.
+    let white = match ground {
+        Ground::Rock => [1.5, 1.55, 1.7, 1.0],
+        _ => [5.6, 2.3, 17.0, 1.0],
+    };
+    [0, 1, 2, 3].map(|k| color[k] + (white[k] - color[k]) * mist)
+}
+
+/// How many times as deep as a sea is the ground goes down under one of
+/// clouds.
+const PLUNGE: f32 = 16.0;
+
+/// How high over a sea of clouds its mist reaches up the rock (m).
+const MIST_REACH: f32 = 11.0;
 
 /// How high over a lake of lava its glow reddens the rock (m).
 const GLOW_REACH: f32 = 16.0;

@@ -39,6 +39,8 @@ pub enum Puff {
     Spray,
     /// Sparks off lava.
     Sparks,
+    /// Wisps off a sea of clouds.
+    Wisp,
 }
 
 /// A puff of dust raised by a wheel: it swells and thins out as it hangs
@@ -84,6 +86,8 @@ const SPRAY_GLOW: f32 = 0.45;
 /// are against the drops.
 const SPARKS_GLOW: f32 = 6.0;
 const SPARKS_SIZE: f32 = 0.3;
+/// And off a sea of clouds, wisps, this many times as wide as the drops.
+const WISP_SIZE: f32 = 3.4;
 /// How much of the bike's speed the spray goes along with it at first, at
 /// least, and how much more at most: at these speeds, what is left behind is
 /// gone past the camera before it is seen.
@@ -101,10 +105,11 @@ fn puff_color(puff: Puff) -> Color {
         Puff::Dust(Dust::Snow) => Color::srgb(0.9, 0.95, 1.0),
         Puff::Spray => Color::srgb(0.86, 0.94, 1.0),
         Puff::Sparks => Color::srgb(1.0, 0.5, 0.12),
+        Puff::Wisp => Color::srgb(0.97, 0.95, 0.96),
     }
 }
 
-const PUFFS: [Puff; 7] = [
+const PUFFS: [Puff; 8] = [
     Puff::Dust(Dust::Sand),
     Puff::Dust(Dust::Earth),
     Puff::Dust(Dust::Desert),
@@ -112,6 +117,7 @@ const PUFFS: [Puff; 7] = [
     Puff::Dust(Dust::Snow),
     Puff::Spray,
     Puff::Sparks,
+    Puff::Wisp,
 ];
 
 /// The shared mesh of the puffs and their materials: one per kind of puff
@@ -150,6 +156,7 @@ impl FromWorld for DustAssets {
                             Puff::Dust(_) => 0.25,
                             Puff::Spray => SPRAY_GLOW,
                             Puff::Sparks => SPARKS_GLOW,
+                            Puff::Wisp => 0.3,
                         };
                         materials.add(StandardMaterial {
                             base_color: color.with_alpha(alpha),
@@ -433,10 +440,12 @@ pub fn kick_up_grass(
         (rng_seed >> 16) as f32 / 65535.0
     };
 
-    // What a bike raises off the water: off lava, sparks.
+    // What a bike raises off the water: off lava, sparks; off
+    // clouds, wisps.
     let over = match circuit {
         (Some(circuits), Some(current)) => match circuits.get(*current).scenery.water {
             Water::Lava => Puff::Sparks,
+            Water::Clouds => Puff::Wisp,
             _ => Puff::Spray,
         },
         _ => Puff::Spray,
@@ -603,7 +612,8 @@ fn raise_dust(
 }
 
 /// Throws up the wake of a bike that hovers over the water: a sheet of spray
-/// out and up either side of it, and a plume behind; over lava, of sparks.
+/// out and up either side of it, and a plume behind; over lava, of
+/// sparks, and over clouds of wisps.
 fn raise_spray(
     state: &BikeState,
     puff: Puff,
@@ -638,6 +648,7 @@ fn raise_spray(
         // Drops, not clouds.
         let size = match puff {
             Puff::Sparks => SPARKS_SIZE,
+            Puff::Wisp => WISP_SIZE,
             _ => 1.0,
         };
         let start = size * (0.1 + 0.12 * random());
@@ -706,6 +717,7 @@ pub fn update_dust_puffs(
             * match puff.puff {
                 Puff::Dust(_) => 0.4,
                 Puff::Spray | Puff::Sparks => SPRAY_FALL,
+                Puff::Wisp => 0.0,
             };
 
         let progress = puff.lifetime / puff.max_lifetime;

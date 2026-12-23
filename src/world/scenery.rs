@@ -263,6 +263,10 @@ pub enum Soil {
     /// height, and dark rock on its steep faces; low over its lava
     /// ([`Water::Lava`]), reddened by its glow.
     Basalt,
+    /// Islands in the sky: grass on the flat, whatever its height, with no
+    /// beach, and pale rock on the steep faces, both fading into white mist
+    /// low over the clouds ([`Water::Clouds`]).
+    Isles,
     /// The floor of a room, indoors: flat boards, with no rock, sand nor
     /// grass; its tunnels are what stands over the road (a table, another
     /// stretch of the road), which draw nothing of their own (the toy
@@ -314,6 +318,9 @@ pub enum SkyStyle {
     /// that the lava lights a dull red low down; the light warm and dim, the
     /// shade filled by the glow, and a haze of smoke not far off.
     Volcano,
+    /// Dawn above the clouds: a low sun in clean air, pink and gold round it
+    /// and blue overhead, its light warm and the shade blue.
+    Dawn,
     /// A retro sunset, as the covers and the arcade racers of the 1980s drew
     /// theirs: indigo overhead, magenta down to the horizon, orange and
     /// yellow round a huge sun low in the west-south-west, yellow to magenta, striped across
@@ -334,6 +341,15 @@ pub enum Water {
     /// Lava: dark crust over the melt, that lights itself and mirrors
     /// nothing (see `super::lava`). The waterfalls are of it too.
     Lava,
+    /// A sea of clouds, seen from above (see `super::clouds`).
+    Clouds,
+}
+
+impl Water {
+    /// Whether it is water, that mirrors what stands round it.
+    pub fn mirrors(self) -> bool {
+        !matches!(self, Water::Lava | Water::Clouds)
+    }
 }
 
 /// An open-pit mine round the water (see [`Scenery::pit`]): benches cut in
@@ -758,6 +774,9 @@ pub struct Scenery {
     pub lava_streams: &'static [LavaStream],
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub lava_falls: &'static [LavaFall],
+    /// The storms its road goes into.
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub storms: &'static [Storm],
     /// The light: day or dusk.
     pub sky: SkyStyle,
     /// The colour of the sea, the lakes and the rivers.
@@ -873,6 +892,12 @@ impl Look {
 }
 
 impl Scenery {
+    /// Whether its water mirrors what stands round it: not a cartoon's, nor
+    /// what is no water (see [`Water::mirrors`]).
+    pub fn mirrors(&self) -> bool {
+        !self.cartoon_water && self.water.mirrors()
+    }
+
     /// The halls of the tunnels where they are excavations, a mine's or
     /// great halls' (see [`super::cavern`]), rather than tunnels lined with
     /// concrete panels.
@@ -976,6 +1001,8 @@ pub enum PetalKind {
     Ash,
     /// Embers, glowing, going up.
     Embers,
+    /// Rain, hard (a storm's, see [`Storm`]).
+    Rain,
 }
 
 /// What a small prop by the road stands on, so that it is seen over the
@@ -1169,6 +1196,15 @@ pub struct LavaStream {
     pub width: f32,
     #[serde(default)]
     pub lift: f32,
+}
+
+/// A storm: along `span` of the lap the road goes through a thundercloud,
+/// some 95 m from its middle to its outside all round, dark inside, with rain
+/// and lightning. Nothing else of the lap should come that near.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Storm {
+    pub span: Span,
 }
 
 /// A fall of lava from the edge of a rock at `at` (x, z), `width` metres

@@ -12,7 +12,7 @@ use super::quads::MeshBuilder;
 use super::road::rampart;
 use super::scenery::{
     Billboard, BrakeMarker, BridgeStyle, ChevronDirection, ChevronSign, FlowerKind, Paving,
-    Scenery, Soil, Span,
+    Scenery, Soil, Span, Water,
 };
 use super::terrain::{CLIFF_NORMAL_Y, GRASS_TILE, Ground, GroundMesh, Terrain};
 use super::textures::{PLANK_BOARD, PLANK_GAP, WorldTextures};
@@ -35,6 +35,9 @@ const OTHER_STRETCH: usize = 60;
 const DECK_FLAT: f32 = WALL_DISTANCE + 1.5;
 const DECK_SLOPE: f32 = 12.0;
 const DECK_DROP: f32 = 0.3;
+/// The wisps that lie the way the road goes on a sea of clouds, where water
+/// glints: from the blue of their shade to white.
+const WISP: Color = Color::linear_rgb(1.5, 1.7, 2.1);
 /// Franja de tablero de ajedrez al pie de las paredes del túnel (m).
 const TUNNEL_CHECKER: f32 = 0.7;
 /// Una luz del techo y una costilla cada tantos puntos del trazado.
@@ -164,7 +167,7 @@ pub fn structure_pieces(
                 perceptual_roughness: 0.9,
                 ..default()
             },
-            Soil::Granite => StandardMaterial {
+            Soil::Granite | Soil::Isles => StandardMaterial {
                 base_color: Color::srgb(0.78, 0.78, 0.8),
                 base_color_texture: Some(textures.granite.clone()),
                 perceptual_roughness: 0.9,
@@ -211,6 +214,7 @@ pub fn structure_pieces(
             | Soil::Mine
             | Soil::Dunes
             | Soil::Granite
+            | Soil::Isles
             | Soil::Ice
             | Soil::Basalt
             | Soil::Floor => StandardMaterial {
@@ -295,7 +299,7 @@ pub fn structure_pieces(
         };
         // Through granite, the frame is cut from it, as a gate in a mountain.
         let frame = match scenery.soil {
-            Soil::Granite | Soil::Ice | Soil::Basalt => rock.clone(),
+            Soil::Granite | Soil::Isles | Soil::Ice | Soil::Basalt => rock.clone(),
             _ => concrete.clone(),
         };
         let (rock, grass, lining, frame, concrete) = match voxel {
@@ -358,7 +362,11 @@ pub fn structure_pieces(
             pieces.push((
                 afloat.glints,
                 StandardMaterial {
-                    base_color: light.mix(&Color::WHITE, 0.35),
+                    // (On a sea of clouds, wisps of them.)
+                    base_color: match scenery.water {
+                        Water::Clouds => WISP,
+                        _ => light.mix(&Color::WHITE, 0.35),
+                    },
                     unlit: true,
                     ..default()
                 },
@@ -951,7 +959,7 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
                 Some(_) => face.y > CLIFF_NORMAL_Y,
                 None => gentle,
             };
-            if matches!(soil, Soil::Rock | Soil::Granite) && grassy {
+            if matches!(soil, Soil::Rock | Soil::Granite | Soil::Isles) && grassy {
                 let center = corners.iter().map(|(p, _)| *p).sum::<Vec3>() / 4.0;
                 let corners = corners.map(|(p, _)| (p, Vec2::new(p.x, p.z) / GRASS_TILE));
                 // In a field of flowers, its flowers: the top is the hill

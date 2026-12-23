@@ -15,7 +15,7 @@ use bevy::shader::ShaderRef;
 use super::Assets3d;
 use super::lamps::Lamp;
 use super::quads::MeshBuilder;
-use super::scenery::{LavaFall, LavaStream, Scenery, Span, Water};
+use super::scenery::{LavaFall, LavaStream, Scenery, Span};
 use super::sea::SeaMaterial;
 use super::structures::indices;
 use super::terrain::Terrain;
@@ -388,17 +388,11 @@ pub fn lights(
     streams.chain(falls).collect()
 }
 
-/// Whether the water of `scenery` mirrors what stands round it: not a
-/// cartoon's, nor lava.
-pub fn mirrors(scenery: &Scenery) -> bool {
-    !scenery.cartoon_water && scenery.water != Water::Lava
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::circuits::data::parse;
-    use crate::world::scenery::{Side, Soil};
+    use crate::world::scenery::{Side, Soil, Water};
     use bevy::mesh::VertexAttributeValues;
 
     /// A volcano's land round the demo circuit, with a stream and a fall.
@@ -508,7 +502,7 @@ mod tests {
             to: 500.0,
         };
         assert_eq!(lights(&track, &terrain, &scenery, Some(far)).len(), 1);
-        assert!(!mirrors(&scenery));
-        assert!(mirrors(&crate::testing::demo_circuit().scenery));
+        assert!(!scenery.mirrors());
+        assert!(crate::testing::demo_circuit().scenery.mirrors());
     }
 }

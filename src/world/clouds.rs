@@ -1,0 +1,627 @@
+//! Clouds from close by: the sea of them ([`Water::Clouds`]) under a circuit
+//! high in the sky, and the storms its road goes into ([`Storm`]): the body
+//! of a thundercloud round the road, dark inside, its rain and its lightning.
+//!
+//! Both are drawn by their own shader (`clouds.wgsl`), lit by the sun of the
+//! circuit's sky. The sea goes with each camera: its mesh is finer near it,
+//! and the shader heaps it up where it stands, so that its puffs hide one
+//! another and what comes up through them, as real ones do.
+//!
+//! [`Water::Clouds`]: super::scenery::Water::Clouds
+
+use std::f32::consts::{FRAC_PI_2, TAU};
+
+use bevy::asset::RenderAssetUsages;
+use bevy::light::NotShadowCaster;
+use bevy::mesh::{Indices, PrimitiveTopology};
+use bevy::prelude::*;
+use bevy::render::render_resource::AsBindGroup;
+use bevy::shader::ShaderRef;
+
+use super::petals;
+use super::quads::MeshBuilder;
+use super::scenery::{PetalArea, PetalKind, Petals, Scenery, SkyStyle, Storm};
+use super::sky::Palette;
+use super::structures::indices;
+use super::terrain::{SEA_LEVEL, Terrain};
+use super::{Assets3d, WorldRoot};
+use crate::circuits::{Circuits, CurrentCircuit};
+use crate::geometry::{fbm, random01, smoothstep};
+use crate::track::Track;
+
+/// The sea: how much over [`SEA_LEVEL`] its highest puffs reach, how deep
+/// the hollows between them (m), and how fast it drifts (m/s).
+const SEA_TOP: f32 = 0.5;
+const SEA_DEEP: f32 = 17.0;
+const SEA_DRIFT: f32 = 2.2;
+/// The banks on its horizon: how far past the lap they begin to rise, and
+/// over how many metres.
+const BANKS_FROM: f32 = 350.0;
+const BANKS_OVER: f32 = 1500.0;
+/// Its mesh: rings round the camera, each this many times as far out as the
+/// one before, from the first to the last (m), and how many sectors.
+const RINGS: (f32, f32) = (2.0, 5900.0);
+const RING_COUNT: usize = 160;
+const SECTORS: usize = 224;
+
+/// A storm's body: how far from the road's middle its inside is (m) and its
+/// outside, and how much either comes and goes; every how many metres along
+/// the road it is shaped, and with how many sides.
+const INSIDE: (f32, f32) = (47.0, 11.0);
+const OUTSIDE: (f32, f32) = (92.0, 30.0);
+const STATION: f32 = 11.0;
+/// How far a storm's puffs stand out of it, outside (m).
+const PUFFED: f32 = 34.0;
+const SIDES: usize = 36;
+/// Over how many metres from its ends it grows from its mouth.
+const MOUTH: f32 = 70.0;
+
+/// Inside a storm: over how many metres from its ends it closes in, where its
+/// haze begins and ends (m from the camera), and its colour.
+const CLOSING: f32 = 110.0;
+const STORM_FOG: (f32, f32) = (10.0, 240.0);
+const STORM_HAZE: Color = Color::srgb(0.17, 0.19, 0.25);
+const FLASH_HAZE: Color = Color::srgb(0.62, 0.68, 0.86);
+/// How far from the road's middle the rain falls (m).
+const RAIN_REACH: f32 = 26.0;
+
+/// Lightning: a bolt every so many metres, how long each chance of striking
+/// is (s), how likely each bolt is to in one, how far it is seen from (m),
+/// and how far from the road's middle it comes down (m).
+const BOLT_EVERY: f32 = 55.0;
+const BOLT_TURN: f32 = 1.1;
+const BOLT_CHANCE: f32 = 0.11;
+const BOLT_SEEN: f32 = 420.0;
+const BOLT_OUT: (f32, f32) = (22.0, 33.0);
+
+/// How clouds look (see `clouds.wgsl`, `Clouds`).
+#[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
+pub struct CloudMaterial {
+    #[uniform(0)]
+    pub lit: Vec4,
+    #[uniform(0)]
+    pub shade: Vec4,
+    /// xyz: towards the sun; w: how much lightning lights them.
+    #[uniform(0)]
+    pub sun: Vec4,
+    #[uniform(0)]
+    pub sea: Vec4,
+    #[uniform(0)]
+    pub lap: Vec4,
+}
+
+impl CloudMaterial {
+    /// The sea's, under `sky`, round `track`.
+    pub fn sea(sky: SkyStyle, track: &Track) -> Self {
+        let palette = Palette::of(sky);
+        let (lit, shade) = palette.close_clouds();
+        let (middle, reach) = round(track);
+        let from = reach + BANKS_FROM;
+        Self {
+            lit: lit.extend(1.0),
+            shade: shade.extend(1.0),
+            sun: palette.sun_direction().extend(0.0),
+            sea: Vec4::new(SEA_LEVEL + SEA_TOP, SEA_DEEP, from, from + BANKS_OVER),
+            lap: Vec4::new(middle.x, middle.y, 1.0, SEA_DRIFT),
+        }
+    }
+
+    /// A storm's: dark, whatever the sky, but for the sun on its outside. Its
+    /// `inside` is a little lighter from overhead, as in thick fog.
+    fn storm(sky: SkyStyle, inside: bool, long: f32) -> Self {
+        let palette = Palette::of(sky);
+        let (lit, _) = palette.close_clouds();
+        Self {
+            lit: match inside {
+                true => Vec3::new(0.055, 0.064, 0.09),
+                false => lit * Vec3::new(0.09, 0.09, 0.1) + Vec3::new(0.085, 0.1, 0.14),
+            }
+            .extend(1.0),
+            shade: match inside {
+                true => Vec4::new(0.018, 0.022, 0.034, 1.0),
+                false => Vec4::new(0.085, 0.1, 0.14, 1.0),
+            },
+            sun: match inside {
+                true => Vec3::new(0.0, -0.75, 0.0),
+                false => palette.sun_direction(),
+            }
+            .extend(0.0),
+            sea: Vec4::new(long, if inside { 0.0 } else { PUFFED }, 0.0, 0.0),
+            lap: Vec4::new(0.0, 0.0, 0.0, 1.0),
+        }
+    }
+}
+
+impl Material for CloudMaterial {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://motorust_engine/world/clouds.wgsl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://motorust_engine/world/clouds.wgsl".into()
+    }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    // A storm is seen from within too.
+    fn specialize(
+        _: &bevy::pbr::MaterialPipeline,
+        descriptor: &mut bevy::render::render_resource::RenderPipelineDescriptor,
+        _: &bevy::mesh::MeshVertexBufferLayoutRef,
+        _: bevy::pbr::MaterialPipelineKey<Self>,
+    ) -> Result<(), bevy::render::render_resource::SpecializedMeshPipelineError> {
+        descriptor.primitive.cull_mode = None;
+        Ok(())
+    }
+}
+
+/// The middle of a lap, and how far from it the farthest of it is (m).
+fn round(track: &Track) -> (Vec2, f32) {
+    let line = track.centerline();
+    let (low, high) = line.iter().fold(
+        (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)),
+        |(low, high), &p| (low.min(p), high.max(p)),
+    );
+    let middle = (low + high) / 2.0;
+    let reach = line.iter().map(|p| p.distance(middle)).fold(0.0, f32::max);
+    (middle, reach)
+}
+
+/// The sea's mesh, round the camera: rings ever farther apart.
+pub fn sea_mesh() -> Mesh {
+    let growth = (RINGS.1 / RINGS.0).powf(1.0 / (RING_COUNT - 1) as f32);
+    let mut positions = vec![[0.0, 0.0, 0.0]];
+    for ring in 0..RING_COUNT {
+        let radius = RINGS.0 * growth.powi(ring as i32);
+        // Each ring turned half a sector from the one before: no spokes.
+        let turn = 0.5 * (ring % 2) as f32;
+        for sector in 0..SECTORS {
+            let at = Vec2::from_angle((sector as f32 + turn) / SECTORS as f32 * TAU) * radius;
+            positions.push([at.x, 0.0, at.y]);
+        }
+    }
+    let at = |ring: usize, sector: usize| (1 + ring * SECTORS + sector % SECTORS) as u32;
+    let mut indices = Vec::new();
+    for sector in 0..SECTORS {
+        indices.extend([0, at(0, sector + 1), at(0, sector)]);
+        for ring in 1..RING_COUNT {
+            let (a, b) = (at(ring - 1, sector), at(ring - 1, sector + 1));
+            let (c, d) = (at(ring, sector), at(ring, sector + 1));
+            // Joined across the shorter way, which goes with the turn.
+            match ring % 2 {
+                1 => indices.extend([a, b, c, b, d, c]),
+                _ => indices.extend([a, b, d, a, d, c]),
+            }
+        }
+    }
+    let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
+    let uvs = vec![[0.0, 0.0]; positions.len()];
+    Mesh::new(
+        PrimitiveTopology::TriangleList,
+        RenderAssetUsages::RENDER_WORLD,
+    )
+    .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
+    .with_inserted_attribute(Mesh::ATTRIBUTE_UV_0, uvs)
+    .with_inserted_indices(Indices::U32(indices))
+}
+
+/// How deep in one of `storms` what stands at `at` is (0, outside, to 1).
+pub fn storm_depth(storms: &[Storm], track: &Track, at: Vec3) -> f32 {
+    if storms.is_empty() {
+        return 0.0;
+    }
+    let nearest = track.nearest_at(Vec2::new(at.x, at.z), at.y);
+    if nearest.road != 0 || nearest.distance > INSIDE.0 {
+        return 0.0;
+    }
+    let lap = track.lap_length();
+    let along = (nearest.index as f32 + nearest.t) * track.step_length();
+    storms
+        .iter()
+        .filter(|storm| storm.span.contains(along, lap))
+        .map(|storm| {
+            let into = (along - storm.span.from).rem_euclid(lap);
+            let left = (storm.span.to - along).rem_euclid(lap);
+            smoothstep(0.0, CLOSING, into.min(left))
+        })
+        .fold(0.0, f32::max)
+}
+
+/// A storm's body along its stretch of the lap: a tunnel through a cloud, its
+/// inside and its outside, which meet round its mouths.
+fn body(track: &Track, storm: &Storm) -> ([Mesh; 2], f32) {
+    let lap = track.lap_length();
+    let points = indices(track, storm.span, lap);
+    let every = (STATION / track.step_length()).round().max(1.0) as usize;
+    let mut stations: Vec<usize> = (0..points.len()).step_by(every).collect();
+    if stations.last() != Some(&(points.len() - 1)) {
+        stations.push(points.len() - 1);
+    }
+    let step = track.step_length();
+    let length = (points.len() - 1) as f32 * step;
+    // Across, `side` metres to the left and `up` metres over the road.
+    let ring = |station: usize, (radius, wander): (f32, f32), shell: f32| -> Vec<Vec3> {
+        let index = points[station];
+        let along = station as f32 * step;
+        let middle = track.surface_point(index, 0.0);
+        let grown = smoothstep(0.0, MOUTH, along.min(length - along));
+        // At its mouths both are one.
+        let radius = INSIDE.0.lerp(radius, grown.sqrt());
+        let wander = INSIDE.1.lerp(wander, grown);
+        (0..=SIDES)
+            .map(|side| {
+                // (From the bottom, where the puffs do not meet.)
+                let angle = (side % SIDES) as f32 / SIDES as f32 * TAU - FRAC_PI_2;
+                let (up, left) = angle.sin_cos();
+                let lump = |shell: f32| {
+                    let at = Vec2::new(along / 75.0 + 0.9 * left + shell, 0.9 * up + 0.4 * shell);
+                    2.0 * fbm(at, 3) - 1.0
+                };
+                // (Ragged at its mouths too, the same in both.)
+                let radius = radius + wander * 1.6 * lump(0.0).lerp(lump(shell), grown);
+                let at = track.offset_point(index, left * radius);
+                Vec3::new(at.x, middle.y + up * radius, at.y)
+            })
+            .collect()
+    };
+    let uv = |along: f32, side: usize, radius: f32| {
+        Vec2::new(along, side as f32 / SIDES as f32 * TAU * radius)
+    };
+    let shells = [(3.0, INSIDE, -1.0), (17.0, OUTSIDE, 1.0)].map(|(shell, shape, out)| {
+        let mut mesh = MeshBuilder::default();
+        let rings: Vec<(f32, Vec3, Vec<Vec3>)> = stations
+            .iter()
+            .map(|&station| {
+                (
+                    station as f32 * step,
+                    track.surface_point(points[station], 0.0),
+                    ring(station, shape, shell),
+                )
+            })
+            .collect();
+        for pair in rings.windows(2) {
+            let ((from, here, a), (to, there, b)) = (&pair[0], &pair[1]);
+            for side in 0..SIDES {
+                let corner = |p: Vec3, middle: Vec3, along: f32, side: usize| {
+                    let normal = (p - middle).normalize_or(Vec3::Y) * out;
+                    (p, normal, uv(along, side, shape.0))
+                };
+                mesh.smooth_quad(
+                    [
+                        corner(a[side], *here, *from, side),
+                        corner(b[side], *there, *to, side),
+                        corner(b[side + 1], *there, *to, side + 1),
+                        corner(a[side + 1], *here, *from, side + 1),
+                    ],
+                    Color::WHITE,
+                );
+            }
+        }
+        mesh.build()
+    });
+    (shells, length)
+}
+
+/// A bolt of lightning, by its number: seen only as it strikes.
+#[derive(Component)]
+pub struct Bolt {
+    number: u32,
+    at: Vec3,
+}
+
+/// A bolt from `top` down to `foot`: a jagged line, and two that part from
+/// it.
+fn bolt_mesh(top: Vec3, foot: Vec3, seed: u32) -> Mesh {
+    let mut mesh = MeshBuilder::default();
+    let random = |k: u32| random01(seed * 97 + k) - 0.5;
+    let mut line = |from: Vec3, to: Vec3, wide: f32, pieces: u32, salt: u32| {
+        let length = from.distance(to);
+        let mut at = from;
+        let mut turn = Vec3::ZERO;
+        for piece in 1..=pieces {
+            let t = piece as f32 / pieces as f32;
+            let jag = Vec3::new(
+                random(salt + piece * 3),
+                0.4 * random(salt + piece * 3 + 1),
+                random(salt + piece * 3 + 2),
+            ) * length
+                * 0.2;
+            let next = from.lerp(to, t) + if piece < pieces { jag } else { Vec3::ZERO };
+            let wide = wide * (1.0 - 0.5 * t);
+            // Crossed, to be seen from all round.
+            mesh.beam(at, next, wide, wide, Color::WHITE);
+            if piece == pieces / 2 {
+                turn = next;
+            }
+            at = next;
+        }
+        turn
+    };
+    let middle = line(top, foot, 0.5, 9, 1);
+    let down = foot - top;
+    line(
+        middle,
+        middle + down * 0.35 + Vec3::new(9.0, 0.0, 6.0) * random(60).signum(),
+        0.22,
+        5,
+        40,
+    );
+    line(
+        top.lerp(middle, 0.5),
+        top.lerp(middle, 0.5) + down * 0.3 + Vec3::new(-6.0, 0.0, 9.0) * random(61).signum(),
+        0.18,
+        4,
+        70,
+    );
+    mesh.build()
+}
+
+/// Puts the storms of a circuit in the world.
+pub fn spawn_storms(
+    world: &mut ChildSpawnerCommands,
+    track: &Track,
+    terrain: &Terrain,
+    scenery: &Scenery,
+    assets: &mut Assets3d,
+) {
+    if scenery.storms.is_empty() {
+        return;
+    }
+    let light = assets.materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(6.0, 7.0, 11.0),
+        unlit: true,
+        fog_enabled: false,
+        ..default()
+    });
+    let lap = track.lap_length();
+    let mut number = 0;
+    for storm in scenery.storms {
+        // (It casts its shadow: the sun does not come in.)
+        let (shells, long) = body(track, storm);
+        for (mesh, inside) in shells.into_iter().zip([true, false]) {
+            let cloud = CloudMaterial::storm(scenery.sky, inside, long);
+            world.spawn((
+                Mesh3d(assets.meshes.add(mesh)),
+                MeshMaterial3d(assets.clouds.add(cloud)),
+            ));
+        }
+        let rain = Petals {
+            area: PetalArea::Road {
+                span: storm.span,
+                reach: RAIN_REACH,
+            },
+            kind: PetalKind::Rain,
+        };
+        petals::spawn_petals(world, track, terrain, &[rain], assets);
+        let length = storm.span.length(lap);
+        let bolts = ((length - 2.0 * MOUTH) / BOLT_EVERY).max(0.0) as u32;
+        for k in 0..bolts {
+            number += 1;
+            let random = |n: u32| random01(number * 31 + n);
+            let along = storm.span.from + MOUTH + (k as f32 + random(0)) * BOLT_EVERY;
+            let index = track.index_at(along);
+            let side = if number % 2 == 0 { 1.0 } else { -1.0 };
+            let out = side * BOLT_OUT.0.lerp(BOLT_OUT.1, random(1));
+            let road = track.surface_point(index, 0.0).y;
+            let foot = track.offset_point(index, out);
+            let top =
+                track.offset_point(track.index_at(along + 18.0 * (random(2) - 0.5)), out * 0.6);
+            let foot = Vec3::new(foot.x, road - 6.0, foot.y);
+            let top = Vec3::new(top.x, road + INSIDE.0 - INSIDE.1, top.y);
+            world.spawn((
+                Bolt { number, at: foot },
+                Mesh3d(assets.meshes.add(bolt_mesh(top, foot, number))),
+                MeshMaterial3d(light.clone()),
+                Visibility::Hidden,
+                NotShadowCaster,
+            ));
+        }
+    }
+}
+
+/// How brightly bolt `number` shines `time` seconds in (0 to 1): most of the
+/// time not at all; when it strikes, twice, one flash close on the other.
+fn struck(number: u32, time: f32) -> f32 {
+    let turn = time / BOLT_TURN + random01(number * 13);
+    let (turn, into) = (turn.floor() as u32, turn.fract());
+    if random01(turn.wrapping_mul(7919).wrapping_add(number * 131)) >= BOLT_CHANCE {
+        return 0.0;
+    }
+    let flash = |at: f32| match into >= at {
+        true => (-(into - at) * 11.0).exp(),
+        false => 0.0,
+    };
+    (0.75 * flash(0.0)).max(flash(0.17))
+}
+
+/// The lightning strikes, the clouds and the haze light up with it, and the
+/// haze closes in on each camera that is in a storm.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn storm(
+    time: Res<Time>,
+    (current, circuits, track): (Res<CurrentCircuit>, Res<Circuits>, Res<Track>),
+    roots: Query<(&WorldRoot, &Children)>,
+    mut bolts: Query<(&Bolt, &mut Visibility)>,
+    bodies: Query<&MeshMaterial3d<CloudMaterial>>,
+    mut materials: ResMut<Assets<CloudMaterial>>,
+    mut cameras: Query<(Entity, &GlobalTransform, &mut DistanceFog)>,
+    mut within: Local<Vec<Entity>>,
+) {
+    let scenery = &circuits.get(*current).scenery;
+    if scenery.storms.is_empty() && within.is_empty() {
+        return;
+    }
+    let eyes: Vec<Vec3> = cameras.iter().map(|(_, at, _)| at.translation()).collect();
+    let now = time.elapsed_secs();
+    let mut flash = 0.0_f32;
+    for (bolt, mut visibility) in &mut bolts {
+        let far = eyes
+            .iter()
+            .map(|eye| eye.distance(bolt.at))
+            .fold(f32::MAX, f32::min);
+        let bright = match far < BOLT_SEEN {
+            true => struck(bolt.number, now),
+            false => 0.0,
+        };
+        visibility.set_if_neq(match bright > 0.3 {
+            true => Visibility::Inherited,
+            false => Visibility::Hidden,
+        });
+        flash = flash.max(bright * (1.0 - 0.7 * far / BOLT_SEEN));
+    }
+    if !scenery.storms.is_empty() {
+        let children = roots
+            .iter()
+            .filter(|(root, _)| root.0 == current.0)
+            .flat_map(|(_, children)| children.iter());
+        for material in children.filter_map(|child| bodies.get(child).ok()) {
+            let lit = |material: &CloudMaterial| material.lap.z < 0.5 && material.sun.w != flash;
+            if materials.get(&material.0).is_some_and(lit)
+                && let Some(mut material) = materials.get_mut(&material.0)
+            {
+                material.sun.w = flash;
+            }
+        }
+    }
+    let (color, clear) = Palette::of(scenery.sky).haze();
+    for (camera, at, mut fog) in &mut cameras {
+        let depth = storm_depth(scenery.storms, &track, at.translation());
+        let was = within.contains(&camera);
+        if depth <= 0.0 && !was {
+            continue;
+        }
+        within.retain(|&other| other != camera);
+        if depth > 0.0 {
+            within.push(camera);
+        }
+        let dark = STORM_HAZE.mix(&FLASH_HAZE, 0.55 * flash);
+        fog.color = color.mix(&dark, depth);
+        // (Closing in evenly to the eye: by how many times, not how much.)
+        let near = |clear: f32, storm: f32| clear * (storm / clear).powf(depth);
+        fog.falloff = FogFalloff::Linear {
+            start: near(clear.0, STORM_FOG.0),
+            end: near(clear.1, STORM_FOG.1),
+        };
+    }
+    within.retain(|&camera| cameras.contains(camera));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuits::data::parse;
+    use crate::world::scenery::{Coast, Soil, Span, Water};
+    use bevy::mesh::VertexAttributeValues;
+
+    fn a_city_in_the_sky() -> (Track, Scenery) {
+        let text = "(coast: Inland(rivers: []), hills: 5.0,
+              greens: Countryside, grass_shade: 0.5,
+              curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)], paving: Plates,
+              houses: (max: 0, paints: [], style: Cottage),
+              storms: [(span: Span(300.0, 900.0))],
+              soil: Isles, sky: Dawn, water: Clouds)";
+        let scenery = parse::<Scenery>("sky.ron", text).expect("it is a scenery");
+        (Track::new(&crate::testing::demo_circuit().layout), scenery)
+    }
+
+    fn positions(mesh: &Mesh) -> Vec<Vec3> {
+        match mesh.attribute(Mesh::ATTRIBUTE_POSITION) {
+            Some(VertexAttributeValues::Float32x3(p)) => p.iter().map(|&p| p.into()).collect(),
+            _ => panic!("the mesh has positions"),
+        }
+    }
+
+    #[test]
+    fn the_sea_of_clouds_is_fine_by_the_camera_and_reaches_the_horizon_facing_up() {
+        let mesh = sea_mesh();
+        let points = positions(&mesh);
+        let far = points.iter().map(|p| p.length()).fold(0.0, f32::max);
+        assert!((far - RINGS.1).abs() < 5.0, "{far}");
+        let Some(Indices::U32(indices)) = mesh.indices() else {
+            panic!("it has indices");
+        };
+        assert!(indices.len() / 3 < 90_000, "{}", indices.len() / 3);
+        for triangle in indices.chunks(3) {
+            let [a, b, c] = [0, 1, 2].map(|k| points[triangle[k] as usize]);
+            assert!((b - a).cross(c - a).y > 0.0, "{a} {b} {c}");
+            // Fine enough for its puffs out to where they are small to see.
+            let out = a.length().max(b.length()).max(c.length());
+            let edge = a.distance(b).max(b.distance(c)).max(c.distance(a));
+            assert!(edge < 1.0 + 2.0 + 0.09 * out, "{edge} m at {out}");
+        }
+    }
+
+    #[test]
+    fn under_the_clouds_there_is_no_bed_to_be_seen() {
+        let (track, scenery) = a_city_in_the_sky();
+        const ISLAND: [Vec2; 4] = [
+            Vec2::new(4000.0, 4000.0),
+            Vec2::new(4600.0, 4000.0),
+            Vec2::new(4600.0, 4600.0),
+            Vec2::new(4000.0, 4600.0),
+        ];
+        let mut scenery = Scenery {
+            coast: Coast::Outline(&ISLAND),
+            ..scenery
+        };
+        let far = Vec2::new(-3000.0, -3000.0);
+        let clouds = Terrain::new(&track, &scenery).height(far);
+        scenery.water = Water::Sea;
+        let sea = Terrain::new(&track, &scenery).height(far);
+        assert!(sea > SEA_LEVEL - 10.0 && sea < SEA_LEVEL, "{sea}");
+        // Well under the deepest hollow between their puffs.
+        assert!(clouds < SEA_LEVEL + SEA_TOP - SEA_DEEP - 20.0, "{clouds}");
+    }
+
+    #[test]
+    fn a_storm_closes_in_along_its_stretch_of_the_road_only() {
+        let (track, scenery) = a_city_in_the_sky();
+        assert_eq!((scenery.soil, scenery.water), (Soil::Isles, Water::Clouds));
+        let depth = |along: f32, lateral: f32| {
+            let at = track.surface_point(track.index_at(along), lateral);
+            storm_depth(scenery.storms, &track, at + Vec3::Y * 2.0)
+        };
+        assert_eq!((depth(250.0, 0.0), depth(950.0, 0.0)), (0.0, 0.0));
+        assert_eq!(depth(600.0, 0.0), 1.0);
+        assert!(depth(310.0, 0.0) < 0.1 && depth(355.0, 0.0) > 0.3);
+        assert_eq!(depth(600.0, 5.0), 1.0);
+        assert_eq!(storm_depth(&[], &track, Vec3::ZERO), 0.0);
+    }
+
+    #[test]
+    fn a_storm_s_cloud_leaves_the_road_clear() {
+        let (track, _) = a_city_in_the_sky();
+        // On a straight, where nothing of it is over another stretch.
+        let storm = Storm {
+            span: Span {
+                from: 0.0,
+                to: 300.0,
+            },
+        };
+        for p in body(&track, &storm).0.iter().flat_map(positions) {
+            let nearest = track.nearest(Vec2::new(p.x, p.z));
+            let up = p.y - track.surface_point(nearest.index, 0.0).y;
+            let away = Vec2::new(nearest.distance, up).length();
+            assert!(away > 28.0, "{away} m from the road's middle");
+        }
+    }
+
+    #[test]
+    fn lightning_strikes_now_and_then_and_is_soon_over() {
+        let bolts = 1..=20;
+        let mut lit = 0;
+        let moments = 4000;
+        for bolt in bolts.clone() {
+            for k in 0..moments {
+                let bright = struck(bolt, k as f32 * 0.02);
+                assert!((0.0..=1.0).contains(&bright));
+                lit += usize::from(bright > 0.3);
+            }
+        }
+        let share = lit as f32 / (moments * bolts.count()) as f32;
+        assert!((0.005..0.06).contains(&share), "{share}");
+    }
+}

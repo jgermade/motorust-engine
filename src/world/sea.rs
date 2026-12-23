@@ -174,7 +174,14 @@ impl SeaColors {
                 shallow: rgb(0.27, 0.45, 0.42),
                 foam: rgb(0.88, 0.9, 0.88),
             },
-            // (Drawn by its own shader, see `super::lava`.)
+            // (Drawn by their own shaders, see `super::lava` and
+            // `super::clouds`.)
+            Water::Clouds => Self {
+                deep: rgb(0.7, 0.74, 0.85),
+                open: rgb(0.78, 0.81, 0.9),
+                shallow: rgb(0.9, 0.9, 0.95),
+                foam: rgb(1.0, 1.0, 1.0),
+            },
             Water::Lava => Self {
                 deep: rgb(0.12, 0.03, 0.02),
                 open: rgb(0.3, 0.07, 0.02),
@@ -790,7 +797,8 @@ pub mod tests {
             assert!((color.y - color.z).abs() < 0.05 && color.y > color.x + 0.1);
             assert!(color.z - color.x < 0.2);
         }
-        // A mine's lake and river are red, a volcano's lava, the named
+        // A mine's lake and river are red, a volcano's lava, clouds under
+        // islands in the sky, the named
         // circuits' rivers and lakes green-grey, every other track's sea
         // blue.
         for circuit in circuits.iter() {
@@ -798,6 +806,8 @@ pub mod tests {
                 Water::Iron
             } else if circuit.scenery.soil == crate::world::scenery::Soil::Basalt {
                 Water::Lava
+            } else if circuit.scenery.soil == crate::world::scenery::Soil::Isles {
+                Water::Clouds
             } else if rivers.contains(&circuit.name) {
                 Water::River
             } else {

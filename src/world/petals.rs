@@ -38,6 +38,9 @@ const FLURRY_REACH: f32 = 4.5;
 const FLAKE_FALL: f32 = 2.2;
 /// How many times as fast as a petal falls embers rise.
 const EMBER_RISE: f32 = 2.6;
+/// And how many times as fast rain does, a shower of so many drops to each.
+const RAIN_FALL: f32 = 24.0;
+const DROPS: u32 = 40;
 
 /// A petal in the air: the ground under where it falls, how high it falls
 /// from (m), how fast (m/s), where it starts (m into its fall), how far it
@@ -67,6 +70,10 @@ impl Petal {
     }
 
     fn rotation(&self, time: f32) -> Quat {
+        // (Rain comes down straight.)
+        if self.spin == Vec3::ZERO {
+            return Quat::IDENTITY;
+        }
         let turn = self.spin * time + Vec3::splat(self.start);
         Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z)
     }
@@ -110,6 +117,13 @@ fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> 
     let quicker = match petals.kind {
         PetalKind::Snow => FLAKE_FALL,
         PetalKind::Embers => -EMBER_RISE,
+        PetalKind::Rain => RAIN_FALL,
+        _ => 1.0,
+    };
+    // (A flurry, as wide as it is, hardly turns, and a shower not at all.)
+    let spin = match petals.kind {
+        PetalKind::Rain => 0.0,
+        _ if snow => 0.08,
         _ => 1.0,
     };
     let (on_road, round) = match snow {
@@ -144,8 +158,7 @@ fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> 
                 start: random(4) * PETAL_FALL_FROM,
                 sway: PETAL_SWAY.0.lerp(PETAL_SWAY.1, random(5)),
                 sway_rate: 0.8 + 1.2 * random(6),
-                // (A flurry, as wide as it is, hardly.)
-                spin: if snow { 0.08 } else { 1.0 }
+                spin: spin
                     * Vec3::new(
                         1.0 + 3.0 * random(7),
                         0.5 + 2.0 * random(2),
@@ -170,6 +183,7 @@ pub fn spawn_petals(
             PetalKind::Cherry => (cherry_petal_mesh(), Color::srgb(0.98, 0.93, 0.95)),
             PetalKind::Snow => (flurry_mesh(1.0), Color::srgb(0.93, 0.96, 1.0)),
             PetalKind::Ash => (flurry_mesh(1.1), Color::srgb(0.3, 0.28, 0.28)),
+            PetalKind::Rain => (shower_mesh(), Color::srgb(0.5, 0.55, 0.66)),
             PetalKind::Embers => (flurry_mesh(0.6), Color::linear_rgb(5.0, 1.3, 0.2)),
             PetalKind::Gold => (cherry_petal_mesh(), Color::srgb(0.93, 0.72, 0.24)),
         };
@@ -229,8 +243,37 @@ fn maple_leaf_mesh() -> Mesh {
 impl PetalKind {
     /// Whether each of its petals is a flurry of them.
     fn in_flurries(self) -> bool {
-        matches!(self, PetalKind::Snow | PetalKind::Ash | PetalKind::Embers)
+        matches!(
+            self,
+            PetalKind::Snow | PetalKind::Ash | PetalKind::Embers | PetalKind::Rain
+        )
     }
+}
+
+/// A shower of rain (m): thin streaks, upright, as drops look at a glance.
+fn shower_mesh() -> Mesh {
+    const LONG: f32 = 0.7;
+    const WIDE: f32 = 0.006;
+    let mut builder = MeshBuilder::default();
+    for drop in 0..DROPS {
+        let random = |n: u32| random01(913 + drop * 8 + n);
+        let spread = Vec3::new(random(0), 1.3 * random(1), random(2)) * 2.0 - Vec3::splat(1.0);
+        let middle = spread * FLURRY_REACH;
+        let long = Vec3::Y * LONG * (0.6 + 0.6 * random(4));
+        let wide = Vec2::from_angle(TAU * random(3)) * WIDE;
+        let wide = Vec3::new(wide.x, 0.0, wide.y);
+        builder.quad(
+            [
+                (middle - wide, Vec2::ZERO),
+                (middle + wide, Vec2::ZERO),
+                (middle + wide + long, Vec2::ZERO),
+                (middle - wide + long, Vec2::ZERO),
+            ],
+            Vec3::Z,
+            Color::WHITE,
+        );
+    }
+    builder.build()
 }
 
 /// A flurry of snowflakes (m), `size` times as big: six-sided crumbs scattered round its middle,

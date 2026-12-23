@@ -6,6 +6,7 @@ mod afloat;
 mod aurora;
 mod boosters;
 pub mod cavern;
+pub mod clouds;
 pub mod dam;
 pub mod detail;
 pub mod dunes;
@@ -52,7 +53,9 @@ use bevy::camera::primitives::MeshAabb;
 use bevy::pbr::PbrPlugin;
 use bevy::tasks::{Task, TaskPool, TaskPoolBuilder, block_on, poll_once};
 use bevy::{
-    camera::visibility::VisibilitySystems, light::NotShadowCaster, prelude::*,
+    camera::visibility::{NoFrustumCulling, VisibilitySystems},
+    light::NotShadowCaster,
+    prelude::*,
     transform::TransformSystems,
 };
 
@@ -78,6 +81,7 @@ impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         embedded_asset!(app, "sea.wgsl");
         embedded_asset!(app, "lava.wgsl");
+        embedded_asset!(app, "clouds.wgsl");
         embedded_asset!(app, "mirror.wgsl");
         embedded_asset!(app, "grid.wgsl");
         // Without the renderer (in the tests), the sea's and the mirroring
@@ -86,12 +90,14 @@ impl Plugin for WorldPlugin {
             app.add_plugins((
                 MaterialPlugin::<sea::SeaMaterial>::default(),
                 MaterialPlugin::<lava::LavaMaterial>::default(),
+                MaterialPlugin::<clouds::CloudMaterial>::default(),
                 MaterialPlugin::<mirror::MirrorMaterial>::default(),
                 MaterialPlugin::<sea::GridMaterial>::default(),
             ));
         } else {
             app.init_asset::<sea::SeaMaterial>()
                 .init_asset::<lava::LavaMaterial>()
+                .init_asset::<clouds::CloudMaterial>()
                 .init_asset::<mirror::MirrorMaterial>()
                 .init_asset::<sea::GridMaterial>();
         }
@@ -156,7 +162,7 @@ impl Plugin for WorldPlugin {
                     landmarks::flow,
                     sky::drift_clouds,
                     aurora::drift_aurora,
-                    sky::light_the_sky,
+                    (sky::light_the_sky, clouds::storm).chain(),
                     portals::spin_portals,
                     prop_pack::turn_wheels,
                     petals::drift_petals,
@@ -373,7 +379,7 @@ fn prepare(
         }
     }
     let lakes = dam::prepare_lakes(&track, &terrain, scenery, textures, urgency.threads());
-    let sea_mirror = lava::mirrors(scenery).then(|| {
+    let sea_mirror = scenery.mirrors().then(|| {
         mirror::sky_mirror(
             scenery,
             &sea::mirror_reach(&track),
@@ -420,7 +426,7 @@ fn realm_ground(terrain: &terrain::Terrain, threads: usize) -> Vec<terrain::Grou
 fn prepare_rest(basis: &Basis, textures: &textures::WorldTextures, urgency: Urgency) -> Rest {
     let scenery = &basis.circuit.scenery;
     let (track, terrain, shore) = (&*basis.track, &*basis.terrain, &*basis.shore);
-    let sea_mirror = lava::mirrors(scenery).then(|| {
+    let sea_mirror = scenery.mirrors().then(|| {
         mirror::prepare_mirror(
             track,
             terrain,
@@ -1174,6 +1180,7 @@ struct Builder<'w> {
     sea: Res<'w, Sea>,
     sea_materials: ResMut<'w, Assets<sea::SeaMaterial>>,
     lava_materials: ResMut<'w, Assets<lava::LavaMaterial>>,
+    cloud_materials: ResMut<'w, Assets<clouds::CloudMaterial>>,
     mirror_materials: ResMut<'w, Assets<mirror::MirrorMaterial>>,
     grid_materials: ResMut<'w, Assets<sea::GridMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1245,6 +1252,12 @@ fn build(
     let lava_lake = (scenery.water == scenery::Water::Lava)
         .then(|| (builder.lava_materials).add(lava::LavaMaterial::lake(&cartoon_sea)));
     let cartoon_sea = builder.sea_materials.add(cartoon_sea);
+    let cloud_sea = (scenery.water == scenery::Water::Clouds).then(|| {
+        (
+            builder.meshes.add(clouds::sea_mesh()),
+            (builder.cloud_materials).add(clouds::CloudMaterial::sea(scenery.sky, &basis.track)),
+        )
+    });
     let lakes: Vec<_> = lakes
         .into_iter()
         .map(|lake| {
@@ -1273,6 +1286,7 @@ fn build(
         meshes: &mut builder.meshes,
         materials: &mut builder.materials,
         lava: &mut builder.lava_materials,
+        clouds: &mut builder.cloud_materials,
         images: &mut builder.images,
         mirrored: Vec::new(),
         mirrored_leaves: Vec::new(),
@@ -1371,9 +1385,16 @@ fn build(
                 Mesh3d(builder.sea.0.clone()),
                 Transform::from_xyz(0.0, terrain::SEA_LEVEL, 0.0),
             ));
-            match lava_lake {
-                Some(lava) => sea.insert(MeshMaterial3d(lava)),
-                None => sea.insert((MeshMaterial3d(sea_water.cartoon.clone()), sea_water)),
+            match (lava_lake, cloud_sea) {
+                (Some(lava), _) => sea.insert(MeshMaterial3d(lava)),
+                // (It goes with the camera, wherever its mesh is.)
+                (_, Some((mesh, clouds))) => sea.insert((
+                    Mesh3d(mesh),
+                    MeshMaterial3d(clouds),
+                    NoFrustumCulling,
+                    NotShadowCaster,
+                )),
+                _ => sea.insert((MeshMaterial3d(sea_water.cartoon.clone()), sea_water)),
             };
             // The Moon has no seas: on a split circuit, the sea is the
             // Earth's.
@@ -1436,6 +1457,7 @@ fn finish(commands: &mut Commands, shown: Shown, rest: Rest, builder: &mut Build
         meshes: &mut builder.meshes,
         materials: &mut builder.materials,
         lava: &mut builder.lava_materials,
+        clouds: &mut builder.cloud_materials,
         images: &mut builder.images,
         mirrored: Vec::new(),
         mirrored_leaves: Vec::new(),
@@ -1507,6 +1529,7 @@ pub struct Assets3d<'a> {
     pub meshes: &'a mut Assets<Mesh>,
     pub materials: &'a mut Assets<StandardMaterial>,
     pub lava: &'a mut Assets<lava::LavaMaterial>,
+    pub clouds: &'a mut Assets<clouds::CloudMaterial>,
     pub images: &'a mut Assets<Image>,
     /// Points over the surfaces of what is built round the water, and over
     /// the crowns of the trees in colour, as they are put in the world, for
