@@ -4,13 +4,17 @@
 //! what happens as it happens: every bend (how fast in, at its slowest and
 //! out, how long with the steering at its stop or on the brakes), every
 //! flight, hit, fall and ride off the road, every stretch ridden slowly,
-//! frames that came late, and, lap by lap, how fast it was ([`Tally`]). The
+//! frames that came late, and, lap by lap, how fast it was ([`Tally`]). Also
+//! how the controls feel: the options they are on, forty times a second what
+//! the hands do and what the bike makes of it while it is steered, how much
+//! of its grip each bend asks for and is given, how often the steering goes
+//! back on itself, and, every few seconds, how evenly the frames came. The
 //! player marks a moment that feels wrong with the B key or the right stick
 //! pressed in: a line of its own, and a word on screen to say it was noted.
 //!
 //! Written as lines of `key=value` pairs, each after what it is of (`ride`,
-//! `at`, `bend`, `flight`, `hit`, `fall`, `off`, `slow`, `late`, `mark`,
-//! `lap`, `end`), to a file of its own for each session (`*.ride.log`)
+//! `controls`, `at`, `hand`, `bend`, `flight`, `hit`, `fall`, `off`, `slow`,
+//! `late`, `frames`, `mark`, `lap`, `end`), to a file of its own for each session (`*.ride.log`)
 //! beside the performance log's and while that is on (see
 //! [`crate::perf_log`]). `tools/ride_report.py` reads it.
 
@@ -23,13 +27,16 @@ use bevy::platform::collections::HashMap;
 use bevy::prelude::*;
 
 use crate::bike::crash::CrashState;
+use crate::bike::curves::KeyboardMode;
 use crate::bike::{
-    Autopilot, BikeInput, BikeState, BikeTuning, CollisionImpact, LocalPlayer, Player, Race,
+    Autopilot, BikeInput, BikeState, BikeTuning, CollisionImpact, Hands, LocalPlayer, Player, Race,
     Retired, Rider,
 };
 use crate::circuits::{Circuits, CurrentCircuit};
+use crate::geometry::wrap_angle;
 use crate::hud::UiFont;
 use crate::menu::GameState;
+use crate::pause::DebugOptions;
 use crate::perf_log::{folder, log_name};
 use crate::race::Rules;
 use crate::settings::{SHORTCUT_HELD, Settings};
@@ -44,6 +51,14 @@ const NOTED_FOR: f32 = 1.2;
 
 /// How often where the bike is is written (s).
 const SAMPLE_EVERY: f32 = 0.1;
+/// How often what the hands do is, while the bike is steered (s).
+const HAND_EVERY: f32 = 0.025;
+/// How long the frames are counted for before how they came is written (s).
+const FRAMES_FOR: f32 = 5.0;
+/// A frame this many times as long as the middling one is a hitch.
+const HITCH: f32 = 1.7;
+/// The steering has gone back on itself once it is this far back.
+const SWING: f32 = 0.15;
 /// A frame this long is a late one (s).
 const LATE_FRAME: f32 = 0.045;
 /// The road bends where it is tighter than the first (1/m), until it is
@@ -98,6 +113,12 @@ pub struct Moment {
     /// The steering asked for, and as it is.
     pub asked: f32,
     pub steer: f32,
+    /// Where the bike points (rad), and how hard its tyres grip across there
+    /// (m/s², the steering short of its stop; at it, up to 2.4 times that).
+    pub heading: f32,
+    pub grip: f32,
+    /// What the player steers with.
+    pub hands: Hands,
     pub grounded: bool,
     /// Over the road (m).
     pub height: f32,
@@ -106,6 +127,25 @@ pub struct Moment {
     pub down: bool,
     /// A hit just now, and how hard (0 to 1).
     pub hit: Option<f32>,
+}
+
+/// What a bend is steered with.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum By {
+    #[default]
+    Nobody,
+    Keys,
+    Stick,
+}
+
+impl fmt::Display for By {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Nobody => "none",
+            Self::Keys => "keys",
+            Self::Stick => "stick",
+        })
+    }
 }
 
 /// What happens on a ride worth a line of its own. The places are metres
@@ -126,6 +166,19 @@ pub enum Event {
         braking: f32,
         /// How near its walls it came (m, from the bike's middle).
         nearest: f32,
+        /// The most of its grip that the road's curve asked for at the speed
+        /// it was ridden, and the most the bike turned with (1: all of it
+        /// with the steering short of its stop).
+        need: f32,
+        used: f32,
+        /// How many times the steering went back on itself: once, in and out
+        /// again, is a bend ridden clean.
+        swings: u32,
+        /// How far towards its outside the bike went (1: to its wall; under
+        /// 0, never past the middle).
+        wide: f32,
+        /// What it was steered with, most of it.
+        by: By,
     },
     Flight {
         from: f32,
@@ -133,6 +186,11 @@ pub enum Event {
         secs: f32,
         height: f32,
         speed: f32,
+        /// Landing: how far left of the middle of the road, how near its
+        /// wall (m) and the steering asked for.
+        lateral: f32,
+        gap: f32,
+        asked: f32,
     },
     Hit {
         along: f32,
@@ -180,11 +238,17 @@ impl fmt::Display for Event {
                 at_stop,
                 braking,
                 nearest,
+                need,
+                used,
+                swings,
+                wide,
+                by,
             } => write!(
                 f,
                 "bend from={from:.0} to={to:.0} radius={radius:.0} in={entry:.1} \
                  min={slowest:.1} out={exit:.1} secs={secs:.2} at_stop={at_stop:.2} \
-                 braking={braking:.2} wall_gap={nearest:.1}"
+                 braking={braking:.2} wall_gap={nearest:.1} need={need:.2} used={used:.2} \
+                 swings={swings} wide={wide:.2} by={by}"
             ),
             Self::Flight {
                 from,
@@ -192,10 +256,13 @@ impl fmt::Display for Event {
                 secs,
                 height,
                 speed,
+                lateral,
+                gap,
+                asked,
             } => write!(
                 f,
                 "flight from={from:.0} to={to:.0} secs={secs:.2} height={height:.1} \
-                 speed={speed:.1}"
+                 speed={speed:.1} lateral={lateral:.1} wall_gap={gap:.1} asked={asked:.2}"
             ),
             Self::Hit {
                 along,
@@ -273,6 +340,8 @@ pub struct Tally {
     pub hits: u32,
     pub falls: u32,
     pub offs: u32,
+    /// How many times the steering went back on itself.
+    pub swings: u32,
 }
 
 impl Tally {
@@ -303,7 +372,7 @@ impl fmt::Display for Tally {
             f,
             "secs={:.2} metres={:.0} mean={:.1} mean_share={:.0}% fastest={:.1} top={:.1} \
              fast={:.0}% slow={:.0}% throttle={:.0}% braking={:.0}% at_stop={:.0}% air={:.0}% \
-             down={:.1} idle={:.1} flow={:.1} bends={} flights={} hits={} falls={} offs={}",
+             down={:.1} idle={:.1} flow={:.1} bends={} flights={} hits={} falls={} offs={} swings={}",
             self.secs,
             self.metres,
             self.mean(),
@@ -324,6 +393,7 @@ impl fmt::Display for Tally {
             self.hits,
             self.falls,
             self.offs,
+            self.swings,
         )
     }
 }
@@ -345,6 +415,16 @@ struct Spell {
     curve: f32,
     height: f32,
     nearest: f32,
+    need: f32,
+    used: f32,
+    swings: u32,
+    /// How far across it went, towards the left and the right (1: to the
+    /// wall).
+    left: f32,
+    right: f32,
+    /// How long it was steered with the keys and with the stick.
+    keys: f32,
+    stick: f32,
 }
 
 impl Spell {
@@ -354,6 +434,8 @@ impl Spell {
             entry: m.speed,
             slowest: m.speed,
             nearest: f32::MAX,
+            left: f32::MIN,
+            right: f32::MIN,
             ..default()
         }
     }
@@ -369,6 +451,55 @@ impl Spell {
         }
         self.height = self.height.max(m.height);
         self.nearest = self.nearest.min(m.wall - m.lateral.abs());
+        if m.grounded && m.grip > 0.0 {
+            self.need = self.need.max(m.speed * m.speed * m.curve.abs() / m.grip);
+        }
+        let across = m.lateral / m.wall.max(1.0);
+        self.left = self.left.max(across);
+        self.right = self.right.max(-across);
+        self.keys += if m.hands.keys != 0.0 { dt } else { 0.0 };
+        self.stick += if m.hands.stick != 0.0 { dt } else { 0.0 };
+    }
+
+    /// What it was steered with, most of it.
+    fn by(&self) -> By {
+        if self.keys == 0.0 && self.stick == 0.0 {
+            By::Nobody
+        } else if self.keys > self.stick {
+            By::Keys
+        } else {
+            By::Stick
+        }
+    }
+}
+
+/// Counts how many times the steering goes back on itself, by more than
+/// [`SWING`]: which way it was going, and how far it had got.
+#[derive(Clone, Copy, Debug, Default)]
+struct Swings {
+    way: f32,
+    far: f32,
+}
+
+impl Swings {
+    /// The steering is at `asked` now: whether it has just turned back.
+    fn turns_back(&mut self, asked: f32) -> bool {
+        let gone = asked - self.far;
+        if self.way == 0.0 {
+            if gone.abs() > SWING {
+                (self.way, self.far) = (gone.signum(), asked);
+            }
+            return false;
+        }
+        if gone * self.way >= 0.0 {
+            self.far = asked;
+            return false;
+        }
+        if gone.abs() < SWING {
+            return false;
+        }
+        (self.way, self.far) = (-self.way, asked);
+        true
     }
 }
 
@@ -385,6 +516,7 @@ pub struct Ride {
     flight: Option<Spell>,
     off: Option<Spell>,
     slow: Option<Spell>,
+    swings: Swings,
     /// How long nothing has happened, and since the last landing (s).
     idle: f32,
     landed: f32,
@@ -404,6 +536,7 @@ impl Ride {
             flight: None,
             off: None,
             slow: None,
+            swings: Swings::default(),
             idle: 0.0,
             landed: f32::MAX,
             going: false,
@@ -476,6 +609,18 @@ impl Ride {
             return events;
         }
 
+        // How much of its grip it turns with, and whether the steering has
+        // just gone back on itself: of the bend under way, and the lap.
+        let swung = self.swings.turns_back(m.asked);
+        self.tally.swings += u32::from(swung);
+        if let Some(bend) = &mut self.bend {
+            bend.swings += u32::from(swung);
+            if m.grounded && was.grounded && m.grip > 0.0 {
+                let turn = wrap_angle(m.heading - was.heading) / dt;
+                bend.used = bend.used.max((m.speed * turn).abs() / m.grip);
+            }
+        }
+
         // In a bend, as long as the road turns the same way.
         let turns = match &self.bend {
             Some(bend) => m.curve.abs() > BEND.1 && m.curve * bend.curve >= 0.0,
@@ -496,6 +641,15 @@ impl Ride {
                 at_stop: bend.at_stop,
                 braking: bend.braking,
                 nearest: bend.nearest,
+                need: bend.need,
+                used: bend.used,
+                swings: bend.swings,
+                wide: if bend.curve > 0.0 {
+                    bend.right
+                } else {
+                    bend.left
+                },
+                by: bend.by(),
             });
         }
         if let Some(flight) = spell(&mut self.flight, !m.grounded, m, dt)
@@ -508,6 +662,9 @@ impl Ride {
                 secs: flight.secs,
                 height: flight.height,
                 speed: flight.entry,
+                lateral: m.lateral,
+                gap: m.wall - m.lateral.abs(),
+                asked: m.asked,
             });
         }
         if let Some(off) = spell(&mut self.off, m.rough && m.grounded, m, dt)
@@ -556,7 +713,7 @@ fn spell(under_way: &mut Option<Spell>, lasts: bool, m: &Moment, dt: f32) -> Opt
 }
 
 /// How `state` is on `track`, asked what `input` says.
-fn moment(state: &BikeState, input: &BikeInput, track: &Track) -> Moment {
+fn moment(state: &BikeState, input: &BikeInput, track: &Track, tuning: &BikeTuning) -> Moment {
     let nearest = track.nearest_at(state.position, state.elevation);
     let road = track.road(nearest.road);
     let height = if state.grounded || state.ride.is_some() {
@@ -574,6 +731,9 @@ fn moment(state: &BikeState, input: &BikeInput, track: &Track) -> Moment {
         brake: input.brake,
         asked: (input.steer + input.steer_direct).clamp(-1.0, 1.0),
         steer: state.steer,
+        heading: state.heading,
+        grip: tuning.max_lateral_accel * track.grip_beside(&nearest),
+        hands: input.hands,
         grounded: state.grounded || state.ride.is_some(),
         height,
         rough: track.surface_beside(&nearest).is_rough(),
@@ -592,6 +752,12 @@ struct Logged {
     since: f32,
     hitting: bool,
     marks: u32,
+    /// Since what the hands do was last written (s), and whether the bike
+    /// was being steered then.
+    hand: f32,
+    steered: bool,
+    /// The options its controls are on, as last written.
+    controls: String,
 }
 
 /// The rides under way and the file they are written to.
@@ -602,6 +768,65 @@ struct RideLog {
     rides: HashMap<Entity, Logged>,
     /// The longest frame since the last sample (s).
     frame: f32,
+    /// The frames since how they came was last written (s).
+    frames: Vec<f32>,
+}
+
+/// How a run of frames came (ms): their middling one and the slowest of
+/// each hundred, how much one differs from the next, and how many were
+/// hitches ([`HITCH`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Pace {
+    middling: f32,
+    slow: f32,
+    jitter: f32,
+    hitches: usize,
+}
+
+impl Pace {
+    /// `frames`: how long each took (s).
+    fn of(frames: &[f32]) -> Option<Self> {
+        let mut sorted = frames.to_vec();
+        sorted.sort_by(f32::total_cmp);
+        let middling = *sorted.get(sorted.len() / 2)?;
+        let slow = sorted[(sorted.len() * 99 / 100).min(sorted.len() - 1)];
+        let steps = frames.windows(2).map(|pair| (pair[1] - pair[0]).abs());
+        Some(Self {
+            middling: middling * 1000.0,
+            slow: slow * 1000.0,
+            jitter: steps.sum::<f32>() / (frames.len() - 1).max(1) as f32 * 1000.0,
+            hitches: (frames.iter())
+                .filter(|&&frame| frame > HITCH * middling)
+                .count(),
+        })
+    }
+}
+
+/// The options the controls are on, as the log says them: how the keys and
+/// the stick steer, and their curves where they steer by them.
+fn controls_on(settings: &Settings, options: &DebugOptions) -> String {
+    let mut said = format!(
+        "keys={:?} keys_limit={:?} keys_rate={:?} keys_return={:?} keys_reverse={:?} \
+         stick={:?} stick_limit={:?} stick_curve={:?}",
+        settings.keyboard_mode,
+        options.keyboard_limit,
+        options.keyboard_rate,
+        options.keyboard_return,
+        options.keyboard_reverse,
+        settings.stick_mode,
+        options.stick_limit,
+        options.stick_curve,
+    );
+    for (name, mode, shapes) in [
+        ("keys", settings.keyboard_mode, &settings.keyboard_shapes),
+        ("stick", settings.stick_mode, &settings.stick_shapes),
+    ] {
+        if mode == KeyboardMode::Bezier {
+            // (In quotes, as one value.)
+            said += &format!(" {name}_shapes={:?}", format!("{shapes:?}"));
+        }
+    }
+    said
 }
 
 impl RideLog {
@@ -639,7 +864,9 @@ impl RideLog {
             self.file = Some(file);
         }
         if let Some(file) = &mut self.file
-            && writeln!(file, "{line}").is_err()
+            // In one go: written piece by piece, each would be a call to
+            // the system.
+            && file.write_all(format!("{line}\n").as_bytes()).is_err()
         {
             self.failed = true;
         }
@@ -665,7 +892,7 @@ impl RideLog {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn log_rides(
     time: Res<Time>,
-    settings: Res<Settings>,
+    (settings, options): (Res<Settings>, Res<DebugOptions>),
     race: Res<Race>,
     rules: Res<Rules>,
     track: Res<Track>,
@@ -703,7 +930,7 @@ fn log_rides(
             log.write(
                 format_args!(
                     "ride p={number} track={:?} machines={:?} bike={} mode={:?} difficulty={:?} \
-                     laps={} lap={:.0} top={:.1} wall={:.1} gears={}",
+                     laps={} lap={:.0} top={:.1} wall={:.1} gears={} build={}",
                     circuit.name,
                     tuning.machines(),
                     rider.map_or(0, |rider| rider.0),
@@ -714,6 +941,11 @@ fn log_rides(
                     tuning.max_speed,
                     track.wall(),
                     tuning.gears,
+                    if cfg!(debug_assertions) {
+                        "debug"
+                    } else {
+                        "release"
+                    },
                 ),
                 system,
             );
@@ -725,6 +957,9 @@ fn log_rides(
                     since: SAMPLE_EVERY,
                     hitting: false,
                     marks: 0,
+                    hand: HAND_EVERY,
+                    steered: false,
+                    controls: String::new(),
                 },
             );
         }
@@ -740,12 +975,34 @@ fn log_rides(
         let now = Moment {
             down: crash.is_down(),
             hit,
-            ..moment(state, input, &track)
+            ..moment(state, input, &track, &tuning)
         };
         let events = logged.ride.goes_on(&now, dt);
         let (t, p) = (logged.ride.clock, logged.number);
         for event in events {
             log.write(format_args!("{event} t={t:.2} p={p}"), system);
+        }
+        if logged.ride.clock <= dt || settings.is_changed() || options.is_changed() {
+            let controls = controls_on(&settings, &options);
+            if controls != logged.controls {
+                log.write(format_args!("controls t={t:.2} p={p} {controls}"), system);
+                logged.controls = controls;
+            }
+        }
+        // While it is steered, and once more as it stops being.
+        logged.hand += dt;
+        let steered = now.hands != Hands::default() || now.steer.abs() > 0.02;
+        if logged.hand >= HAND_EVERY - 0.5 * dt && (steered || logged.steered) {
+            logged.hand = 0.0;
+            logged.steered = steered;
+            log.write(
+                format_args!(
+                    "hand t={t:.3} p={p} stick={:.2} keys={:.0} asked={:.2} steer={:.2} \
+                     lean={:.2} speed={:.1}",
+                    now.hands.stick, now.hands.keys, now.asked, now.steer, state.lean, now.speed,
+                ),
+                system,
+            );
         }
         logged.since += dt;
         if logged.since >= SAMPLE_EVERY {
@@ -778,6 +1035,34 @@ fn log_rides(
 fn note_frames(time: Res<Time<Real>>, system: Option<Res<SystemInfo>>, mut log: ResMut<RideLog>) {
     let frame = time.delta_secs();
     log.frame = log.frame.max(frame);
+    if log.rides.is_empty() {
+        log.frames.clear();
+    } else {
+        log.frames.push(frame);
+    }
+    if log.frames.iter().sum::<f32>() >= FRAMES_FOR {
+        let frames = std::mem::take(&mut log.frames);
+        // (The first player's place: with two, the frames are both's.)
+        let first = log.rides.values().min_by_key(|logged| logged.number);
+        let at = first.map(|logged| {
+            let along = logged.ride.last.map_or(0.0, |last| last.along);
+            (logged.ride.clock, logged.number, along)
+        });
+        if let (Some((t, p, along)), Some(pace)) = (at, Pace::of(&frames)) {
+            log.write(
+                format_args!(
+                    "frames t={t:.2} p={p} along={along:.0} count={} ms={:.2} slow={:.2} \
+                     jitter={:.2} hitches={}",
+                    frames.len(),
+                    pace.middling,
+                    pace.slow,
+                    pace.jitter,
+                    pace.hitches,
+                ),
+                system.as_deref(),
+            );
+        }
+    }
     if frame < LATE_FRAME {
         return;
     }
@@ -909,7 +1194,7 @@ pub mod tests {
         for _ in 0..(400.0 / dt) as usize {
             let input = decide(&rival, rival.lane, f32::INFINITY, &state, &track, &tuning);
             state = advance(&state, &input, &track, &tuning, dt);
-            for event in ride.goes_on(&moment(&state, &input, &track), dt) {
+            for event in ride.goes_on(&moment(&state, &input, &track, &tuning), dt) {
                 if let Event::Lap(tally) = event {
                     laps += 1;
                     if laps == 2 {
@@ -1040,6 +1325,70 @@ pub mod tests {
             Some("flight"),
             "each says first what it is"
         );
+    }
+
+    #[test]
+    fn a_bend_says_how_much_grip_it_asked_for_and_how_it_was_steered() {
+        let bend = |asked: fn(f32) -> f32| {
+            let (_, events) = rode(8.0, |t, m| {
+                let into = t - 2.0;
+                m.grip = 25.0;
+                if (0.0..4.0).contains(&into) {
+                    // 50 m/s round 100 m to the left: 25 m/s² across. The
+                    // bike turns half as much.
+                    m.curve = 1.0 / 100.0;
+                    m.heading = 0.25 * into;
+                    m.lateral = -5.0;
+                    m.asked = asked(into);
+                    m.hands.keys = 1.0;
+                } else if into >= 4.0 {
+                    m.heading = 1.0;
+                }
+            });
+            match events[..] {
+                [
+                    Event::Bend {
+                        need,
+                        used,
+                        swings,
+                        wide,
+                        by,
+                        ..
+                    },
+                ] => (need, used, swings, wide, by),
+                _ => panic!("{events:?}"),
+            }
+        };
+        // In, and out again.
+        let (need, used, swings, wide, by) = bend(|t| if t < 3.0 { 0.6 } else { 0.0 });
+        assert!((need - 1.0).abs() < 0.01, "{need}");
+        assert!((used - 0.5).abs() < 0.02, "{used}");
+        assert_eq!((swings, by), (1, By::Keys));
+        assert!((wide - 0.5).abs() < 0.01, "to the outside: {wide}");
+        // In four bites; less than a swing back does not count.
+        let (_, _, swings, ..) = bend(|t| if t % 1.0 < 0.5 { 0.6 } else { 0.2 });
+        assert_eq!(swings, 7);
+        // (The one is letting go of it, out of the bend.)
+        let (_, _, swings, ..) = bend(|t| 0.6 - if t % 1.0 < 0.5 { 0.1 } else { 0.0 });
+        assert_eq!(swings, 1);
+    }
+
+    #[test]
+    fn the_pace_of_the_frames_tells_even_ones_from_uneven() {
+        assert_eq!(Pace::of(&[]), None);
+        let even = Pace::of(&[0.01; 200]).unwrap();
+        assert!((even.middling - 10.0).abs() < 1e-3 && even.jitter < 1e-3);
+        assert_eq!(even.hitches, 0);
+        // As many a second, but by turns short and long.
+        let uneven: Vec<f32> = (0..200)
+            .map(|k| if k % 2 == 0 { 0.006 } else { 0.014 })
+            .collect();
+        assert!((Pace::of(&uneven).unwrap().jitter - 8.0).abs() < 0.01);
+        let mut hitching = [0.01; 200];
+        hitching[50] = 0.03;
+        let hitching = Pace::of(&hitching).unwrap();
+        assert_eq!(hitching.hitches, 1);
+        assert!((hitching.middling - 10.0).abs() < 1e-3);
     }
 
     #[test]

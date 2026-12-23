@@ -545,6 +545,7 @@ pub fn decide(
         // Its steering does not reckon with the front's extra grip braking.
         plain_grip: true,
         look: super::curves::LeanLook::Real,
+        hands: super::Hands::default(),
     }
 }
 

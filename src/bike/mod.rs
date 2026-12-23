@@ -456,6 +456,19 @@ pub struct BikeInput {
     /// How the lean shown follows `lean`, from the curves of the keys or
     /// the stick steering.
     pub look: curves::LeanLook,
+    /// What the player's hands do, before anything is made of it.
+    pub hands: Hands,
+}
+
+/// What a player steers with, as it is pushed or pressed, positive to the
+/// left: it steers nothing, it is for the ride log to tell what was meant
+/// from what came of it (see [`crate::ride_log`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hands {
+    /// How far the stick is pushed past its dead zone (-1 to 1).
+    pub stick: f32,
+    /// The keys, or the d-pad: -1, 0 or 1.
+    pub keys: f32,
 }
 
 /// Estado físico de la moto. Solo cambia en los pasos fijos de la simulación.
@@ -1945,6 +1958,10 @@ fn read_controller_binding(
                 // The front's extra grip braking is the curves' handling's.
                 plain_grip: keys.lean.is_none(),
                 look: keys.look,
+                hands: Hands {
+                    stick: 0.0,
+                    keys: left - right,
+                },
             }
         }
         ControllerBinding::Arrows => {
@@ -1996,6 +2013,10 @@ fn read_controller_binding(
                 // The front's extra grip braking is the curves' handling's.
                 plain_grip: keys.lean.is_none(),
                 look: keys.look,
+                hands: Hands {
+                    stick: 0.0,
+                    keys: left - right,
+                },
             }
         }
         ControllerBinding::Gamepad(entity) => {
@@ -2019,14 +2040,8 @@ fn read_controller_binding(
 
                 let stick = gamepad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
                 let classic = -stick_steer(stick, options.stick_curve);
-                let stick = analog.update(
-                    classic,
-                    -stick_travel(stick),
-                    speed,
-                    dt,
-                    options,
-                    curves.stick(),
-                );
+                let pushed = -stick_travel(stick);
+                let stick = analog.update(classic, pushed, speed, dt, options, curves.stick());
 
                 let dpad_left = if gamepad.pressed(GamepadButton::DPadLeft) {
                     1.0f32
@@ -2064,6 +2079,10 @@ fn read_controller_binding(
                         keys.look
                     } else {
                         stick.look
+                    },
+                    hands: Hands {
+                        stick: pushed,
+                        keys: dpad_left - dpad_right,
                     },
                 }
             } else {
@@ -2255,6 +2274,10 @@ fn read_player_input(
                 keys.look
             } else {
                 stick.look
+            },
+            hands: Hands {
+                stick: travel.clamp(-1.0, 1.0),
+                keys: pressed.clamp(-1.0, 1.0),
             },
         };
         if throttle > 0.0 && !race.started && !race.lights {
