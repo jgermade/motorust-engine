@@ -11,6 +11,7 @@
 //! well below the engines.
 
 pub mod ambience;
+mod crowd;
 pub mod music;
 #[cfg(any(target_arch = "wasm32", test))]
 mod output;
@@ -32,6 +33,7 @@ use crate::race::lights::StartBeep;
 use crate::settings::{ControlsTest, DEFAULT_VOLUME, Settings, ToggleMute};
 use crate::ui::MenuSound;
 use crate::world::realm::PortalView;
+pub use crowd::Watching;
 pub use synth::Sound;
 use synth::{Controls, Mix, REDLINE, VOICES, pan};
 
@@ -104,6 +106,8 @@ impl Plugin for SoundPlugin {
                     (menu_blip.run_if(in_state(GameState::Select)), run_engines).chain(),
                     place_sounds,
                     player_sounds,
+                    crowd::excite,
+                    crowd_sounds,
                     pause_sounds,
                     surroundings,
                     menu_sounds,
@@ -549,6 +553,28 @@ fn nearest_listener(listeners: &[(Vec3, Vec3, Vec3)], at: Vec3) -> &(Vec3, Vec3,
                 .total_cmp(&b.0.distance_squared(at))
         })
         .expect("there is at least one listener")
+}
+
+/// The people by the road, from the cameras: in a race and while choosing
+/// the bike on the grid.
+fn crowd_sounds(
+    state: Res<State<GameState>>,
+    controls: Res<SoundControls>,
+    cameras: Query<&GlobalTransform, (With<Camera3d>, Without<PortalView>)>,
+    crowds: Query<(&GlobalTransform, &Watching)>,
+) {
+    let there = matches!(state.get(), GameState::Race | GameState::Select);
+    let (mut listeners, mut people) = (Vec::new(), Vec::new());
+    if there && !crowds.is_empty() {
+        let place = |at: &GlobalTransform| (at.translation(), at.right().as_vec3());
+        listeners.extend(cameras.iter().map(place));
+        people.extend(crowds.iter().map(|(at, crowd)| (at.translation(), *crowd)));
+    }
+    let (left, right, excited) = crowd::heard(&listeners, &people);
+    let params = &controls.0.crowd;
+    params.left.set(left);
+    params.right.set(right);
+    params.excited.set(excited);
 }
 
 /// Choosing the bike, the sounds of the chosen track's surroundings;

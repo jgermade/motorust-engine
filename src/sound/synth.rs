@@ -20,6 +20,7 @@ use bevy::audio::{ChannelCount, Decodable, SampleRate, Source};
 use bevy::prelude::*;
 
 use super::ambience::{Ambience, AmbienceParams};
+use super::crowd::{Crowd, CrowdParams};
 use crate::geometry::smoothstep;
 
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -149,6 +150,8 @@ pub struct Controls {
     pub muffle: Param,
     /// The sounds of the track's surroundings (see [`super::ambience`]).
     pub ambience: AmbienceParams,
+    /// The people who watch (see [`super::crowd`]).
+    pub crowd: CrowdParams,
     queue: Mutex<Vec<Sound>>,
 }
 
@@ -163,6 +166,7 @@ impl Default for Controls {
             master: Param::default(),
             muffle: Param::default(),
             ambience: AmbienceParams::default(),
+            crowd: CrowdParams::default(),
             queue: Mutex::new(Vec::new()),
         }
     }
@@ -679,6 +683,7 @@ pub struct Mixer {
     skid: (f32, BandPass, f32),
     grass: (f32, f32),
     surroundings: Ambience,
+    crowd: Crowd,
     ambient: f32,
     fx: f32,
     master: f32,
@@ -702,6 +707,7 @@ impl Mixer {
             skid: (0.0, BandPass::tuned(1150.0, 9.0), 0.0),
             grass: (0.0, 0.0),
             surroundings: Ambience::default(),
+            crowd: Crowd::default(),
             ambient: 1.0,
             fx,
             master: 0.0,
@@ -778,6 +784,11 @@ impl Mixer {
         let (l, r) = self
             .surroundings
             .sample(&controls.ambience, &mut self.noise);
+        left += l;
+        right += r;
+
+        // The people who watch.
+        let (l, r) = self.crowd.sample(&controls.crowd, &mut self.noise);
         left += l;
         right += r;
 

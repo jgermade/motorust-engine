@@ -1843,6 +1843,7 @@ fn spawn_grandstand(
         Transform::from_xyz(point.x, base, point.y)
             .with_rotation(Quat::from_rotation_y(heading_of(toward))),
         Visibility::default(),
+        crate::sound::Watching::new(8.0 * grandstand.length),
         children![
             (
                 Mesh3d(assets.meshes.add(structure_mesh)),
