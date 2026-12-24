@@ -53,9 +53,41 @@ pub struct DustPuff {
     pub max_lifetime: f32,
     /// How wide it starts and how wide it ends up (m).
     pub size: (f32, f32),
+    /// How thick it is against a whole one (0..1).
+    pub thick: f32,
     pub puff: Puff,
     /// Its material now (see [`DustAssets::material`]).
     pub level: usize,
+}
+
+/// How much dust a wheel raises against what it does off a road, on bare
+/// earth: how many puffs, how wide they grow, how long they last, how fast
+/// they go up and how thick they are.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Raised {
+    rate: f32,
+    size: f32,
+    life: f32,
+    rise: f32,
+    thick: f32,
+}
+
+impl Raised {
+    /// What is raised on a circuit, a motocross one or not, on a road of
+    /// beaten earth (`trail`) or off it.
+    fn on(motocross: bool, trail: bool) -> Self {
+        match (motocross, trail) {
+            (true, _) => MOTOCROSS,
+            (_, true) => TRAIL,
+            _ => Self {
+                rate: 1.0,
+                size: 1.0,
+                life: 1.0,
+                rise: 1.0,
+                thick: 1.0,
+            },
+        }
+    }
 }
 
 /// How many steps of transparency the dust fades through: one shared
@@ -69,9 +101,23 @@ const DUST_RATE: f32 = 0.85;
 /// long-lived against those off the road: the whole field raises it all lap
 /// long, and as thick as off the road it hid the way ahead from whoever
 /// came behind, and their own bike from them.
-const TRAIL_RATE: f32 = 0.6;
-const TRAIL_SIZE: f32 = 0.55;
-const TRAIL_LIFE: f32 = 0.5;
+const TRAIL: Raised = Raised {
+    rate: 0.6,
+    size: 0.55,
+    life: 0.5,
+    rise: 1.0,
+    thick: 1.0,
+};
+/// And on a motocross track, on its road and off it: a thin haze about the
+/// wheels, no higher than the rider's knees, for its earth is watered before
+/// a race.
+const MOTOCROSS: Raised = Raised {
+    rate: 0.55,
+    size: 0.45,
+    life: 0.5,
+    rise: 0.4,
+    thick: 0.65,
+};
 /// How much of the bike's speed the air in its wake carries the dust along
 /// at first, at least.
 const DUST_CARRY: f32 = 0.45;
@@ -442,14 +488,16 @@ pub fn kick_up_grass(
 
     // What a bike raises off the water: off lava, sparks; off
     // clouds, wisps.
-    let over = match circuit {
-        (Some(circuits), Some(current)) => match circuits.get(*current).scenery.water {
-            Water::Lava => Puff::Sparks,
-            Water::Clouds => Puff::Wisp,
-            _ => Puff::Spray,
-        },
+    let circuit = match &circuit {
+        (Some(circuits), Some(current)) => Some(circuits.get(**current)),
+        _ => None,
+    };
+    let over = match circuit.map(|circuit| circuit.scenery.water) {
+        Some(Water::Lava) => Puff::Sparks,
+        Some(Water::Clouds) => Puff::Wisp,
         _ => Puff::Spray,
     };
+    let motocross = circuit.is_some_and(|circuit| circuit.motocross);
 
     for (state, mut kickup) in &mut bikes {
         if !state.grounded || state.speed < 2.0 || state.ride.is_some() {
@@ -462,7 +510,10 @@ pub fn kick_up_grass(
         if let Surface::Dirt(dust) | Surface::Trail(dust) = surface {
             raise_dust(
                 state,
-                (dust, matches!(surface, Surface::Trail(_))),
+                (
+                    dust,
+                    Raised::on(motocross, matches!(surface, Surface::Trail(_))),
+                ),
                 &mut kickup,
                 dt,
                 &mut random,
@@ -555,23 +606,18 @@ pub fn kick_up_grass(
 }
 
 /// Raises puffs of `dust` behind a bike riding over dirt: more and wider
-/// the faster it goes, mostly from the rear wheel; fewer and smaller on a
-/// road of it (`trail`).
+/// the faster it goes, mostly from the rear wheel; as much of it as `raised`
+/// says.
 fn raise_dust(
     state: &BikeState,
-    (dust, trail): (Dust, bool),
+    (dust, raised): (Dust, Raised),
     kickup: &mut GrassKickup,
     dt: f32,
     random: &mut impl FnMut() -> f32,
     assets: &DustAssets,
     commands: &mut Commands,
 ) {
-    let (rate, wide, life) = if trail {
-        (TRAIL_RATE, TRAIL_SIZE, TRAIL_LIFE)
-    } else {
-        (1.0, 1.0, 1.0)
-    };
-    kickup.accumulator += state.speed * DUST_RATE * rate * dt;
+    kickup.accumulator += state.speed * DUST_RATE * raised.rate * dt;
     let ahead = forward(state.heading);
     let ahead_3d = Vec3::new(ahead.x, 0.0, ahead.y);
     let right_3d = Vec3::new(-ahead.y, 0.0, ahead.x);
@@ -585,9 +631,9 @@ fn raise_dust(
         // hanging behind it, billowing up and out.
         let carried = state.speed * (DUST_CARRY + 0.15 * random()) * if rear { 1.0 } else { 0.7 };
         let velocity = ahead_3d * carried
-            + Vec3::Y * (0.8 + 1.4 * random())
+            + Vec3::Y * (0.8 + 1.4 * random()) * raised.rise
             + right_3d * (random() - 0.5) * (1.5 + state.speed * 0.08);
-        let grown = (1.6 + state.speed * 0.05) * (0.8 + 0.5 * random()) * wide;
+        let grown = (1.6 + state.speed * 0.05) * (0.8 + 0.5 * random()) * raised.size;
         let start = 0.5 + 0.25 * random();
         commands.spawn((
             Mesh3d(assets.mesh.clone()),
@@ -601,8 +647,9 @@ fn raise_dust(
                 velocity,
                 spin: (random() - 0.5) * 1.5,
                 lifetime: 0.0,
-                max_lifetime: (0.9 + 0.7 * random()) * life,
+                max_lifetime: (0.9 + 0.7 * random()) * raised.life,
                 size: (start, grown),
+                thick: raised.thick,
                 puff: Puff::Dust(dust),
                 level: DUST_LEVELS - 1,
             },
@@ -666,6 +713,7 @@ fn raise_spray(
                 lifetime: 0.0,
                 max_lifetime: 0.3 + 0.25 * random(),
                 size: (start, size * (0.35 + 0.5 * random())),
+                thick: 1.0,
                 puff,
                 level: DUST_LEVELS - 1,
             },
@@ -722,7 +770,7 @@ pub fn update_dust_puffs(
 
         let progress = puff.lifetime / puff.max_lifetime;
         transform.scale = Vec3::splat(puff_size(progress, puff.size));
-        let level = dust_level(puff_opacity(progress));
+        let level = dust_level(puff.thick * puff_opacity(progress));
         if level != puff.level {
             puff.level = level;
             material.0 = assets.material(puff.puff, level);
@@ -800,6 +848,19 @@ mod tests {
         assert_eq!(puff_size(0.0, size), 0.4);
         assert!(puff_size(0.3, size) > 1.0);
         assert!((puff_size(1.0, size) - 2.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_motocross_track_s_dust_is_thinner_and_lower_than_any_other() {
+        for trail in [false, true] {
+            let (motocross, other) = (Raised::on(true, trail), Raised::on(false, trail));
+            // In all, by how many there are, how wide and how thick.
+            let haze = |raised: Raised| raised.rate * raised.size.powi(2) * raised.thick;
+            assert!(haze(motocross) < 0.45 * haze(other));
+            assert!(motocross.rise < 0.5 * other.rise);
+            // Still there to be seen.
+            assert!(dust_level(motocross.thick) < DUST_LEVELS - 1);
+        }
     }
 
     #[test]
