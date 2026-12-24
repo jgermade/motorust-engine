@@ -1931,6 +1931,8 @@ pub mod tests {
             let ledges = circuit.layout.jumps.iter().filter(|jump| jump.ledge > 0.0);
             let ledge = ledges.map(|jump| jump.height + 2.0).fold(5.5, f32::max);
             let (highest, longest) = match (circuit.motocross, leaping) {
+                // (Off one, a mountain's brink, longer too.)
+                (true, _) if ledge > 6.0 => (ledge, 2.1),
                 (true, _) => (ledge, 1.7),
                 (_, true) => (21.0, 2.9),
                 _ if name == stepped => (3.5, 1.35),
