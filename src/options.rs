@@ -100,7 +100,7 @@ impl ListScroll {
     /// starts and how tall it is, as shares of the bar.
     fn thumb(self) -> Option<(f32, f32)> {
         (self.content > self.view + 0.5)
-            .then(|| (self.offset / self.content, self.view / self.content))
+            .then_some((self.offset / self.content, self.view / self.content))
     }
 }
 

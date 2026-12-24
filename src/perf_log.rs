@@ -296,7 +296,7 @@ fn memory() -> Option<f64> {
 /// The game's share of all the cores together (%), having had `cpu` s of
 /// CPU time over `wall` s on `cores` of them.
 fn cpu_share(cpu: f64, wall: f64, cores: usize) -> Option<f32> {
-    (wall > 0.0 && cores > 0).then(|| (cpu / wall / cores as f64 * 100.0) as f32)
+    (wall > 0.0 && cores > 0).then_some((cpu / wall / cores as f64 * 100.0) as f32)
 }
 
 /// The game's CPU time when a stretch began, to tell its share of the

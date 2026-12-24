@@ -348,7 +348,7 @@ pub fn extremes(turns: &[(usize, f32, f32)], averages: &[f32]) -> Option<((f32, 
         .iter()
         .filter_map(|&(setting, along, fps)| {
             let average = *averages.get(setting)?;
-            (average > 0.0).then(|| (along, fps / average - 1.0))
+            (average > 0.0).then_some((along, fps / average - 1.0))
         })
         .collect();
     let slowest = against.iter().copied().min_by(|a, b| a.1.total_cmp(&b.1))?;
@@ -645,7 +645,7 @@ impl Bench {
         );
         let mut lines = Vec::new();
         for ((scenario, summary), &(sum, over)) in tried.iter().zip(&summaries).zip(&self.cpu) {
-            let cpu = (over > 0.0).then(|| sum / over).or(fallback);
+            let cpu = (over > 0.0).then_some(sum / over).or(fallback);
             println!("    {:<22} {}", scenario.name, said(summary.as_ref(), cpu));
             lines.push(row(&self.circuits, scenario, summary.as_ref(), cpu));
             self.results.push((scenario.clone(), *summary, cpu));
