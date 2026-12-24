@@ -34,6 +34,10 @@ pub const SEA_LEVEL: f32 = -1.0;
 /// Hasta esta distancia de la línea central, el terreno es la prolongación de
 /// la carretera (incluido el arcén hasta los muros).
 const FLAT: f32 = WALL_DISTANCE + 1.5;
+/// How much further the ground lies level with a city's street (m, see
+/// [`Scenery::paved`]) than with another road, cut into a hill: under the
+/// buildings beside it.
+const STREET_SHELF: f32 = 19.0;
 /// How far from a road's middle the ground shaped by hand (see
 /// [`super::sculpt`]) is shaped all the way (m): from just past its walls,
 /// eased in, so that the road keeps its own ground beside it.
@@ -2168,8 +2172,13 @@ impl<'a> Shaper<'a> {
         // walls; round a tunnel through it, as steeply as the rock.
         let slopes = self.slopes(point);
         if slopes > 0.0 {
-            let from = FLAT + (4.0 + wide) * tunnel;
-            let to = (FLAT + SLOPE_REACH).lerp(FLAT + 8.0 + wide, tunnel);
+            // Along a city's street, only past the buildings beside it.
+            let street = STREET_SHELF
+                * (self.scenery.paved.iter())
+                    .map(|street| span(street.from, street.to).weight(along, self.lap, 25.0))
+                    .fold(0.0, f32::max);
+            let from = FLAT + street + (4.0 + wide) * tunnel;
+            let to = (FLAT + street + SLOPE_REACH).lerp(FLAT + 8.0 + wide, tunnel);
             let side = road.lerp(self.natural(point) + slopes, smoothstep(from, to, distance));
             land = land.lerp(side, smoothstep(0.0, 10.0, slopes));
         }
@@ -3542,8 +3551,14 @@ pub mod tests {
             // Next to the rock faces, the earth comes in before the walls;
             // indoors, on a flat floor, there is none.
             // Nor on a circuit with no rock by its roads (one all on
-            // bridges), or with its walls well short of it (a narrow one).
-            let no_rock = circuit.scenery.cuttings.is_empty() && circuit.scenery.massifs.is_empty()
+            // bridges, or among smooth hills), or with its walls well short
+            // of it (a narrow one).
+            let by_the_road = |massif: &crate::world::scenery::Massif| {
+                !massif.climbed
+                    && track.distance_to_centerline(massif.center) < massif.radius + WALL_DISTANCE
+            };
+            let no_rock = circuit.scenery.cuttings.is_empty()
+                && !circuit.scenery.massifs.iter().any(by_the_road)
                 || track.wall() < track.half_width() + 1.0 && track.wall() < WALL_DISTANCE
                 // (Nor where they stand farther off than most, the rock is
                 // past them: see `Shaper::past_walls`.)

@@ -494,6 +494,12 @@ pub enum BridgeStyle {
     /// A staging's slim dark deck, between barriers as a skyway's, and
     /// nothing under it: what holds it up is a theme's.
     Staging,
+    /// A concrete deck between concrete barriers, with nothing under it nor
+    /// over it: what carries it is a theme's (a suspension bridge's towers
+    /// and cables).
+    Deck,
+    /// An elevated motorway: the same deck, on pairs of concrete pillars.
+    Viaduct,
     /// No bridge at all: the water itself, for bikes that hover, the lap a
     /// little over it, between rows of buoys joined by a line of light, with
     /// a beacon every so often (see `super::afloat`). The bikes raise spray
@@ -738,6 +744,12 @@ pub struct Scenery {
     pub gantries: &'static [Gantry],
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub billboards: &'static [Billboard],
+    /// Stretches where the ground between the lap's asphalt and its walls is
+    /// paved, as a city's street: as firm as the road, and no grass on it.
+    /// On a hill the road climbs, the ground there is level with the street
+    /// as far as under the buildings beside it.
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub paved: &'static [Span],
     /// Farolas, cada `every` metros.
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub lamps: &'static [Row],

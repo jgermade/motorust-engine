@@ -1,7 +1,7 @@
 //! What the ground between the asphalt and the walls of each road is made
 //! of (see [`Track::set_shoulders`]): the concrete walkways of the tunnels,
-//! the decks of the bridges, the planks and gravel of a mine's excavation,
-//! and elsewhere the terrain drawn there: grass, sand or bare earth, or, on
+//! the decks of the bridges, a city's paved streets, the planks and gravel of
+//! a mine's excavation, and elsewhere the terrain drawn there: grass, sand or bare earth, or, on
 //! grass, the earth worn bare or the leaves fallen on it (see
 //! [`super::scenery::FlowerArea::Shoulders`]).
 
@@ -70,7 +70,8 @@ fn road_shoulders(
             let paved = skyway
                 || road == 0
                     && ((tunnel && !excavation)
-                        || scenery.bridges.iter().any(|bridge| in_span(&bridge.span)));
+                        || scenery.bridges.iter().any(|bridge| in_span(&bridge.span))
+                        || scenery.paved.iter().any(in_span));
             [1.0, -1.0].map(|side| {
                 if paved {
                     return Surface::Paved;
@@ -156,6 +157,44 @@ pub mod tests {
         let terrain = Terrain::new(&track, &circuit.scenery);
         let shoulders = track_shoulders(&track, &terrain, &circuit.scenery);
         (track, &circuit.scenery, shoulders)
+    }
+
+    #[test]
+    fn a_paved_street_is_paved_to_its_walls_and_nowhere_else() {
+        use super::super::scenery::span;
+        const TEXT: &str = "(coast: Inland(rivers: []), hills: 5.0,
+              greens: Countryside, grass_shade: 0.5,
+              curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)],
+              houses: (max: 0, paints: [], style: Cottage),
+              soil: Rock, sky: Mediterranean, water: Sea)";
+        let mut scenery =
+            crate::circuits::data::parse::<Scenery>("street.ron", TEXT).expect("it is a scenery");
+        let track = Track::new(&crate::testing::demo_circuit().layout);
+        let shoulders =
+            |scenery: &Scenery| track_shoulders(&track, &Terrain::new(&track, scenery), scenery);
+        let before = shoulders(&scenery);
+        // A stretch of it that is grass on both sides.
+        let green = (0..track.sample_count() - 12)
+            .find(|&k| (k..k + 12).all(|k| before[0][k] == [Surface::Grass; 2]))
+            .expect("some grass");
+        let step = track.step_length();
+        let street = span((green as f32 + 1.5) * step, (green as f32 + 9.5) * step);
+        scenery.paved = Box::leak(Box::new([street]));
+        let after = shoulders(&scenery);
+        for (k, sides) in after[0].iter().enumerate().skip(green).take(12) {
+            let paved = (green + 2..=green + 9).contains(&k);
+            let wanted = if paved {
+                Surface::Paved
+            } else {
+                Surface::Grass
+            };
+            assert_eq!(*sides, [wanted; 2], "{}", k - green);
+        }
+        // What is drawn of it: a strip on either side, from the asphalt's edge
+        // to the wall, over the ground.
+        let strips = super::super::structures::pavement(&track, &[green + 2, green + 3]);
+        let count = |mesh: &Mesh| mesh.count_vertices();
+        assert_eq!(count(&strips.build()), 8);
     }
 
     /// The surfaces beside the lap over a span, both sides.

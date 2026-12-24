@@ -1541,6 +1541,16 @@ pub mod tests {
     }
 
     pub fn jumps_on_the_track_are_short_on(circuits: &'static crate::circuits::Circuits) {
+        jumps_are_short_but_down_stepped_streets_on(circuits, "");
+    }
+
+    /// As [`jumps_on_the_track_are_short_on`], where the road circuit
+    /// `stepped` runs down the streets of a hilly city, level at each
+    /// crossing, that throw the bikes higher and further than any other road.
+    pub fn jumps_are_short_but_down_stepped_streets_on(
+        circuits: &'static crate::circuits::Circuits,
+        stepped: &str,
+    ) {
         for circuit in circuits.iter() {
             let track = Track::new(&circuit.layout);
             let tuning = BikeTuning::on(circuit);
@@ -1561,6 +1571,7 @@ pub mod tests {
             let (highest, longest) = match (circuit.motocross, leaping) {
                 (true, _) => (5.5, 1.7),
                 (_, true) => (18.0, 2.9),
+                _ if name == stepped => (3.5, 1.35),
                 _ => (1.3, 0.75),
             };
             // Long enough for a jump on two laps of the longest track, whose

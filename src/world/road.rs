@@ -1501,9 +1501,11 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             {
                 Some(WallStyle::Parapet)
             }
-            BridgeStyle::RedArches | BridgeStyle::Truss | BridgeStyle::Dam => {
-                Some(WallStyle::Concrete)
-            }
+            BridgeStyle::RedArches
+            | BridgeStyle::Truss
+            | BridgeStyle::Dam
+            | BridgeStyle::Deck
+            | BridgeStyle::Viaduct => Some(WallStyle::Concrete),
             BridgeStyle::Wooden | BridgeStyle::OldWooden => None,
             // A toy track's own borders.
             BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
@@ -3082,7 +3084,10 @@ pub mod tests {
                 let middle = span.from + span.length(lap) / 2.0;
                 let wall = wall_style(scenery, lap, middle, Side::Left);
                 match bridge.style {
-                    BridgeStyle::RedArches | BridgeStyle::Truss => {
+                    BridgeStyle::RedArches
+                    | BridgeStyle::Truss
+                    | BridgeStyle::Deck
+                    | BridgeStyle::Viaduct => {
                         assert_eq!(wall, Some(WallStyle::Concrete))
                     }
                     BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {

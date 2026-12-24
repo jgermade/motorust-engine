@@ -324,6 +324,17 @@ pub fn structure_pieces(
             pieces.push((mesh, material));
         }
     }
+    for street in scenery.paved.iter().filter(|street| wanted(street)) {
+        pieces.push((
+            pavement(track, &indices(track, *street, lap)).build(),
+            StandardMaterial {
+                base_color: Color::srgb(0.62, 0.61, 0.59),
+                base_color_texture: Some(textures.plaster.clone()),
+                perceptual_roughness: 0.92,
+                ..default()
+            },
+        ));
+    }
     if scenery.dams.iter().any(|dam| wanted(&dam.crest)) {
         pieces.extend(super::dam::dam_pieces(track, terrain, scenery, textures));
     }
@@ -437,6 +448,11 @@ pub fn structure_pieces(
                 concrete_deck(track, terrain, &indices, &[]).build(),
                 MeshBuilder::default().build(),
             ),
+            BridgeStyle::Deck => (
+                concrete_deck(track, terrain, &indices, &[]).build(),
+                MeshBuilder::default().build(),
+            ),
+            BridgeStyle::Viaduct => viaduct_meshes(track, terrain, &indices),
             _ => bridge_meshes(track, terrain, &indices),
         };
         pieces.push((
@@ -631,6 +647,30 @@ pub fn indices(track: &Track, span: Span, lap: f32) -> Vec<usize> {
     (0..=count)
         .map(|i| (first + i) % track.sample_count())
         .collect()
+}
+
+/// The paving either side of a city's street (see [`Scenery::paved`]), from
+/// the edge of the asphalt, or of its curbs, to the walls' feet, over what
+/// ground there is.
+pub(super) fn pavement(track: &Track, indices: &[usize]) -> MeshBuilder {
+    let mut mesh = MeshBuilder::default();
+    for pair in indices.windows(2) {
+        let (i, j) = (pair[0], pair[1]);
+        for side in [1.0, -1.0] {
+            let at = |k: usize, across: f32| {
+                let from = super::road::paved_edge(track, 0, k);
+                let lateral = side * from.lerp(track.wall_at(k) + 0.1, across);
+                let point = track.surface_point(k, lateral) + Vec3::Y * (SURFACE_Y + 0.02);
+                (point, Vec2::new(point.x, point.z) / 6.0)
+            };
+            mesh.quad(
+                [at(i, 0.0), at(j, 0.0), at(j, 1.0), at(i, 1.0)],
+                Vec3::Y,
+                Color::WHITE,
+            );
+        }
+    }
+    mesh
 }
 
 /// Las partes de un túnel, cada una con su material.
@@ -1279,6 +1319,8 @@ fn tunnel_rings(track: &Track, indices: &[usize]) -> Mesh {
 /// runs through, and how many points of the lap apart its pylons stand.
 const SKYWAY_DECK: Color = Color::srgb(0.82, 0.84, 0.87);
 const SKYWAY_PIER_EVERY: usize = 24;
+/// Every how many points of the lap a viaduct has a pair of pillars.
+const VIADUCT_PIER_EVERY: usize = 18;
 /// How high its masts rise over the deck (m), how many points of the lap
 /// ahead and behind their stays reach, and how bright the lamp under each
 /// beam is.
@@ -1385,6 +1427,17 @@ fn column(mesh: &mut MeshBuilder, at: Vec2, foot: f32, top: f32) {
             Color::WHITE,
         );
     }
+}
+
+/// An elevated motorway: its deck on pairs of pillars every so often, and
+/// nothing more (the second mesh is empty).
+fn viaduct_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, Mesh) {
+    let piers: Vec<usize> = (0..indices.len()).step_by(VIADUCT_PIER_EVERY).collect();
+    let pillars = clear_of_roads(track, track, indices, &piers);
+    (
+        concrete_deck(track, terrain, indices, &pillars).build(),
+        MeshBuilder::default().build(),
+    )
 }
 
 /// A skyway: its deck on pairs of pylons every so often, and nothing more
@@ -2169,10 +2222,11 @@ pub mod tests {
                     BridgeStyle::Truss => truss_bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Skyway => skyway_meshes(&track, &terrain, &indices),
                     BridgeStyle::Basalt => basalt_meshes(&track, &terrain, &indices),
-                    BridgeStyle::Staging => (
+                    BridgeStyle::Staging | BridgeStyle::Deck => (
                         concrete_deck(&track, &terrain, &indices, &[]).build(),
                         MeshBuilder::default().build(),
                     ),
+                    BridgeStyle::Viaduct => viaduct_meshes(&track, &terrain, &indices),
                     BridgeStyle::Rampart => (
                         rampart::deck(&track, &indices),
                         Mesh::from(Cuboid::default()),
