@@ -1346,7 +1346,16 @@ pub mod tests {
                     track.road_height(point)
                 };
                 let hill = (30.0 / track.step_length()) as usize;
+                // (Not off a ledge, where the road is not a hill but ends.)
+                let (jumps, lap) = (circuit.layout.jumps, track.lap_length());
+                let ends = |index: usize| {
+                    let along = index as f32 * track.step_length();
+                    jumps
+                        .iter()
+                        .any(|jump| jump.ledge > 0.0 && jump.height_at(along, lap) > 0.0)
+                };
                 let index = (0..track.sample_count())
+                    .filter(|&index| !(index..=index + 2 * hill).step_by(2).any(ends))
                     .min_by(|&a, &b| {
                         let drop = |index: usize| {
                             // (The least steep of its halves.)

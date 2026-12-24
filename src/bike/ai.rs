@@ -1759,6 +1759,7 @@ pub mod tests {
             down: 25.0,
             count: 1,
             every: 0.0,
+            ledge: 0.0,
         };
         let track = long_bends(&[jump]);
         let mut pulled = false;
@@ -1926,8 +1927,11 @@ pub mod tests {
             // (And bikes that hover, three times as fast, over those of a
             // lap that has them, off the lip of a frozen fall into the sea.)
             let leaping = circuit.hover && !circuit.layout.jumps.is_empty();
+            // (Off a ledge, its height and what they climb over it.)
+            let ledges = circuit.layout.jumps.iter().filter(|jump| jump.ledge > 0.0);
+            let ledge = ledges.map(|jump| jump.height + 2.0).fold(5.5, f32::max);
             let (highest, longest) = match (circuit.motocross, leaping) {
-                (true, _) => (5.5, 1.7),
+                (true, _) => (ledge, 1.7),
                 (_, true) => (21.0, 2.9),
                 _ if name == stepped => (3.5, 1.35),
                 _ => (1.4, 0.75),

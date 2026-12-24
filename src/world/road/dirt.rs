@@ -301,6 +301,7 @@ mod tests {
             down: 12.0,
             count: 1,
             every: 0.0,
+            ledge: 0.0,
         }]))
     }
 

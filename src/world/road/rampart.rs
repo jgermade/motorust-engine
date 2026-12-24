@@ -480,6 +480,7 @@ mod tests {
             down: 24.0,
             count: 1,
             every: 0.0,
+            ledge: 0.0,
         }]));
         let scenery = crate::testing::ramparts(&[(10.0, 250.0)]);
         let terrain = Terrain::new(&track, &scenery);

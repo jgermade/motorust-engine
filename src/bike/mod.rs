@@ -4391,6 +4391,7 @@ pub mod tests {
         down: 24.0,
         count: 1,
         every: 0.0,
+        ledge: 0.0,
     };
 
     #[test]

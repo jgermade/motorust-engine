@@ -833,6 +833,16 @@ pub mod tests {
                         // (Where it widens, at a fork or a curb's end, over the
                         // points either side.)
                         let near = index - 2..=index + 2;
+                        // (Nor across a ledge, where the road ends in the air.)
+                        let jumps = near.clone().map(|index| line.jump_at(index));
+                        let (low, high) = jumps.fold((f32::MAX, 0.0), |(low, high), jump| {
+                            (jump.min(low), jump.max(high))
+                        });
+                        let ledges = circuit.layout.jumps.iter().map(|jump| jump.ledge);
+                        let ledge = ledges.fold(0.0, f32::max);
+                        if ledge > 0.0 && high - low >= ledge {
+                            continue;
+                        }
                         let edges = (near.clone())
                             .map(|index| road_edges(&track, scenery, number, index))
                             .reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])
@@ -886,6 +896,7 @@ pub mod tests {
             down: 30.0,
             count: 1,
             every: 0.0,
+            ledge: 0.0,
         };
         let track = Track::new(&crate::testing::motocross_oval(&[table]));
         let scenery: &'static Scenery =

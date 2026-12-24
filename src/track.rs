@@ -136,6 +136,9 @@ pub struct Recharge {
 /// many alike one after the other, one every `every` metres from the start
 /// of one to the start of the next: a double, a triple, whoops.
 ///
+/// With a `ledge`, its way down is a brow, ever steeper, that ends in the air
+/// that much over the ground (m): the road falls away there.
+///
 /// The ground beside the road does not climb with it: the mound has flanks
 /// down to it (see `crate::world::road`).
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -151,6 +154,8 @@ pub struct Jump {
     pub count: usize,
     #[serde(default)]
     pub every: f32,
+    #[serde(default)]
+    pub ledge: f32,
 }
 
 /// A [`Jump`]'s `count` where a circuit's file leaves it out.
@@ -169,10 +174,14 @@ impl Jump {
     }
 
     /// How steep it is at its lip, the steepest it is going up, and just
-    /// past its top, going down (rise over run, both positive).
+    /// past its top, going down, or at its ledge (rise over run, both
+    /// positive).
     pub fn steepest(&self) -> (f32, f32) {
-        let at = |run: f32| RAMP_CURVE * self.height / run.max(1e-3);
-        (at(self.up), at(self.down))
+        let at = |rise: f32, run: f32| RAMP_CURVE * rise / run.max(1e-3);
+        (
+            at(self.height, self.up),
+            at(self.height - self.ledge, self.down),
+        )
     }
 
     /// How high it stands over the road `along` metres from the finish line
@@ -181,14 +190,20 @@ impl Jump {
         (0..self.count)
             .map(|k| {
                 let into = (along - self.along - k as f32 * self.every).rem_euclid(lap);
-                let share = if into < self.up {
-                    into / self.up
-                } else if into <= self.up + self.top {
-                    1.0
+                if into < self.up {
+                    return self.height * (into / self.up).powf(RAMP_CURVE);
+                }
+                let left = self.length() - into;
+                if into <= self.up + self.top {
+                    self.height
+                } else if left <= 0.0 {
+                    0.0
+                } else if self.ledge > 0.0 {
+                    let fallen = (1.0 - left / self.down).powf(RAMP_CURVE);
+                    self.height - (self.height - self.ledge) * fallen
                 } else {
-                    (self.length() - into).max(0.0) / self.down
-                };
-                self.height * share.powf(RAMP_CURVE)
+                    self.height * (left / self.down).powf(RAMP_CURVE)
+                }
             })
             .fold(0.0, f32::max)
     }
@@ -3569,6 +3584,7 @@ pub mod tests {
             down: 14.0,
             count: 2,
             every: 60.0,
+            ledge: 0.0,
         };
         let (plain, jumping) = (
             Track::new(&crate::testing::motocross_oval(&[])),
@@ -3603,6 +3619,26 @@ pub mod tests {
         )
         .unwrap();
         assert_eq!((read.count, read.top, read.length()), (1, 0.0, 10.0));
+    }
+
+    #[test]
+    fn a_jump_with_a_ledge_comes_down_ever_steeper_and_ends_in_the_air() {
+        let brow = Jump {
+            along: 80.0,
+            height: 10.0,
+            up: 60.0,
+            top: 0.0,
+            down: 20.0,
+            count: 1,
+            every: 0.0,
+            ledge: 4.0,
+        };
+        let height = |along: f32| brow.height_at(along, 1000.0);
+        assert_eq!((height(140.0), height(161.0)), (10.0, 0.0));
+        assert!((height(159.99) - 4.0).abs() < 0.01);
+        assert!(height(140.0) - height(145.0) < 0.5 * (height(154.0) - height(159.0)));
+        let end = (height(159.8) - height(159.9)) / 0.1;
+        assert!((end - brow.steepest().1).abs() < 0.01, "{end}");
     }
 
     #[test]
