@@ -566,6 +566,9 @@ pub struct BikeState {
     pub nitro: f32,
     /// Whether it is burning its nitro now (a beam of light trails it).
     pub burning: bool,
+    /// How long the wheelie, or the drift, has been held (s); let go,
+    /// how long since, below nought.
+    pub pulled: f32,
 }
 
 impl BikeState {
@@ -607,6 +610,7 @@ impl BikeState {
             kick: 0.0,
             nitro: 0.0,
             burning: false,
+            pulled: 0.0,
         }
     }
 
@@ -1343,6 +1347,11 @@ pub fn step(
         kick,
         nitro,
         burning,
+        pulled: if input.wheelie > 0.0 {
+            state.pulled.max(0.0) + dt
+        } else {
+            state.pulled.min(0.0) - dt
+        },
         pitch: approach(state.pitch, target_pitch, PITCH_RESPONSE, dt),
         accel,
         chassis,

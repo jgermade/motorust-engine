@@ -7,7 +7,9 @@
 //! round their loops, flat out, keeping to their line across the running
 //! surface; a rival pushed onto a branch it does not take follows it too,
 //! back to the lap. Where the road splits without a loop, each rival rides
-//! the branch on the side of its lane, or the lap.
+//! the branch on the side of its lane, or the lap. Hover bikes' rivals drift
+//! the long bends, the better they are the more of them, and those on wheels
+//! pull wheelies on the straights, the longer the better they are.
 
 use bevy::prelude::*;
 
@@ -201,6 +203,15 @@ impl Waypoint {
             Waypoint::Road(road, index) => {
                 track.road(road).smoothed_curvature(index, CURVATURE_WINDOW)
             }
+            Waypoint::Into(..) => 0.0,
+        }
+    }
+
+    /// How the road bends here (1/m, positive to the left, see
+    /// [`Track::bend_beside`]).
+    fn bend(self, track: &Track) -> f32 {
+        match self {
+            Waypoint::Road(road, index) => track.road(road).bend_at(index),
             Waypoint::Into(..) => 0.0,
         }
     }
@@ -530,7 +541,8 @@ pub fn decide(
     let horizon = speed * speed / (2.0 * braking) + EXTRA_HORIZON;
     let ahead = ((LOOK_AHEAD_DISTANCE + speed * LOOK_AHEAD_TIME) / SAMPLE_SPACING).round() as usize;
     let steps = (horizon / SAMPLE_SPACING) as usize;
-    let way = Waypoint::ahead(track, state, rival, ahead.max(steps) + 1);
+    let far = ahead.max(steps).max(wheelie_reach(rival, state, tuning));
+    let way = Waypoint::ahead(track, state, rival, far + 1);
 
     // Dirección: persecución pura de un punto de su carril por delante. La
     // curvatura que lleva hasta él, dividida entre la máxima que permite la
@@ -555,10 +567,30 @@ pub fn decide(
     let max_curvature = (1.0 / tuning.min_turn_radius)
         .min(tuning.max_lateral_accel * held / speed.max(0.1).powi(2));
     let steer = (wanted_curvature / max_curvature).clamp(-1.0, 1.0);
+    let drifts = drifts(rival, limit, state, &way, held, track, tuning);
+    // Drifting, the slide turns the bike, and part of the turn is the road's
+    // own: the steering does the rest, as the physics has it.
+    let bend = way[0].bend(track);
+    let steer = if tuning.hover && steer * state.drift > 0.0 && bend * state.drift > 0.0 {
+        let tighter = max_curvature * (1.0 + super::DRIFT_TURN * state.sliding());
+        let led = super::DRIFT_FOLLOWS * state.sliding();
+        let round = bend.clamp(-tighter, tighter);
+        ((wanted_curvature - led * round) / ((1.0 - led) * tighter)).clamp(-1.0, 1.0)
+    } else {
+        steer
+    };
+    // With its front wheel in the air a bike hardly turns: it is steered
+    // that much more.
+    let steer = if !tuning.hover && state.chassis.wheelie > WHEELIE_LIFTED {
+        (steer / state.chassis.steering_grip()).clamp(-1.0, 1.0)
+    } else {
+        steer
+    };
 
     // Velocidad: la más baja que exijan las curvas de delante, contando con
     // que le dé tiempo a frenar hasta ellas.
-    let mut target_speed = (tuning.max_speed * rival.skill.min(1.0)).min(limit);
+    let cruise = tuning.max_speed * rival.skill.min(1.0);
+    let mut road_speed = limit;
     for (step, waypoint) in way.iter().enumerate().take(steps) {
         let curvature = waypoint.curvature(track);
         if curvature < 1e-4 {
@@ -570,19 +602,51 @@ pub fn decide(
         let held = 1.0 + (waypoint.grip(track).min(PLANNED_GRIP) - 1.0) * GRIP_SHARE;
         let corner_speed = (grip * held / curvature).sqrt();
         let distance = step as f32 * SAMPLE_SPACING;
-        target_speed = target_speed.min((corner_speed.powi(2) + 2.0 * braking * distance).sqrt());
+        road_speed = road_speed.min((corner_speed.powi(2) + 2.0 * braking * distance).sqrt());
     }
 
+    let target_speed = road_speed.min(cruise);
+    let wheelies = road_speed > cruise
+        && limit.is_infinite()
+        && wheelies(rival, line, steer, state, &way, track, tuning);
+    // What drives a hover bike on past the speed it keeps to (the nitro, a
+    // drift let go) is not braked away, only when the road asks for it.
+    let driven = tuning.hover;
+    let gas_to = if driven && state.boost > 0.0 || wheelies {
+        road_speed
+    } else {
+        target_speed
+    };
+    // (Nor what it gained in a wheelie.)
+    let gained = !tuning.hover && state.pulled > -WHEELIE_FADES;
+    let brake_to = if driven || gained {
+        road_speed
+    } else {
+        target_speed
+    };
+
+    // One that is not that good gives back sooner what it was driven on by.
+    let eases = if driven && state.boost <= 0.0 && speed > cruise + 1.0 {
+        RIVAL_EASES * (1.0 - skilled(rival))
+    } else {
+        0.0
+    };
+    // No nitro where its way forks: they are close to each other there.
+    let forks = way
+        .iter()
+        .any(|&point| !matches!(point, Waypoint::Road(0, _)));
+
     BikeInput {
-        throttle: ((target_speed - speed) / 2.0).clamp(0.0, 1.0),
-        brake: ((speed - target_speed - 1.0) / 3.0).clamp(0.0, 1.0),
+        throttle: ((gas_to - speed) / 2.0).clamp(0.0, 1.0),
+        brake: ((speed - brake_to - 1.0) / 3.0).clamp(eases, 1.0),
         steer,
         steer_direct: 0.0,
-        // Los rivales no hacen caballitos: van a por el tiempo. Nor do they
-        // drift; the nitro they get (on the stretches that fill it) they
-        // burn on a straight, flat out, with plenty of road ahead.
-        wheelie: 0.0,
-        nitro: if state.nitro > RIVAL_NITRO
+        // The nitro they get (drifting, and on the stretches that fill it)
+        // they burn on a straight, flat out, with plenty of road ahead.
+        wheelie: if drifts || wheelies { 1.0 } else { 0.0 },
+        nitro: if state.nitro > RIVAL_NITRO.0.lerp(RIVAL_NITRO.1, dares(rival))
+            && !(driven && forks)
+            && (!driven || speed < cruise * (1.0 + super::BOOST_TOP_SPEED * skilled(rival)) - 0.5)
             && steer.abs() < RIVAL_NITRO_STEER
             && target_speed >= tuning.max_speed * rival.skill.min(1.0) - 0.5
         {
@@ -599,9 +663,157 @@ pub fn decide(
     }
 }
 
-/// How much nitro a rival waits to have before it burns it, and how little
+/// A hover bike's rival drifts the bends that ask for this much of the grip
+/// it has or more (the first, and the second for the most daring), for as long still to come as this (s), for one of the
+/// first of these skills to one of the second: the better it is, the shorter
+/// the bends it drifts. It lets go when the bend asks for less than the last
+/// of these, this long before it gets there (s).
+const RIVAL_DRIFT_ASKS: (f32, f32) = (0.5, 0.4);
+const RIVAL_DRIFT_SKILLS: (f32, f32) = (0.9, 1.02);
+const RIVAL_DRIFT_TIMES: (f32, f32) = (2.4, 1.0);
+const RIVAL_DRIFT_ENDS: f32 = 0.35;
+const RIVAL_DRIFT_EASES: f32 = 0.15;
+/// And how much of the brakes one of the first of those skills uses to get
+/// back to its own pace.
+const RIVAL_EASES: f32 = 0.2;
+
+/// The wheelies of a rival on wheels, on the straights: how long it holds one
+/// (s), for a skill of the first of these and of the second (the harder the
+/// race, the longer), from what speed (m/s), and with how much of the grip
+/// asked for, by the road and by its own steering, at most.
+const WHEELIE_SKILLS: (f32, f32) = (0.8, 1.07);
+const WHEELIE_TIMES: (f32, f32) = (1.1, 2.4);
+const WHEELIE_FROM: f32 = 30.0;
+const WHEELIE_ASKS: f32 = 0.14;
+/// How far off its line it may be to pull one, and to go on with it (m).
+const WHEELIE_OFF: (f32, f32) = (0.8, 1.5);
+/// How high its wheel is in one (rad, more than setting off lifts it), how
+/// long before a bend it has to be down (s), and how long what it gained in
+/// it lasts.
+const WHEELIE_LIFTED: f32 = 0.13;
+const WHEELIE_ENDS: f32 = 0.8;
+const WHEELIE_FADES: f32 = 3.0;
+/// How long it rides on both wheels between one and the next (s), and up to
+/// how much longer, each rival its own.
+const WHEELIE_RESTS: (f32, f32) = (4.0, 6.0);
+
+/// How long a rival holds a wheelie (s).
+fn wheelie_time(rival: &Rival) -> f32 {
+    let (from, to) = WHEELIE_SKILLS;
+    let share = ((rival.skill - from) / (to - from)).clamp(0.0, 1.0);
+    WHEELIE_TIMES.0.lerp(WHEELIE_TIMES.1, share)
+}
+
+/// How long a rival rides on both wheels from one wheelie to the next (s).
+fn wheelie_rest(rival: &Rival) -> f32 {
+    WHEELIE_RESTS.0 + WHEELIE_RESTS.1 * (rival.lane * 0.37 + rival.skill * 23.0).rem_euclid(1.0)
+}
+
+/// How far ahead a rival riding `state` has to look to pull a wheelie, or to
+/// go on with it (points of its way): nought if it is not about to.
+fn wheelie_reach(rival: &Rival, state: &BikeState, tuning: &BikeTuning) -> usize {
+    let resting = state.pulled <= 0.0 && -state.pulled < wheelie_rest(rival);
+    if tuning.hover || resting || state.speed < WHEELIE_FROM {
+        return 0;
+    }
+    let left = (wheelie_time(rival) - state.pulled.max(0.0)).max(0.0) + WHEELIE_ENDS;
+    (state.speed * left / SAMPLE_SPACING).ceil() as usize
+}
+
+/// Whether a rival on wheels riding `state` pulls a wheelie, or goes on with
+/// the one it is in: with the road clear, straight and with no jump for as
+/// long as it lasts and until its wheel is down. Not with a bike in its way,
+/// which [`decide`] sees to.
+fn wheelies(
+    rival: &Rival,
+    line: f32,
+    steer: f32,
+    state: &BikeState,
+    way: &[Waypoint],
+    track: &Track,
+    tuning: &BikeTuning,
+) -> bool {
+    let reach = wheelie_reach(rival, state, tuning);
+    if reach == 0 || state.pulled >= wheelie_time(rival) {
+        return false;
+    }
+    // On its line, not going over to it: the wheel up, it barely steers.
+    let off = (track.nearest_at(state.position, state.elevation).lateral - line).abs();
+    let (from, to) = WHEELIE_OFF;
+    if off > if state.pulled > 0.0 { to } else { from }
+        || (state.pulled <= 0.0
+            && (!state.grounded
+                || steer.abs() > WHEELIE_ASKS
+                // Nor passing somebody, or going back to its lane after it.
+                || (line - rival.lane).abs() > from))
+    {
+        return false;
+    }
+    way.iter().take(reach + 1).all(|&point| {
+        let clear = match point {
+            Waypoint::Road(0, index) => track.jump_at(index) <= 0.0,
+            Waypoint::Road(..) => true,
+            Waypoint::Into(..) => false,
+        };
+        clear
+            && point.curvature(track) * state.speed.powi(2)
+                < WHEELIE_ASKS * tuning.max_lateral_accel
+    })
+}
+
+/// How far a rival's skill is from the first of [`RIVAL_DRIFT_SKILLS`] to the
+/// second (0 to 1).
+fn skilled(rival: &Rival) -> f32 {
+    let (from, to) = RIVAL_DRIFT_SKILLS;
+    ((rival.skill - from) / (to - from)).clamp(0.0, 1.0)
+}
+
+/// How daring a rival is (0 to 1): past all its skill, as only very hard's
+/// best are.
+fn dares(rival: &Rival) -> f32 {
+    ((rival.skill - 1.0) / 0.07).clamp(0.0, 1.0)
+}
+
+/// Whether a rival riding `state` holds a drift: into a bend worth it, with
+/// nobody in its way, and until it ends.
+fn drifts(
+    rival: &Rival,
+    limit: f32,
+    state: &BikeState,
+    way: &[Waypoint],
+    held: f32,
+    track: &Track,
+    tuning: &BikeTuning,
+) -> bool {
+    if !tuning.hover {
+        return false;
+    }
+    // How much of its grip the bend `time` seconds on asks for, to which side.
+    let asks = |time: f32| {
+        let step = (state.speed.max(0.0) * time / SAMPLE_SPACING) as usize;
+        way[step.min(way.len() - 1)].bend(track) * state.speed.powi(2)
+            / (tuning.max_lateral_accel * held)
+    };
+    if state.charge > 0.0 || state.sliding() > 0.02 {
+        // (Off a jump in the middle of one, it is not let go in the air.)
+        let ahead = asks(RIVAL_DRIFT_EASES) * state.drift.signum();
+        return !state.grounded || ahead > RIVAL_DRIFT_ENDS;
+    }
+    if limit.is_finite() || !state.grounded {
+        return false;
+    }
+    let time = RIVAL_DRIFT_TIMES
+        .0
+        .lerp(RIVAL_DRIFT_TIMES.1, skilled(rival));
+    let least = RIVAL_DRIFT_ASKS.0.lerp(RIVAL_DRIFT_ASKS.1, dares(rival));
+    let side = asks(0.0).signum();
+    (0..=8).all(|k| asks(time * k as f32 / 8.0) * side > least)
+}
+
+/// How much nitro a rival waits to have before it burns it (the first, and the
+/// second for the most daring), and how little
 /// it may be steering then (a straight).
-const RIVAL_NITRO: f32 = 0.3;
+const RIVAL_NITRO: (f32, f32) = (0.3, 0.15);
 const RIVAL_NITRO_STEER: f32 = 0.1;
 
 /// How a rival riding round a loop as `ride` says at `speed` steers to get
@@ -712,13 +924,14 @@ pub mod tests {
             let points = checkpoints(&circuit.checkpoints(), lap);
             let times = checkpoint_times(circuit, 0.9, 1);
             assert_eq!(times.len(), points.len(), "{}", circuit.name);
-            // On very hard, a ride as good as its rivals'.
+            // On very hard, a ride as good as its rivals'. (With its drifts
+            // or its wheelies, which earn half a second more here and there.)
             let very_hard = checkpoint_times(circuit, Difficulty::VeryHard.rival_skill(0.9), 1);
             for (difficulty, earns) in [
-                (Difficulty::Medium, 1.0..5.0),
-                (Difficulty::Hard, 0.3..3.5),
-                (Difficulty::Easy, 2.5..9.0),
-                (Difficulty::VeryHard, 0.0..3.0),
+                (Difficulty::Medium, 1.0..5.6),
+                (Difficulty::Hard, 0.3..4.0),
+                (Difficulty::Easy, 2.5..9.5),
+                (Difficulty::VeryHard, 0.0..4.0),
             ] {
                 let times = if difficulty == Difficulty::VeryHard {
                     &very_hard
@@ -1420,6 +1633,151 @@ pub mod tests {
         );
     }
 
+    /// Two level straights of 600 m, a jump with these on it if any, and two
+    /// bends of 180 m of radius, between walls far apart.
+    fn long_bends(jumps: &[crate::track::Jump]) -> Track {
+        let end = |z: f32, turn: f32| {
+            (0..=6).map(move |k| {
+                let angle = turn + k as f32 * std::f32::consts::PI / 6.0;
+                Vec2::new(180.0 - 180.0 * angle.cos(), z - 180.0 * angle.sin())
+            })
+        };
+        let straight = |x: f32, from: f32, to: f32| {
+            (1..6).map(move |k| Vec2::new(x, from + (to - from) * k as f32 / 6.0))
+        };
+        let line: Vec<Vec2> = std::iter::once(Vec2::ZERO)
+            .chain(straight(0.0, 0.0, -600.0))
+            .chain(end(-600.0, 0.0))
+            .chain(straight(360.0, -600.0, 0.0))
+            .chain(end(0.0, std::f32::consts::PI).take(6))
+            .collect();
+        Track::new(&crate::track::Layout {
+            control_points: Vec::leak(line),
+            wall: 14.0,
+            ..crate::testing::motocross_oval(jumps)
+        })
+    }
+
+    /// A rival of this skill alone on `track` for `seconds`: each step of it,
+    /// with what it did.
+    fn rides(
+        track: &Track,
+        tuning: &BikeTuning,
+        skill: f32,
+        seconds: f32,
+    ) -> Vec<(BikeState, BikeInput)> {
+        let rival = Rival {
+            skill,
+            lane: 0.0,
+            loops: false,
+        };
+        let dt = 1.0 / 120.0;
+        let mut state = BikeState::parked_on(track, track.grid_pose(0, 0.0));
+        (0..(seconds / dt) as usize)
+            .map(|_| {
+                let input = decide(&rival, 0.0, f32::INFINITY, &state, track, tuning);
+                let (next, wall) = advance_hitting_walls(&state, &input, track, tuning, dt);
+                assert!(wall.is_none(), "{skill}: a wall");
+                state = next;
+                (state, input)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_hover_rival_drifts_a_long_bend_and_is_kicked_on_out_of_it() {
+        let track = long_bends(&[]);
+        let hover = BikeTuning::hovering();
+        for skill in [0.88, 0.95, 1.0] {
+            let ride = rides(&track, &hover, skill, 40.0);
+            let kicks = ride
+                .windows(2)
+                .filter(|w| w[1].0.kick > w[0].0.kick)
+                .count();
+            assert!(kicks >= 3, "{skill}: {kicks} drifts that paid");
+            // It keeps to its line in them.
+            let off = (ride.iter())
+                .map(|(state, _)| track.nearest(state.position).lateral.abs())
+                .fold(0.0, f32::max);
+            assert!(off < 6.0, "{skill}: {off} m off its line");
+            // What drives it on is not braked away.
+            for (state, input) in &ride {
+                assert!(
+                    state.boost <= 0.0 || input.brake < 0.5 || state.sliding() > 0.0,
+                    "{skill}: braking at {} m/s with a boost",
+                    state.speed
+                );
+            }
+        }
+        // The better it is, the more of its time it drifts.
+        let drifting = |skill: f32| {
+            (rides(&track, &hover, skill, 40.0).iter())
+                .filter(|(state, _)| state.sliding() > 0.1)
+                .count()
+        };
+        assert!(drifting(1.0) > drifting(0.88));
+    }
+
+    #[test]
+    fn a_rival_on_wheels_pulls_longer_wheelies_the_harder_the_race() {
+        let track = long_bends(&[]);
+        let tuning = BikeTuning::default();
+        let mut longest = 0.0;
+        for difficulty in [
+            Difficulty::Easy,
+            Difficulty::Medium,
+            Difficulty::Hard,
+            Difficulty::VeryHard,
+        ] {
+            let ride = rides(&track, &tuning, difficulty.rival_skill(0.92), 80.0);
+            let held = ride.iter().map(|(s, _)| s.pulled).fold(0.0, f32::max);
+            assert!(held > longest + 0.1, "{difficulty:?}: {held} s");
+            longest = held;
+            let highest = ride
+                .iter()
+                .map(|(s, _)| s.chassis.wheelie)
+                .fold(0.0, f32::max);
+            assert!(highest > 0.25, "{difficulty:?}: {highest} rad");
+            // Its wheel is down in the bends.
+            for (state, _) in &ride {
+                let here = track.nearest(state.position);
+                if track.bend_beside(&here).abs() > 0.8 / 180.0 {
+                    assert!(state.chassis.wheelie < 0.1, "{difficulty:?}: in a bend");
+                }
+            }
+        }
+        assert!((1.5..2.6).contains(&longest), "{longest} s");
+    }
+
+    #[test]
+    fn no_rival_pulls_a_wheelie_into_a_jump_nor_a_hover_bike_any() {
+        let jump = crate::track::Jump {
+            along: 420.0,
+            height: 2.0,
+            up: 20.0,
+            top: 0.0,
+            down: 25.0,
+            count: 1,
+            every: 0.0,
+        };
+        let track = long_bends(&[jump]);
+        let mut pulled = false;
+        for (state, input) in rides(&track, &BikeTuning::default(), 0.95, 80.0) {
+            let along = track.along(&track.nearest(state.position));
+            pulled |= input.wheelie > 0.0;
+            assert!(
+                input.wheelie == 0.0 || !(jump.along - 40.0..jump.along).contains(&along),
+                "at {along} m"
+            );
+        }
+        assert!(pulled, "on the other straight it does");
+        let hover = BikeTuning::hovering();
+        for (state, input) in rides(&track, &hover, 0.95, 20.0) {
+            let here = track.nearest(state.position);
+            assert!(input.wheelie == 0.0 || track.bend_beside(&here) != 0.0 || !state.grounded);
+        }
+    }
+
     /// The rivals of [`crate::bike::GRID`], as fast as `difficulty` asks,
     /// race a lap of `track` from the grid: they all get round, no more
     /// than `most_falls` falls, and nobody leaves the road. Those that take
@@ -1570,9 +1928,9 @@ pub mod tests {
             let leaping = circuit.hover && !circuit.layout.jumps.is_empty();
             let (highest, longest) = match (circuit.motocross, leaping) {
                 (true, _) => (5.5, 1.7),
-                (_, true) => (18.0, 2.9),
+                (_, true) => (21.0, 2.9),
                 _ if name == stepped => (3.5, 1.35),
-                _ => (1.3, 0.75),
+                _ => (1.4, 0.75),
             };
             // Long enough for a jump on two laps of the longest track, whose
             // only jump flat out may be on a single stretch.
@@ -1665,11 +2023,12 @@ pub mod tests {
                         let radius = 1.0 / track.smoothed_curvature(index, 6).abs().max(1e-6);
                         let along = index as f32 * track.step_length();
                         // (A motocross bike, as much slower, less so; nor one
-                        // that hovers over jumps, steered in the air.)
+                        // that hovers over jumps, steered in the air: with its
+                        // nitro it lands further on, into the bend.)
                         let leaping = circuit.hover && !circuit.layout.jumps.is_empty();
                         let straight = match (circuit.motocross, leaping) {
                             (true, _) => 70.0,
-                            (_, true) => 220.0,
+                            (_, true) => 190.0,
                             _ => 600.0,
                         };
                         assert!(
