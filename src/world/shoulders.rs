@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::afloat::is_afloat;
 use super::cavern::stone_at;
-use super::scenery::{BridgeStyle, FlowerKind, Scenery, Soil, Stone};
+use super::scenery::{BridgeStyle, FlowerKind, Paving, Scenery, Soil, Stone};
 use super::terrain::{Ground, Terrain};
 use crate::track::{CURB_WIDTH, Dust, Surface, Track};
 
@@ -67,15 +67,22 @@ fn road_shoulders(
             let skyway = road > 0
                 && line.apart_at(index) > 0.0
                 && (on(BridgeStyle::Skyway) || on(BridgeStyle::Water));
+            // Flagstones are laid from wall to wall, over whatever ground.
             let paved = skyway
+                || scenery.paving == Paving::Flagstones
                 || road == 0
                     && ((tunnel && !excavation)
                         || scenery.bridges.iter().any(|bridge| in_span(&bridge.span))
                         || scenery.paved.iter().any(in_span));
+            if paved {
+                return [Surface::Paved; 2];
+            }
+            // Beaten earth too: past where the road is said to end it looks no
+            // different, and it is as firm.
+            if let Paving::Dirt(dust) = scenery.paving {
+                return [Surface::Trail(dust); 2];
+            }
             [1.0, -1.0].map(|side| {
-                if paved {
-                    return Surface::Paved;
-                }
                 let from = line.half_width_at(index) + CURB_WIDTH;
                 let to = line.wall_at(index) - WALL_MARGIN;
                 let seen = LOOKS.map(|look| {
@@ -159,16 +166,63 @@ pub mod tests {
         (track, &circuit.scenery, shoulders)
     }
 
-    #[test]
-    fn a_paved_street_is_paved_to_its_walls_and_nowhere_else() {
-        use super::super::scenery::span;
+    /// The scenery of a street in the green.
+    fn street() -> Scenery {
         const TEXT: &str = "(coast: Inland(rivers: []), hills: 5.0,
               greens: Countryside, grass_shade: 0.5,
               curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)],
               houses: (max: 0, paints: [], style: Cottage),
               soil: Rock, sky: Mediterranean, water: Sea)";
-        let mut scenery =
-            crate::circuits::data::parse::<Scenery>("street.ron", TEXT).expect("it is a scenery");
+        crate::circuits::data::parse::<Scenery>("street.ron", TEXT).expect("it is a scenery")
+    }
+
+    #[test]
+    fn a_street_of_flagstones_is_paved_from_wall_to_wall() {
+        let track = Track::new(&crate::testing::demo_circuit().layout);
+        let grassy = |scenery: &Scenery| {
+            let shoulders = track_shoulders(&track, &Terrain::new(&track, scenery), scenery);
+            (shoulders.iter().flatten().flatten())
+                .filter(|surface| surface.is_rough())
+                .count()
+        };
+        let mut scenery = street();
+        assert!(grassy(&scenery) > 0);
+        scenery.paving = Paving::Flagstones;
+        assert_eq!(grassy(&scenery), 0);
+        scenery.paving = Paving::Dirt(Dust::Earth);
+        assert_eq!(grassy(&scenery), 0);
+    }
+
+    /// Where the road goes on to the walls, looking the same all the way, it
+    /// is as firm all the way: no strip of it slows a bike down unseen.
+    pub fn a_road_laid_to_its_walls_never_slows_a_bike_on(
+        circuits: &'static crate::circuits::Circuits,
+    ) {
+        for circuit in circuits.iter() {
+            let (_, scenery, shoulders) = shoulders_of(circuits, circuit.name);
+            let sides = || shoulders.iter().flatten().flatten();
+            let rough = sides().filter(|surface| surface.is_rough()).count();
+            println!(
+                "{}: {:?}, {} % of its sides slow a bike",
+                circuit.name,
+                scenery.paving,
+                100 * rough / sides().count()
+            );
+            if matches!(scenery.paving, Paving::Dirt(_) | Paving::Flagstones) {
+                assert_eq!(rough, 0, "{}", circuit.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_road_laid_to_its_walls_never_slows_a_bike() {
+        a_road_laid_to_its_walls_never_slows_a_bike_on(&crate::testing::DEMO);
+    }
+
+    #[test]
+    fn a_paved_street_is_paved_to_its_walls_and_nowhere_else() {
+        use super::super::scenery::span;
+        let mut scenery = street();
         let track = Track::new(&crate::testing::demo_circuit().layout);
         let shoulders =
             |scenery: &Scenery| track_shoulders(&track, &Terrain::new(&track, scenery), scenery);
