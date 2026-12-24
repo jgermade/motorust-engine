@@ -15,7 +15,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
 use super::petals;
@@ -38,11 +38,17 @@ const SEA_DRIFT: f32 = 2.2;
 /// over how many metres.
 const BANKS_FROM: f32 = 350.0;
 const BANKS_OVER: f32 = 1500.0;
-/// Its mesh: rings round the camera, each this many times as far out as the
-/// one before, from the first to the last (m), and how many sectors.
-const RINGS: (f32, f32) = (2.0, 5900.0);
-const RING_COUNT: usize = 160;
-const SECTORS: usize = 224;
+/// Its mesh: squares round the camera, one round another, each of squares
+/// twice as wide as the one inside it. How wide the first one's are (m), how
+/// many of them there are from the middle to an edge, and how many levels.
+const SEA_CELL: f32 = 1.0;
+const SEA_HALF: i32 = 48;
+const SEA_LEVELS: u32 = 8;
+
+/// How many bikes at once part the sea of clouds, and by how many points of
+/// the way each came the shader is told of it (see [`Partings`]).
+pub const PARTINGS: usize = 8;
+pub const PARTING_POINTS: usize = 16;
 
 /// A storm's body: how far from the road's middle its inside is (m), and how
 /// much it comes and goes; every how many metres along the road it is shaped,
@@ -98,6 +104,28 @@ const BOLT_CHANCE: f32 = 0.11;
 const BOLT_SEEN: f32 = 420.0;
 const BOLT_OUT: (f32, f32) = (22.0, 33.0);
 
+/// Where bikes have gone over the sea and parted its clouds (see
+/// `crate::bike::wake`), and they have not closed yet.
+#[derive(ShaderType, Clone, Copy, PartialEq, Debug)]
+pub struct Partings {
+    /// Of each bike's: xy: the middle of it (m); z: how far from there it
+    /// reaches (m); w: how many points it has (none: there is none).
+    pub round: [Vec4; PARTINGS],
+    /// Its points, from the bike back, each bike's after the other's: xy:
+    /// where (m); z: how far the clouds are parted to either side (m); w: how
+    /// deep (m).
+    pub points: [Vec4; PARTINGS * PARTING_POINTS],
+}
+
+impl Default for Partings {
+    fn default() -> Self {
+        Self {
+            round: [Vec4::ZERO; PARTINGS],
+            points: [Vec4::ZERO; PARTINGS * PARTING_POINTS],
+        }
+    }
+}
+
 /// How clouds look (see `clouds.wgsl`, `Clouds`).
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct CloudMaterial {
@@ -112,6 +140,9 @@ pub struct CloudMaterial {
     pub sea: Vec4,
     #[uniform(0)]
     pub lap: Vec4,
+    /// Of a sea: where bikes have parted it.
+    #[uniform(0)]
+    pub partings: Partings,
     /// Whether what is behind it shows through.
     pub sheer: bool,
 }
@@ -139,6 +170,7 @@ impl CloudMaterial {
             sun: palette.sun_direction().extend(0.0),
             sea: Vec4::new(SEA_LEVEL + SEA_TOP, SEA_DEEP, from, from + BANKS_OVER),
             lap: Vec4::new(middle.x, middle.y, 1.0, SEA_DRIFT),
+            partings: Partings::default(),
             sheer: false,
         }
     }
@@ -173,6 +205,7 @@ impl CloudMaterial {
             sun: sun.extend(0.0),
             sea: Vec4::new(long, kind, high - TOWER, high),
             lap: Vec4::new(0.0, 0.0, 0.0, 1.0),
+            partings: Partings::default(),
             sheer: matches!(part, Part::Veils | Part::Mist),
         }
     }
@@ -222,35 +255,71 @@ fn round(track: &Track) -> (Vec2, f32) {
     (middle, reach)
 }
 
-/// The sea's mesh, round the camera: rings ever farther apart.
+/// The sea's mesh, round the camera, ever coarser. The shader moves each
+/// level by whole squares of its own as the camera goes (`uv.x`, how wide they
+/// are; `uv.y`, how far out it goes), so that a vertex is always on a point of
+/// the world where it was, or on another: were they to go with the camera,
+/// each frame would heap the clouds up by other points of them, and they would
+/// flicker. A level and the next may be a square of the finer one off each
+/// other: a strip between them, two wide, takes it up.
 pub fn sea_mesh() -> Mesh {
-    let growth = (RINGS.1 / RINGS.0).powf(1.0 / (RING_COUNT - 1) as f32);
-    let mut positions = vec![[0.0, 0.0, 0.0]];
-    for ring in 0..RING_COUNT {
-        let radius = RINGS.0 * growth.powi(ring as i32);
-        // Each ring turned half a sector from the one before: no spokes.
-        let turn = 0.5 * (ring % 2) as f32;
-        for sector in 0..SECTORS {
-            let at = Vec2::from_angle((sector as f32 + turn) / SECTORS as f32 * TAU) * radius;
-            positions.push([at.x, 0.0, at.y]);
-        }
-    }
-    let at = |ring: usize, sector: usize| (1 + ring * SECTORS + sector % SECTORS) as u32;
-    let mut indices = Vec::new();
-    for sector in 0..SECTORS {
-        indices.extend([0, at(0, sector + 1), at(0, sector)]);
-        for ring in 1..RING_COUNT {
-            let (a, b) = (at(ring - 1, sector), at(ring - 1, sector + 1));
-            let (c, d) = (at(ring, sector), at(ring, sector + 1));
-            // Joined across the shorter way, which goes with the turn.
-            match ring % 2 {
-                1 => indices.extend([a, b, c, b, d, c]),
-                _ => indices.extend([a, b, d, a, d, c]),
+    let (mut positions, mut uvs) = (Vec::new(), Vec::new());
+    let mut levels = Vec::new();
+    let hole = SEA_HALF / 2;
+    for level in 0..SEA_LEVELS {
+        let cell = SEA_CELL * (1 << level) as f32;
+        let mut points = std::collections::HashMap::new();
+        for z in -SEA_HALF..=SEA_HALF {
+            for x in -SEA_HALF..=SEA_HALF {
+                if level > 0 && x.abs().max(z.abs()) <= hole {
+                    continue;
+                }
+                points.insert((x, z), positions.len() as u32);
+                positions.push([x as f32 * cell, 0.0, z as f32 * cell]);
+                uvs.push([cell, SEA_HALF as f32 * cell]);
             }
+        }
+        levels.push(points);
+    }
+    let mut indices: Vec<u32> = Vec::new();
+    for (level, points) in levels.iter().enumerate() {
+        // Every square cut the same way: a finer one's middle is on the cut.
+        for z in -SEA_HALF..SEA_HALF {
+            for x in -SEA_HALF..SEA_HALF {
+                let corners = [(x, z), (x + 1, z), (x + 1, z + 1), (x, z + 1)];
+                let [Some(a), Some(b), Some(c), Some(d)] =
+                    corners.map(|corner| points.get(&corner).copied())
+                else {
+                    continue;
+                };
+                indices.extend([a, c, b, a, d, c]);
+            }
+        }
+        // The strip to the level inside it, side by side.
+        let Some(finer) = level.checked_sub(1).map(|inside| &levels[inside]) else {
+            continue;
+        };
+        for quarter in 0..4 {
+            let turned = |(x, z): (i32, i32)| match quarter {
+                0 => (x, z),
+                1 => (-z, x),
+                2 => (-x, -z),
+                _ => (z, -x),
+            };
+            let near = |z: i32| finer[&turned((SEA_HALF, z))];
+            let far = |z: i32| points[&turned((hole + 1, z))];
+            for z in -hole..hole {
+                let (a, b, c) = (near(2 * z), near(2 * z + 1), near(2 * z + 2));
+                let (d, e) = (far(z), far(z + 1));
+                indices.extend([a, b, d, b, e, d, b, c, e]);
+            }
+            // And round its corner.
+            let (inner, corner) = (near(SEA_HALF), far(hole + 1));
+            let next = points[&turned((hole, hole + 1))];
+            indices.extend([inner, corner, far(hole), inner, next, corner]);
         }
     }
     let normals = vec![[0.0, 1.0, 0.0]; positions.len()];
-    let uvs = vec![[0.0, 0.0]; positions.len()];
     Mesh::new(
         PrimitiveTopology::TriangleList,
         RenderAssetUsages::RENDER_WORLD,
@@ -850,23 +919,60 @@ mod tests {
         }
     }
 
+    /// The sea's mesh as the shader lays it round a camera at `camera`.
+    fn laid(points: &[Vec3], cells: &[f32], camera: Vec2) -> Vec<Vec3> {
+        (points.iter().zip(cells))
+            .map(|(point, &cell)| {
+                let on = (camera / cell + 0.5).floor() * cell;
+                point + Vec3::new(on.x, 0.0, on.y)
+            })
+            .collect()
+    }
+
     #[test]
-    fn the_sea_of_clouds_is_fine_by_the_camera_and_reaches_the_horizon_facing_up() {
+    fn the_sea_of_clouds_stays_where_it_is_as_the_camera_goes_and_has_no_gap() {
         let mesh = sea_mesh();
         let points = positions(&mesh);
-        let far = points.iter().map(|p| p.length()).fold(0.0, f32::max);
-        assert!((far - RINGS.1).abs() < 5.0, "{far}");
+        let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0)
+        else {
+            panic!("it says how wide its squares are");
+        };
+        let cells: Vec<f32> = uvs.iter().map(|uv| uv[0]).collect();
         let Some(Indices::U32(indices)) = mesh.indices() else {
             panic!("it has indices");
         };
-        assert!(indices.len() / 3 < 90_000, "{}", indices.len() / 3);
-        for triangle in indices.chunks(3) {
-            let [a, b, c] = [0, 1, 2].map(|k| points[triangle[k] as usize]);
-            assert!((b - a).cross(c - a).y > 0.0, "{a} {b} {c}");
-            // Fine enough for its puffs out to where they are small to see.
-            let out = a.length().max(b.length()).max(c.length());
-            let edge = a.distance(b).max(b.distance(c)).max(c.distance(a));
-            assert!(edge < 1.0 + 2.0 + 0.09 * out, "{edge} m at {out}");
+        assert!(indices.len() / 3 < 125_000, "{}", indices.len() / 3);
+        for camera in [
+            Vec2::ZERO,
+            Vec2::new(1.1, -0.9),
+            Vec2::new(517.3, -1260.8),
+            Vec2::new(-1999.0, 63.0),
+            Vec2::new(33.0, 31.0),
+        ] {
+            let laid = laid(&points, &cells, camera);
+            let mut whole = 0.0;
+            for triangle in indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| laid[triangle[k] as usize]);
+                let up = (b - a).cross(c - a).y / 2.0;
+                assert!(up > 0.0, "turned over: {a} {b} {c}");
+                whole += up as f64;
+                // Fine enough for its puffs out to where they are small to see.
+                let middle = (a + b + c) / 3.0 - Vec3::new(camera.x, 0.0, camera.y);
+                let edge = a.distance(b).max(b.distance(c)).max(c.distance(a));
+                let out = middle.x.abs().max(middle.z.abs());
+                assert!(edge < 7.0 + 0.11 * out, "{edge} m at {out}");
+            }
+            // None turned over, and as much as its outline holds: it neither
+            // folds nor leaves a gap.
+            let side = 2.0 * SEA_CELL as f64 * SEA_HALF as f64 * (1 << (SEA_LEVELS - 1)) as f64;
+            assert!((whole / (side * side) - 1.0).abs() < 1e-4, "{whole}");
+        }
+        // Going on, a vertex stays or goes on by whole squares.
+        let (before, after) = (Vec2::new(812.4, 77.7), Vec2::new(814.9, 77.2));
+        let [before, after] = [before, after].map(|camera| laid(&points, &cells, camera));
+        for ((a, b), cell) in before.iter().zip(&after).zip(&cells) {
+            let squares = (*b - *a) / *cell;
+            assert!(squares.distance(squares.round()) < 1e-3, "{squares}");
         }
     }
 

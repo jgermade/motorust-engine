@@ -161,21 +161,21 @@ const DRIFT_OVER: f32 = 0.04;
 /// How much of its turn a bike drifting all out takes from the bend itself,
 /// the rest from the steering: the slide goes round with the road, and the
 /// steering, that much gentler, tightens it or opens it out.
-const DRIFT_FOLLOWS: f32 = 0.5;
+const DRIFT_FOLLOWS: f32 = 0.58;
 /// Drifting all out, how much tighter the bike turns flat out (a share of
 /// its grip);
-const DRIFT_TURN: f32 = 0.3;
+const DRIFT_TURN: f32 = 0.42;
 /// how much it is spared of what holding the steering at its limit costs
 /// (the engine's cut and the scrub, see [`CORNER_SCRUB`]);
 const DRIFT_SPARES: f32 = 0.7;
-/// and what sliding costs it instead (m/s²): a drift pays in a tight bend,
-/// not in a gentle one.
-const DRIFT_DRAG: f32 = 5.0;
+/// and what sliding costs it instead (m/s²): little, and what it charges
+/// (below) more than makes up for it.
+const DRIFT_DRAG: f32 = 2.5;
 /// A drift charges the nitro: the time spent sliding well (over
 /// [`DRIFT_CHARGING`] of all it can) adds up, to [`DRIFT_CHARGE`] seconds
 /// at most, and let go after [`DRIFT_CHARGED`] seconds or more it fills
-/// [`NITRO_PER_CHARGE`] of the tank for each; let go sooner, or lost in the
-/// air, it gives none.
+/// [`NITRO_PER_CHARGE`] of the tank for each, and kicks the bike on out of
+/// the bend (see [`KICK_ACCEL`]); let go sooner, it gives none.
 const DRIFT_CHARGING: f32 = 0.6;
 pub const DRIFT_CHARGE: f32 = 3.0;
 pub const DRIFT_CHARGED: f32 = 0.6;
@@ -190,9 +190,18 @@ const NITRO_PER_CHARGE: f32 = 0.12;
 const RECHARGE_RATE: f32 = 0.35;
 const NITRO_BURN: f32 = 0.25;
 const NITRO_TAIL: f32 = 0.15;
+/// The kick of a drift let go: how hard it drives the bike on (m/s²), for how
+/// long (s) for the shortest drift that charges and for the longest, and how
+/// long the boost that comes with it lasts after it (s).
+const KICK_ACCEL: f32 = 45.0;
+const KICK: (f32, f32) = (0.25, 0.8);
+const KICK_TAIL: f32 = 0.4;
 /// How long the boost a speed pad gives lasts after it (s).
 const PAD_BOOST: f32 = 0.9;
 const BOOST_TOP_SPEED: f32 = 0.11;
+/// How fast a hover bike loses what a boost took it over its top speed, once
+/// it is over (m/s²): little by little, for it to be worth having had.
+const BOOST_FADES: f32 = 8.0;
 
 /// What a motocross bike does best, against a road one (see
 /// [`BikeTuning::motocross`]): how fast it goes flat out (m/s, 180 km/h:
@@ -548,6 +557,9 @@ pub struct BikeState {
     /// still lasts (s).
     pub charge: f32,
     pub boost: f32,
+    /// How much longer the kick of a drift let go drives it on (s, see
+    /// [`KICK_ACCEL`]).
+    pub kick: f32,
     /// How much nitro a hover bike has (0 to 1, a full tank): filled by its
     /// drifts and on the stretches that fill it, burnt while the nitro is
     /// pressed, driving it on as a boost does.
@@ -592,6 +604,7 @@ impl BikeState {
             drift: 0.0,
             charge: 0.0,
             boost: 0.0,
+            kick: 0.0,
             nitro: 0.0,
             burning: false,
         }
@@ -1041,8 +1054,12 @@ pub fn step(
         * drive
         * (1.0 + state.chassis.wheelie_drive());
     let mut accel = power * tuning.engine_accel;
-    if state.boost > 0.0 {
-        accel += BOOST_ACCEL * contact;
+    // (What drives a bike that hovers on drives it in the air as well.)
+    let pushes = if tuning.hover { 1.0 } else { contact };
+    if state.kick > 0.0 {
+        accel += KICK_ACCEL * pushes;
+    } else if state.boost > 0.0 {
+        accel += BOOST_ACCEL * pushes;
     }
     // Freno: frena mientras avanza; parada (o casi), da marcha atrás.
     if state.speed > 0.5 {
@@ -1062,7 +1079,11 @@ pub fn step(
         resistance += tuning.engine_braking + tuning.engine_braking_per_speed * speed.abs();
     }
     if speed.abs() > top_speed {
-        resistance += tuning.overspeed_drag;
+        resistance += if tuning.hover && grass == 0.0 {
+            BOOST_FADES
+        } else {
+            tuning.overspeed_drag
+        };
     }
     // (Those speeds are a road bike's.)
     resistance += CORNER_SCRUB * at_limit * smoothstep(25.0, 60.0, tuning.geared(speed)) * contact;
@@ -1072,7 +1093,14 @@ pub fn step(
     if ground.booster > 0.0 && state.grounded {
         speed = speed.max(move_toward(speed, ground.booster, BOOSTER_ACCEL * dt));
     }
-    let speed = speed.clamp(-tuning.reverse_max_speed, top_speed.max(tuning.max_speed));
+    let fastest = top_speed.max(tuning.max_speed);
+    // (What a boost gave a hover bike is not taken from it all at once.)
+    let fastest = if tuning.hover {
+        fastest.max(state.speed)
+    } else {
+        fastest
+    };
+    let speed = speed.clamp(-tuning.reverse_max_speed, fastest);
     let accel = (speed - state.speed) / dt + GRAVITY * slope_sine * contact;
 
     // Giro: a poca velocidad lo limita el radio de giro; a mucha, el agarre.
@@ -1156,10 +1184,10 @@ pub fn step(
     };
     let drift = approach(state.drift, drift_target, drift_rate, dt);
     // Sliding well, the drift charges; let go (the button, not the bend
-    // alone) once charged, it turns into a boost; in the air it is lost.
-    let held = tuning.hover && input.wheelie > 0.0 && state.grounded;
+    // alone) once charged, it kicks the bike on, in the air as on the road.
+    let held = tuning.hover && input.wheelie > 0.0;
     let (charge, boost) = if held {
-        let charging = if state.sliding() > DRIFT_CHARGING {
+        let charging = if state.grounded && state.sliding() > DRIFT_CHARGING {
             dt
         } else {
             0.0
@@ -1171,19 +1199,31 @@ pub fn step(
     } else {
         (0.0, (state.boost - dt).max(0.0))
     };
+    let let_go = tuning.hover && !held && state.charge >= DRIFT_CHARGED;
+    let (kick, boost) = if let_go {
+        let long = (state.charge - DRIFT_CHARGED) / (DRIFT_CHARGE - DRIFT_CHARGED);
+        let kick = KICK.0.lerp(KICK.1, long);
+        (kick, boost.max(kick + KICK_TAIL))
+    } else if held {
+        // (Into another drift, what is left of it is over.)
+        (0.0, boost)
+    } else {
+        ((state.kick - dt).max(0.0), boost)
+    };
     // A drift let go once charged fills the nitro by as long as it was;
     // a stretch that fills it, as the bike rides it; the nitro pressed
     // burns it, driving the bike on as a boost does while there is any.
     let mut nitro = state.nitro;
     if tuning.hover {
-        if !held && state.charge >= DRIFT_CHARGED && state.grounded {
+        if let_go {
             nitro += NITRO_PER_CHARGE * state.charge;
         }
         if ground.recharge && state.grounded {
             nitro += RECHARGE_RATE * dt;
         }
     }
-    let burning = tuning.hover && input.nitro > 0.5 && state.nitro > 0.0 && state.grounded;
+    // (In the air too: these bikes fly.)
+    let burning = tuning.hover && input.nitro > 0.5 && state.nitro > 0.0;
     if burning {
         nitro -= NITRO_BURN * dt;
     }
@@ -1300,6 +1340,7 @@ pub fn step(
         drift,
         charge,
         boost,
+        kick,
         nitro,
         burning,
         pitch: approach(state.pitch, target_pitch, PITCH_RESPONSE, dt),
@@ -4657,7 +4698,7 @@ pub mod tests {
     #[test]
     fn drifting_turns_a_hover_bike_tighter_and_keeps_more_of_its_speed_at_full_lock() {
         let flat = Ground::flat(Surface::Asphalt);
-        let tuning = hovering();
+        let tuning = BikeTuning::hovering();
         let round = |wheelie: f32, steer: f32| {
             let input = BikeInput {
                 throttle: 1.0,
@@ -4666,7 +4707,7 @@ pub mod tests {
                 ..default()
             };
             let from = BikeState {
-                speed: 65.0,
+                speed: 130.0,
                 ..parked()
             };
             (0..(1.5 / DT) as usize).fold(from, |state, _| step(&state, &input, &flat, &tuning, DT))
@@ -4686,14 +4727,63 @@ pub mod tests {
             drifting.speed,
             gripping.speed
         );
-        // In a gentle bend it only costs: a drift is for the tight ones.
+        // In a gentle bend it only costs: it does not even charge.
         let (gentle, sliding) = (round(0.0, 0.3), round(1.0, 0.3));
         assert!(sliding.speed < gentle.speed - 1.0);
     }
 
     #[test]
+    fn a_bend_drifted_is_left_behind_sooner_than_one_gripped() {
+        let tuning = BikeTuning::hovering_over_jumps();
+        // Round a bend, steering as much as it asks for, and three seconds on
+        // from it: how far it gets for its time, and how fast it is a moment
+        // after the bend.
+        let ride = |radius: f32, speed: f32, turn: f32, wheelie: f32| {
+            let mut state = BikeState { speed, ..parked() };
+            let (mut time, mut far, mut steer) = (0.0, 0.0, 0.5f32);
+            let bend = Ground {
+                bend: 1.0 / radius,
+                ..Ground::flat(Surface::Asphalt)
+            };
+            while state.heading < turn && time < 8.0 {
+                let input = BikeInput {
+                    throttle: 1.0,
+                    steer,
+                    wheelie,
+                    ..default()
+                };
+                let next = step(&state, &input, &bend, &tuning, DT);
+                let short = state.speed / radius - (next.heading - state.heading) / DT;
+                steer = (steer + 6.0 * short * DT).clamp(0.0, 1.0);
+                state = next;
+                time += DT;
+                far += state.speed * DT;
+            }
+            let straight = Ground::flat(Surface::Asphalt);
+            let mut soon = 0.0;
+            for k in 0..(3.0 / DT) as usize {
+                state = step(&state, &full_throttle(), &straight, &tuning, DT);
+                far += state.speed * DT;
+                if k == (0.6 / DT) as usize {
+                    soon = state.speed;
+                }
+            }
+            (far / (time + 3.0), soon)
+        };
+        for (radius, speed, turn) in [(300.0, 145.0, 1.2), (170.0, 135.0, 1.6), (80.0, 100.0, 1.6)]
+        {
+            let gripped = ride(radius, speed, turn, 0.0);
+            let drifted = ride(radius, speed, turn, 1.0);
+            assert!(drifted.0 > 1.015 * gripped.0, "{drifted:?} {gripped:?}");
+            // A kick that is felt: 40 km/h and more over the other.
+            assert!(drifted.1 > gripped.1 + 11.0, "{drifted:?} {gripped:?}");
+            assert!(drifted.0 < 1.1 * gripped.0, "{drifted:?} {gripped:?}");
+        }
+    }
+
+    #[test]
     fn a_drift_goes_round_with_the_bend_and_the_steering_opens_it_or_tightens_it() {
-        let tuning = hovering();
+        let tuning = BikeTuning::hovering();
         // A wide bend to the left, at a hover bike's pace.
         let (radius, speed) = (240.0, 140.0);
         let bend = Ground {
@@ -4763,12 +4853,14 @@ pub mod tests {
         let long = ride(drifting, fast, 2.0);
         assert!(long.charge > 1.4 && long.charge < 2.0, "{}", long.charge);
         assert_eq!(ride(drifting, fast, 6.0).charge, DRIFT_CHARGE);
-        // Let go, the charge fills the nitro, more for the longer drift; no
-        // boost of its own.
+        // Let go, the charge fills the nitro and kicks the bike on, both the
+        // more for the longer drift.
         let let_go = |state: BikeState| step(&state, &full_throttle(), &flat, &tuning, DT);
-        assert_eq!(let_go(short).nitro, 0.0);
+        assert_eq!((let_go(short).nitro, let_go(short).kick), (0.0, 0.0));
         let filled = let_go(long);
-        assert_eq!((filled.charge, filled.boost), (0.0, 0.0));
+        assert_eq!(filled.charge, 0.0);
+        assert!(filled.kick > KICK.0 && filled.boost > filled.kick);
+        assert!(let_go(ride(drifting, fast, 6.0)).kick > filled.kick);
         assert!((filled.nitro - NITRO_PER_CHARGE * long.charge).abs() < 1e-4);
         assert!(let_go(ride(drifting, fast, 6.0)).nitro > filled.nitro);
         // A stretch that fills it, as the bike rides it.
@@ -4822,13 +4914,29 @@ pub mod tests {
         );
         assert!(pushed.speed <= tuning.max_speed * (1.0 + BOOST_TOP_SPEED) + 1e-3);
         assert_eq!(ride(full_throttle(), with_boost, 1.2).boost, 0.0);
-        // In the air the charge is lost; on wheels there is none.
+        // In the air it is kept, kicks as on the road, and the nitro burns and
+        // drives the bike on: it flies. On wheels there is none of it.
         let flying = BikeState {
             grounded: false,
             ..long
         };
-        let lost = step(&flying, &full_throttle(), &flat, &tuning, DT);
-        assert_eq!((lost.charge, lost.boost), (0.0, 0.0));
+        let held = step(&flying, &drifting, &flat, &tuning, DT);
+        assert_eq!(held.charge, long.charge);
+        assert_eq!(let_go(flying).kick, filled.kick);
+        let flying = BikeState {
+            nitro: 0.5,
+            charge: 0.0,
+            ..flying
+        };
+        let mut up = flying;
+        for _ in 0..30 {
+            // (Still in the air.)
+            up = BikeState {
+                grounded: false,
+                ..step(&up, &nitro, &flat, &tuning, DT)
+            };
+        }
+        assert!(up.burning && up.nitro < 0.5 && up.speed > flying.speed + 1.0);
         let wheels = (0..240).fold(fast, |state, _| {
             step(&state, &drifting, &flat, &BikeTuning::default(), DT)
         });

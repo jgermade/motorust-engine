@@ -489,7 +489,8 @@ fn place_sounds(
         params.rpm.set(engine.rpm * doppler);
         params.load.set(engine.load);
         params.hover.set(if hover { 1.0 } else { 0.0 });
-        params.boost.set(if state.burning { 1.0 } else { 0.0 });
+        let driven_on = state.burning || state.kick > 0.0;
+        params.boost.set(if driven_on { 1.0 } else { 0.0 });
         // Motocross bikes thump, one cylinder each.
         let single = tuning.as_deref().is_some_and(|tuning| tuning.motocross);
         params.single.set(if single { 1.0 } else { 0.0 });

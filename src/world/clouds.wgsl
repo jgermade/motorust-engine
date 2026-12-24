@@ -14,6 +14,15 @@
     view_transformations::position_world_to_clip,
 }
 
+// Where bikes have gone over the sea and parted its clouds (see `Partings`).
+struct Partings {
+    // Of each bike's: xy: the middle of it; z: how far it reaches (m); w: how
+    // many points it has.
+    round: array<vec4<f32>, 8>,
+    // xy: where; z: how far to either side; w: how deep (m).
+    points: array<vec4<f32>, 128>,
+}
+
 struct Clouds {
     // The colour of the clouds in the sun and in the shade (linear light).
     lit: vec4<f32>,
@@ -32,9 +41,13 @@ struct Clouds {
     // xy: the lap's middle; z: 1 for a sea, 0 for a mesh; w: how fast they
     // drift (m/s).
     lap: vec4<f32>,
+    partings: Partings,
 }
 
 @group(#{MATERIAL_BIND_GROUP}) @binding(0) var<uniform> clouds: Clouds;
+
+// Between which distances from the camera a parting is lost to sight (m).
+const PARTING_FADE: vec2<f32> = vec2(110.0, 260.0);
 
 // How wide the puffs are (m), and how much of the height is of each.
 const PUFFS: vec3<f32> = vec3(64.0, 21.0, 7.5);
@@ -57,9 +70,17 @@ fn sun_side(here: vec3<f32>) -> vec3<f32> {
     return vec3(-fold.y, 0.0, -fold.z);
 }
 
+// Two numbers from 0 to 1 for each square: with whole numbers, for the
+// vertices and the pixels to be told the same on every graphics card.
 fn hash2(p: vec2<f32>) -> vec2<f32> {
-    let q = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-    return fract(sin(q) * 43758.5453);
+    var v = bitcast<vec2<u32>>(vec2<i32>(p)) * 1664525u + 1013904223u;
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v ^= v >> vec2(16u);
+    v.x += v.y * 1664525u;
+    v.y += v.x * 1664525u;
+    v ^= v >> vec2(16u);
+    return vec2<f32>(v & vec2(0xffffffu)) / 16777216.0;
 }
 
 // Round heaps, one to each unit square, running softly into one another:
@@ -86,19 +107,39 @@ fn heaps(p: vec2<f32>) -> vec3<f32> {
 }
 
 // The heaps of all sizes at `p` (m): how high (0 to 1, about), and the slope
-// of it (a metre). How much there is of the small ones and the middling.
-fn billows(p: vec2<f32>, small: f32, middling: f32) -> vec3<f32> {
+// of it (a metre). How much there is of the small ones, the middling and the
+// big (`much`): where they are smoothed away, as high as on the average.
+fn billows(p: vec2<f32>, much: vec3<f32>) -> vec3<f32> {
     let t = globals.time * clouds.lap.w;
-    let a = heaps((p + vec2(1.0, 0.3) * t) / PUFFS.x);
-    let b = heaps((p + vec2(0.7, 0.75) * t) / PUFFS.y + 13.0);
-    // (Where the middling ones are smoothed away, as high as on the average.)
-    var sum = HEIGHTS.x * vec3(a.x, a.yz / PUFFS.x)
-        + HEIGHTS.y * mix(vec3(0.55, 0.0, 0.0), vec3(b.x, b.yz / PUFFS.y), middling);
-    if (small > 0.0) {
+    let flat = vec3(0.55, 0.0, 0.0);
+    var sum = flat * (HEIGHTS.x + HEIGHTS.y);
+    if (much.z > 0.0) {
+        let a = heaps((p + vec2(1.0, 0.3) * t) / PUFFS.x);
+        sum += much.z * HEIGHTS.x * (vec3(a.x, a.yz / PUFFS.x) - flat);
+    }
+    if (much.y > 0.0) {
+        let b = heaps((p + vec2(0.7, 0.75) * t) / PUFFS.y + 13.0);
+        sum += much.y * HEIGHTS.y * (vec3(b.x, b.yz / PUFFS.y) - flat);
+    }
+    if (much.x > 0.0) {
         let c = heaps((p + vec2(1.3, -0.2) * t) / PUFFS.z + 29.0);
-        sum += small * HEIGHTS.z * vec3(c.x, c.yz / PUFFS.z);
+        sum += much.x * HEIGHTS.z * vec3(c.x, c.yz / PUFFS.z);
     }
     return sum;
+}
+
+// How much of a pattern `wide` metres across is drawn where a pixel covers
+// `grain` metres of it: none where it would be finer than the pixels, and
+// flicker as the camera goes.
+fn shown(wide: f32, grain: f32) -> f32 {
+    return 1.0 - smoothstep(0.22, 0.62, grain / wide);
+}
+
+// How many metres of the sea a pixel covers, the long way, `far` from the
+// camera and `under` metres below it.
+fn grain_of(far: f32, under: f32) -> f32 {
+    let pixel = 2.0 / (view.clip_from_view[1][1] * view.viewport.w);
+    return far * pixel / clamp(abs(under) / max(far, 1.0), 0.09, 1.0);
 }
 
 // How much there is of the middling puffs, `far` from the camera.
@@ -122,18 +163,100 @@ fn from_mouth(along: f32) -> f32 {
     return min(along, clouds.sea.x - along);
 }
 
+// Whether a bike has gone by near `p`.
+fn near_a_parting(p: vec2<f32>) -> bool {
+    for (var bike = 0; bike < 8; bike++) {
+        let round = clouds.partings.round[bike];
+        if (round.w > 1.5 && distance(p, round.xy) < round.z) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// How much higher the sea is at `p` for the bikes gone by (m): much lower
+// along their way, where the clouds are parted, and a little higher either
+// side of it, where they have gone.
+fn parted(p: vec2<f32>) -> f32 {
+    // Its edges are torn.
+    let torn = 0.72 + 0.62 * heaps(p / 4.3 + 7.0).x;
+    var deepest = 0.0;
+    var height = 0.0;
+    for (var bike = 0; bike < 8; bike++) {
+        let round = clouds.partings.round[bike];
+        if (round.w < 1.5 || distance(p, round.xy) > round.z) {
+            continue;
+        }
+        for (var k = 0; k + 1 < i32(round.w); k++) {
+            let a = clouds.partings.points[bike * 16 + k];
+            let b = clouds.partings.points[bike * 16 + k + 1];
+            let way = b.xy - a.xy;
+            let on = clamp(dot(p - a.xy, way) / max(dot(way, way), 1e-4), 0.0, 1.0);
+            let at = mix(a, b, on);
+            let out = distance(p, at.xy) / max(at.z * torn, 0.05);
+            let deep = at.w * max(2.0 - out, 0.0);
+            if (deep > deepest) {
+                deepest = deep;
+                let lip = smoothstep(0.8, 1.15, out) * (1.0 - smoothstep(1.15, 2.0, out));
+                height = at.w * (0.26 * lip - 1.0 + smoothstep(0.3, 1.0, out));
+            }
+        }
+    }
+    return height;
+}
+
+// How high the sea is at `p`, `far` from the camera (m).
+fn sea_height(p: vec2<f32>, far: f32) -> f32 {
+    let much = vec3(1.0 - smoothstep(SMALL_FADE.x, SMALL_FADE.y, far), middling(far), 1.0);
+    let puff = billows(p, much).x;
+    return clouds.sea.x + clouds.sea.y * (puff - 1.0) + banks(p) * (0.6 + 0.6 * puff);
+}
+
 @vertex
 fn vertex(vertex: Vertex) -> VertexOutput {
     var out: VertexOutput;
     let world_from_local = mesh_functions::get_world_from_local(vertex.instance_index);
     var at = mesh_functions::mesh_position_local_to_world(
         world_from_local, vec4(vertex.position, 1.0));
+    // How much higher the sea is here for the bikes gone by (y), and the slope
+    // of that along x and z.
+    var parting = vec3(0.0);
     if (clouds.lap.z > 0.5) {
-        // The sea goes with each camera, and its heaps stay where they are.
-        let xz = vertex.position.xz + view.world_position.xz;
-        let far = length(vertex.position.xz);
-        let puff = billows(xz, 1.0 - smoothstep(SMALL_FADE.x, SMALL_FADE.y, far), middling(far)).x;
-        let y = clouds.sea.x + clouds.sea.y * (puff - 1.0) + banks(xz) * (0.6 + 0.6 * puff);
+        // The sea goes with each camera, by whole squares of its mesh: its
+        // vertices are always at the same points of the clouds.
+#ifdef VERTEX_UVS_A
+        let cell = vertex.uv.x;
+        let reach = vertex.uv.y;
+#else
+        let cell = 1.0;
+        let reach = 1.0;
+#endif
+        let eye = view.world_position.xz;
+        let xz = floor(eye / cell + 0.5) * cell + vertex.position.xz;
+        let off = abs(xz - eye);
+        let far = length(xz - eye);
+        var y = sea_height(xz, far);
+        // Towards its edge a level takes the shape of the next one, whose
+        // squares are twice as wide: a vertex that is not one of its own goes
+        // to the middle of the two it is between.
+        let coarser = smoothstep(0.62, 0.95, max(off.x, off.y) / reach);
+        let odd = abs(xz / cell - 2.0 * round(xz / cell / 2.0));
+        if (coarser > 0.0 && max(odd.x, odd.y) > 0.5) {
+            let to = round(odd) * cell;
+            let between = 0.5 * (sea_height(xz - to, far) + sea_height(xz + to, far));
+            y = mix(y, between, coarser);
+        }
+        // Where a bike has gone by, the clouds are parted.
+        let near = 1.0 - smoothstep(PARTING_FADE.x, PARTING_FADE.y, far);
+        if (near > 0.0 && near_a_parting(xz)) {
+            let step = 0.5 * cell;
+            let here = parted(xz);
+            let slope = vec2(
+                parted(xz + vec2(step, 0.0)) - parted(xz - vec2(step, 0.0)),
+                parted(xz + vec2(0.0, step)) - parted(xz - vec2(0.0, step))) / (2.0 * step);
+            y += near * here;
+            parting = near * vec3(slope.x, here, slope.y);
+        }
         at = vec4(xz.x, y, xz.y, 1.0);
     }
 #ifdef VERTEX_NORMALS
@@ -154,6 +277,9 @@ fn vertex(vertex: Vertex) -> VertexOutput {
 #ifdef VERTEX_NORMALS
     out.world_normal = mesh_functions::mesh_normal_local_to_world(
         vertex.normal, vertex.instance_index);
+    if (clouds.lap.z > 0.5) {
+        out.world_normal = parting;
+    }
 #endif
 #ifdef VERTEX_UVS_A
     out.uv = vertex.uv;
@@ -203,17 +329,27 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var normal: vec3<f32>;
     var high: f32;
     if (clouds.lap.z > 0.5) {
-        let puff = billows(here.xz, small, middling(far));
+        let grain = grain_of(far, away.y);
+        let puff = billows(here.xz, vec3(
+            small * shown(PUFFS.z, grain),
+            middling(far) * shown(PUFFS.y, grain),
+            shown(PUFFS.x, grain)));
         let out = smoothstep(clouds.sea.z, clouds.sea.w, distance(here.xz, clouds.lap.xy));
         let steep = clouds.sea.y * 1.5 + out * 60.0;
-        let own = normalize(vec3(-puff.y * steep, 1.0, -puff.z * steep));
+        var own = vec3(-puff.y * steep, 1.0, -puff.z * steep);
+        high = puff.x;
+#ifdef VERTEX_NORMALS
+        // (Where they are parted: its sides, and dark down in it.)
+        own -= vec3(in.world_normal.x, 0.0, in.world_normal.z);
+        high += 0.16 * in.world_normal.y;
+#endif
+        own = normalize(own);
         // (The far banks' own shape, under their puffs.)
         normal = normalize(own + 0.9 * out * flat);
-        high = puff.x;
     } else if (clouds.sea.y > 0.5) {
         // The puffs outside a storm: round, a little lumpy.
         let p = vec2(here.x + 0.7 * here.y, here.z - 0.6 * here.y);
-        let puff = billows(p, 0.0, 1.0);
+        let puff = billows(p, vec3(0.0, 1.0, 1.0));
         high = 0.35 + 0.65 * puff.x;
 #ifdef VERTEX_NORMALS
         var round = in.world_normal;
@@ -233,7 +369,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     } else {
 #ifdef VERTEX_UVS_A
         // (Its smallest puffs hardly show: many, they look like rock.)
-        let puff = billows(in.uv, 0.35 * small, 1.0);
+        let puff = billows(in.uv, vec3(0.35 * small, 1.0, 1.0));
         high = puff.x;
         // Its mouths are ragged: they end in puffs.
         if (from_mouth(in.uv.x) < 46.0 * (0.72 - high)) {
@@ -269,7 +405,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     var color = mix(clouds.shade.rgb, clouds.lit.rgb, light);
     if (clouds.lap.z > 0.5) {
         let swell = heaps((here.xz + vec2(1.0, 0.3) * globals.time * clouds.lap.w) / SWELL + 47.0).x;
-        color *= 1.0 - SWELL_SHADE * (1.0 - smoothstep(0.15, 0.7, swell));
+        let hollow = 1.0 - smoothstep(0.15, 0.7, swell);
+        color *= 1.0 - SWELL_SHADE * mix(0.3, hollow, shown(SWELL, grain_of(far, away.y)));
     }
     let outside = clouds.lap.z < 0.5 && clouds.sea.y > 0.5;
     if (outside) {
@@ -282,6 +419,13 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
             color = 0.3 * clouds.shade.rgb;
         }
     }
+#ifdef VERTEX_NORMALS
+    if (clouds.lap.z > 0.5) {
+        // Down where a bike has parted them, in their shade.
+        let down = clamp(-in.world_normal.y / 4.5, 0.0, 1.0);
+        color = mix(color, 0.5 * clouds.shade.rgb, 0.85 * down);
+    }
+#endif
     // Darker down between the puffs, whose light comes from above.
     color *= mix(mix(0.66, 0.8, soft), 1.06, smoothstep(0.1, 0.85, high));
     // Towards the sun, the light comes through their edges.
