@@ -170,6 +170,22 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     let away = here - view.world_position.xyz;
     let far = length(away);
     let small = 1.0 - smoothstep(SMALL_FADE.x, SMALL_FADE.y, far);
+    var alpha = 1.0;
+#ifdef VERTEX_UVS_A
+    // Mist: thick in the middle of its puff and torn at its edge. First of
+    // all, and nothing more where there is none of it: there are many sheets
+    // of it one behind another.
+    let is_mist = clouds.lap.z < 0.5 && clouds.sea.y > 2.5;
+    let mist_out = length(in.uv);
+    if (is_mist) {
+        let p = vec2(here.x + 0.5 * here.y, here.z - 0.8 * here.y);
+        alpha = smoothstep(1.0, 0.78, mist_out) * smoothstep(20.0, 60.0, far);
+        if (alpha > 0.0) {
+            let torn = heaps((p + globals.time * vec2(1.5, 0.6)) / 17.0).x;
+            alpha *= 0.95 * smoothstep(1.02, 0.5, mist_out + 0.75 * (0.5 - torn));
+        }
+    }
+#endif
     // The way the mesh faces, for the banks and the storm's body.
     let across = dpdx(here);
     let down = dpdy(here);
@@ -177,6 +193,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     if (dot(flat, away) > 0.0) {
         flat = -flat;
     }
+#ifdef VERTEX_UVS_A
+    // (After the derivatives, which are not to be taken past a discard.)
+    if (is_mist && alpha < 0.004) {
+        discard;
+    }
+#endif
 
     var normal: vec3<f32>;
     var high: f32;
@@ -288,17 +310,8 @@ fn fragment(in: VertexOutput, @builtin(front_facing) front: bool) -> @location(0
     pbr_input.world_position = in.world_position;
     pbr_input.material.flags = pbr_types::STANDARD_MATERIAL_FLAGS_FOG_ENABLED_BIT
         | pbr_types::STANDARD_MATERIAL_FLAGS_UNLIT_BIT;
-    var alpha = 1.0;
 #ifdef VERTEX_UVS_A
-    if (outside && clouds.sea.y > 2.5) {
-        // Mist: thick in the middle of its puff and torn at its edge.
-        let p = vec2(here.x + 0.5 * here.y, here.z - 0.8 * here.y);
-        let torn = heaps((p + globals.time * vec2(1.5, 0.6)) / 17.0).x;
-        let out = length(in.uv);
-        alpha = 0.95 * smoothstep(1.02, 0.5, out + 0.75 * (0.5 - torn));
-        alpha *= smoothstep(1.0, 0.78, out);
-        alpha *= smoothstep(20.0, 60.0, far);
-    } else if (outside && clouds.sea.y > 1.5) {
+    if (outside && clouds.sea.y > 1.5 && clouds.sea.y < 2.5) {
         // A veil: torn at its edge, and it parts as one comes to it.
         let p = in.uv * 58.0 + vec2(0.0, 40.0) + 0.3 * here.xz;
         let torn = heaps((p + globals.time * vec2(3.0, 1.0)) / 23.0).x;

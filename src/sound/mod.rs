@@ -16,6 +16,7 @@ pub mod music;
 #[cfg(any(target_arch = "wasm32", test))]
 mod output;
 mod synth;
+mod thruster;
 
 use std::sync::Arc;
 
@@ -63,6 +64,16 @@ const RIVAL_VOLUME: f32 = 0.7;
 /// Velocidad del sonido (m/s), para el efecto Doppler, y lo que tarda la
 /// velocidad de la cámara en seguir a la medida (s).
 const SOUND_SPEED: f32 = 343.0;
+/// How many times more than it would the note of a bike that hovers falls as
+/// it goes by: they race close to each other's speed, so it would hardly be
+/// heard, and that howl is half of what such a machine sounds like.
+const HOVER_PASSING: f32 = 2.5;
+/// How a bike that hovers revs, with no gears: how much of it is its speed
+/// and how much its throttle, how early in its speed it climbs (1: evenly),
+/// and how fast it follows, up and down (1/s).
+const THRUST: (f32, f32) = (0.84, 0.16);
+const THRUST_EARLY: f32 = 0.75;
+const SPOOL: (f32, f32) = (6.0, 3.5);
 const LISTENER_SMOOTHING: f32 = 0.25;
 /// Caída de velocidad que ya es un golpe (m/s²) y golpe más fuerte (m/s).
 const IMPACT_DECEL: f32 = 45.0;
@@ -284,6 +295,19 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// A bike that hovers, for `dt` seconds: no gears and no limiter, one
+    /// long climb with its speed, `share` of the most it does.
+    fn fly(&mut self, share: f32, throttle: f32, dt: f32) {
+        let throttle = throttle.clamp(0.0, 1.0);
+        let spin = THRUST.0 * share.abs().min(1.2).powf(THRUST_EARLY) + THRUST.1 * throttle;
+        let target = IDLE + (REDLINE - IDLE) * spin;
+        let follow = if target > self.rpm { SPOOL.0 } else { SPOOL.1 };
+        self.rpm += (target - self.rpm) * (1.0 - (-follow * dt).exp());
+        self.load = throttle;
+    }
+}
+
 /// Toda moto nueva lleva su motor.
 fn attach_engines(
     mut commands: Commands,
@@ -369,6 +393,10 @@ fn run_engines(
         } else {
             input.throttle
         };
+        if let Some(tuning) = tuning.as_deref().filter(|tuning| tuning.hover) {
+            engine.fly(state.speed / tuning.max_speed, throttle, dt);
+            continue;
+        }
         engine.run(
             tuning
                 .as_deref()
@@ -420,6 +448,8 @@ fn place_sounds(
         return;
     }
 
+    // Bikes that hover have a voice of their own; those on wheels, engines.
+    let hover = tuning.as_deref().is_some_and(|tuning| tuning.hover);
     // Cada moto, siempre con la misma voz: por orden de creación, no de
     // distancia, que cambia cuando dos motos se cruzan.
     let mut voices: Vec<_> = bikes.iter_mut().collect();
@@ -437,7 +467,7 @@ fn place_sounds(
         let offset = at - listener;
         let distance = offset.length().max(0.1);
         let direction = offset / distance;
-        let volume = (NEAR / distance).min(1.0) * if player { 1.0 } else { RIVAL_VOLUME };
+        let volume = (NEAR / distance).min(1.0) * if player || hover { 1.0 } else { RIVAL_VOLUME };
         let (left, right_gain) = pan(volume, direction.dot(right));
         params.left.set(left);
         params.right.set(right_gain);
@@ -449,13 +479,17 @@ fn place_sounds(
             let along = forward(state.heading) * state.speed;
             let velocity = Vec3::new(along.x, state.climb, along.y);
             let away = (velocity - listener_velocity).dot(direction);
-            (SOUND_SPEED / (SOUND_SPEED + away)).clamp(0.8, 1.25)
+            if hover {
+                let away = HOVER_PASSING * away;
+                (SOUND_SPEED / (SOUND_SPEED + away)).clamp(0.6, 1.6)
+            } else {
+                (SOUND_SPEED / (SOUND_SPEED + away)).clamp(0.8, 1.25)
+            }
         };
         params.rpm.set(engine.rpm * doppler);
         params.load.set(engine.load);
-        // Bikes that hover whine as turbines; those on wheels have engines.
-        let hover = tuning.as_deref().is_some_and(|tuning| tuning.hover);
         params.hover.set(if hover { 1.0 } else { 0.0 });
+        params.boost.set(if state.burning { 1.0 } else { 0.0 });
         // Motocross bikes thump, one cylinder each.
         let single = tuning.as_deref().is_some_and(|tuning| tuning.motocross);
         params.single.set(if single { 1.0 } else { 0.0 });
@@ -629,6 +663,24 @@ fn toggle_mute(
 #[cfg(any(test, feature = "testing"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_bike_that_hovers_climbs_in_one_go_with_no_gears_nor_limiter() {
+        let mut engine = Engine::default();
+        let dt = 1.0 / 60.0;
+        let mut last = engine.rpm;
+        for k in 0..600 {
+            engine.fly((k as f32 / 480.0).min(1.15), 1.0, dt);
+            assert!(engine.rpm >= last - 0.5, "it falls at {k}");
+            assert_eq!(engine.load, 1.0, "its gas is cut at {k}");
+            last = engine.rpm;
+        }
+        assert!(last > REDLINE, "the nitro takes it over the top: {last}");
+        for _ in 0..240 {
+            engine.fly(0.0, 0.0, dt);
+        }
+        assert!(engine.rpm < 1.1 * IDLE, "{}", engine.rpm);
+    }
 
     #[test]
     fn each_bike_is_heard_from_the_nearer_camera() {

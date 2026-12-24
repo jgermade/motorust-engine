@@ -162,7 +162,7 @@ impl Plugin for WorldPlugin {
                     landmarks::flow,
                     sky::drift_clouds,
                     aurora::drift_aurora,
-                    (sky::light_the_sky, clouds::storm).chain(),
+                    (sky::light_the_sky, clouds::storm, clouds::shelter).chain(),
                     portals::spin_portals,
                     prop_pack::turn_wheels,
                     petals::drift_petals,
@@ -1393,6 +1393,7 @@ fn build(
                     MeshMaterial3d(clouds),
                     NoFrustumCulling,
                     NotShadowCaster,
+                    clouds::CloudSea,
                 )),
                 _ => sea.insert((MeshMaterial3d(sea_water.cartoon.clone()), sea_water)),
             };

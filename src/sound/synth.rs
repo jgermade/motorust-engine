@@ -21,6 +21,7 @@ use bevy::prelude::*;
 
 use super::ambience::{Ambience, AmbienceParams};
 use super::crowd::{Crowd, CrowdParams};
+use super::thruster::{Push, Thruster};
 use crate::geometry::smoothstep;
 
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -84,9 +85,11 @@ pub struct EngineParams {
     pub load: Param,
     /// Levantamiento de la rueda delantera (caballito), de 0 a 1.
     pub wheelie: Param,
-    /// Whether it is a bike that hovers (1) or one with an engine (0): a
-    /// turbine's whine and the rush of its thrust, with no explosions.
+    /// Whether it is a bike that hovers (1) or one with an engine (0): see
+    /// [`super::thruster`].
     pub hover: Param,
+    /// How hard a bike that hovers burns its nitro (0 to 1).
+    pub boost: Param,
     /// Whether it is a motocross bike's single cylinder (1), a thump once
     /// every two turns, or four of them (0).
     pub single: Param,
@@ -235,7 +238,7 @@ impl BandPass {
         filter
     }
 
-    fn tune(&mut self, center: f32, q: f32) {
+    pub(super) fn tune(&mut self, center: f32, q: f32) {
         let w0 = TAU * center / SAMPLE_RATE as f32;
         let alpha = w0.sin() / (2.0 * q);
         let a0 = 1.0 + alpha;
@@ -292,8 +295,9 @@ struct EngineVoice {
     /// Petardeo al cortar gas: envolvente y su ruido filtrado.
     pop: f32,
     pop_tone: BandPass,
-    /// A bike that hovers: its turbine's (see [`Turbine`]).
-    turbine: Turbine,
+    /// A bike that hovers, and how hard it burns its nitro.
+    thruster: Thruster,
+    boost: f32,
 }
 
 impl Default for EngineVoice {
@@ -313,7 +317,8 @@ impl Default for EngineVoice {
             whine: 0.0,
             pop: 0.0,
             pop_tone: BandPass::tuned(900.0, 1.5),
-            turbine: Turbine::default(),
+            thruster: Thruster::default(),
+            boost: 0.0,
         }
     }
 }
@@ -338,7 +343,14 @@ impl EngineVoice {
         let load = self.load.clamp(0.0, 1.0);
         let wheelie = self.wheelie.clamp(0.0, 1.0);
         if params.hover.get() > 0.5 {
-            let out = self.turbine(load, wheelie, noise, dt);
+            self.boost += (params.boost.get() - self.boost) * smooth;
+            let push = Push {
+                spin: (self.rpm / REDLINE).clamp(0.0, 1.8),
+                load,
+                drift: wheelie,
+                boost: self.boost.clamp(0.0, 1.0),
+            };
+            let out = self.thruster.sample(push, noise);
             return (out * self.left, out * self.right);
         }
 
@@ -402,104 +414,6 @@ impl EngineVoice {
             * (1.0 + 0.28 * wheelie);
         let out = (out * drive).tanh() * loudness;
         (out * self.left, out * self.right)
-    }
-}
-
-/// A turbine's voice: its note from idling to flat out (Hz), sounded by two
-/// saws a little out of tune with each other (how far, as a share) with as
-/// many harmonics; the electric whine over it (how many times higher, the
-/// two notes of it); how fast the thrust throbs (Hz, idling and flat out);
-/// where the rumble and the roar of its thrust sound (Hz, and how narrow);
-/// what it is all darkened from (Hz, idling and flat out), and how loud it
-/// is over the whole.
-const NOTE: (f32, f32) = (52.0, 175.0);
-const DETUNE: f32 = 0.012;
-const HARMONICS: usize = 14;
-const WHINE_OVER: (f32, f32) = (4.0, 6.0);
-const THROB: (f32, f32) = (6.0, 13.0);
-const RUMBLE: (f32, f32) = (60.0, 0.7);
-const THRUST: (f32, f32) = (210.0, 0.6);
-const BLAST: (f32, f32) = (520.0, 0.8);
-const DARKEN: (f32, f32) = (700.0, 2200.0);
-const TURBINE_GAIN: f32 = 1.35;
-
-/// What a turbine keeps from one sample to the next.
-struct Turbine {
-    saws: [f32; 2],
-    sub: f32,
-    whine: [f32; 2],
-    throb: f32,
-    rumble: BandPass,
-    thrust: BandPass,
-    blast: BandPass,
-    /// The two passes it is darkened through.
-    dark: [f32; 2],
-}
-
-impl Default for Turbine {
-    fn default() -> Self {
-        Self {
-            saws: [0.0, 0.31],
-            sub: 0.0,
-            whine: [0.0, 0.5],
-            throb: 0.0,
-            rumble: BandPass::tuned(RUMBLE.0, RUMBLE.1),
-            thrust: BandPass::tuned(THRUST.0, THRUST.1),
-            blast: BandPass::tuned(BLAST.0, BLAST.1),
-            dark: [0.0; 2],
-        }
-    }
-}
-
-/// A saw wave at `phase` (0..1) with its first `harmonics` harmonics.
-fn saw(phase: f32, harmonics: usize) -> f32 {
-    (1..=harmonics)
-        .map(|n| (TAU * phase * n as f32).sin() / n as f32)
-        .sum::<f32>()
-}
-
-impl EngineVoice {
-    /// A bike that hovers, as a modern machine sounds: a rich, driven note
-    /// that climbs with its speed (two saws out of tune, beating, over a
-    /// sub an octave down), an electric whine over it, and under it all
-    /// the rumble and roar of its thrust, throbbing, the louder the harder
-    /// it pushes; drifting, a harsher blast. Darkened, as heard from
-    /// outside, and driven hard: powerful, never thin.
-    fn turbine(&mut self, load: f32, drift: f32, noise: &mut Noise, dt: f32) -> f32 {
-        let spin = (self.rpm / REDLINE).clamp(0.0, 1.1);
-        let turbine = &mut self.turbine;
-        let note = NOTE.0 + (NOTE.1 - NOTE.0) * spin;
-        for (k, phase) in turbine.saws.iter_mut().enumerate() {
-            let tune = 1.0 + DETUNE * (k as f32 - 0.5);
-            *phase = (*phase + note * tune * dt).fract();
-        }
-        turbine.sub = (turbine.sub + note * 0.5 * dt).fract();
-        for (k, phase) in turbine.whine.iter_mut().enumerate() {
-            let over = [WHINE_OVER.0, WHINE_OVER.1][k];
-            *phase = (*phase + note * over * dt).fract();
-        }
-        let throb_rate = THROB.0 + (THROB.1 - THROB.0) * spin;
-        turbine.throb = (turbine.throb + throb_rate * dt).fract();
-        let throb = 1.0 + 0.2 * (TAU * turbine.throb).sin();
-        let body = 0.5 * (saw(turbine.saws[0], HARMONICS) + saw(turbine.saws[1], HARMONICS));
-        let sub = (TAU * turbine.sub).sin();
-        let whine = 0.6 * (TAU * turbine.whine[0]).sin() + 0.4 * (TAU * turbine.whine[1]).sin();
-        let rumble = turbine.rumble.process(noise.next());
-        let thrust = turbine.thrust.process(noise.next());
-        let blast = turbine.blast.process(noise.next());
-        let out = 0.75 * body * (0.55 + 0.45 * load)
-            + 0.6 * sub
-            + 0.16 * whine * (0.35 + 0.65 * spin)
-            + 5.0 * rumble * (0.5 + 0.8 * load) * throb
-            + 3.5 * thrust * (0.3 + 0.9 * load) * throb
-            + 2.8 * drift * blast;
-        let out = (out * (1.4 + 0.8 * load)).tanh();
-        let cutoff = DARKEN.0 + (DARKEN.1 - DARKEN.0) * spin.min(1.0);
-        let keep = 1.0 - (-TAU * cutoff * dt).exp();
-        turbine.dark[0] += (out - turbine.dark[0]) * keep;
-        turbine.dark[1] += (turbine.dark[0] - turbine.dark[1]) * keep;
-        let loudness = (0.42 + 0.33 * load + 0.15 * spin) * (1.0 + 0.25 * drift);
-        TURBINE_GAIN * turbine.dark[1] * loudness
     }
 }
 
@@ -1046,19 +960,20 @@ mod tests {
             let bright = (changes / all.max(1e-12)).sqrt() / TAU * SAMPLE_RATE as f32;
             (all, bright)
         };
-        let (engine, engine_bright) = sound(0.0, 6000.0);
-        let (turbine, bright) = sound(1.0, 6000.0);
-        let (_, flat_out) = sound(1.0, REDLINE);
+        let (engine, _) = sound(0.0, 6000.0);
+        let (thruster, bright) = sound(1.0, 6000.0);
+        let (flat_out, brightest) = sound(1.0, REDLINE);
         eprintln!(
-            "engine {engine} {engine_bright} Hz; turbine {turbine} {bright} Hz, flat out {flat_out} Hz"
+            "engine {engine}; hover {thruster} {bright} Hz, flat out {flat_out} {brightest} Hz"
         );
-        // Heard well: louder than an engine.
-        assert!(turbine > 1.2 * engine, "{turbine} {engine}");
-        // Deeper than an engine, even flat out: no scooter's buzz.
-        assert!(bright < 0.8 * engine_bright, "{bright} {engine_bright}");
-        assert!(flat_out < 800.0, "{flat_out} Hz");
+        // Heard well: as loud as an engine.
+        assert!(thruster > 0.8 * engine, "{thruster} {engine}");
+        assert!(flat_out > sound(0.0, REDLINE).0, "{flat_out}");
+        // It screams when it is flat out, but it is never a thin buzz.
+        assert!(brightest > 1.2 * bright, "{bright} {brightest}");
+        assert!(brightest < 2600.0, "{brightest} Hz");
         // And no silence standing still.
-        assert!(sound(1.0, 1200.0).0 > 1e-5);
+        assert!(sound(1.0, 3000.0).0 > 1e-4);
     }
 
     #[test]

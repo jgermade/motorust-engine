@@ -261,8 +261,9 @@ pub fn sea_mesh() -> Mesh {
     .with_inserted_indices(Indices::U32(indices))
 }
 
-/// How deep in one of `storms` what stands at `at` is (0, outside, to 1).
-pub fn storm_depth(storms: &[Storm], track: &Track, at: Vec3) -> f32 {
+/// How far from the nearest mouth of the one of `storms` it is in what stands
+/// at `at` is (m), or 0 out of them.
+fn from_mouths(storms: &[Storm], track: &Track, at: Vec3) -> f32 {
     if storms.is_empty() {
         return 0.0;
     }
@@ -278,9 +279,14 @@ pub fn storm_depth(storms: &[Storm], track: &Track, at: Vec3) -> f32 {
         .map(|storm| {
             let into = (along - storm.span.from).rem_euclid(lap);
             let left = (storm.span.to - along).rem_euclid(lap);
-            smoothstep(0.0, CLOSING, into.min(left))
+            into.min(left)
         })
         .fold(0.0, f32::max)
+}
+
+/// How deep in one of `storms` what stands at `at` is (0, outside, to 1).
+pub fn storm_depth(storms: &[Storm], track: &Track, at: Vec3) -> f32 {
+    smoothstep(0.0, CLOSING, from_mouths(storms, track, at))
 }
 
 /// The inside of a storm along its stretch of the lap: a tunnel through a
@@ -350,6 +356,8 @@ struct Heap {
     at: Vec3,
     wide: f32,
     tall: f32,
+    /// Whether it is round one of its mouths: those are seen from within.
+    mouth: bool,
 }
 
 /// What a storm is heaped up of outside: puffs all round the road, smaller
@@ -359,6 +367,7 @@ fn heaps(track: &Track, storm: &Storm) -> Vec<Heap> {
     let length = storm.span.length(track.lap_length());
     let mut heaps = Vec::new();
     let mut round = |along: f32, count: usize, size: (f32, f32), clear: f32, seed: u32| {
+        let mouth = clear == MOUTH_CLEAR;
         let index = track.index_at(storm.span.from + along);
         let middle = track.surface_point(index, 0.0);
         for k in 0..count {
@@ -372,6 +381,7 @@ fn heaps(track: &Track, storm: &Storm) -> Vec<Heap> {
                 at: Vec3::new(at.x, middle.y + up * out, at.y),
                 wide,
                 tall: 0.9 * wide,
+                mouth,
             });
         }
     };
@@ -402,6 +412,7 @@ fn heaps(track: &Track, storm: &Storm) -> Vec<Heap> {
             at: Vec3::new(at.x, foot.y + up, at.y),
             wide,
             tall: flat * wide,
+            mouth: false,
         });
     };
     const FLOORS: u32 = 6;
@@ -439,11 +450,11 @@ fn heaps(track: &Track, storm: &Storm) -> Vec<Heap> {
     heaps
 }
 
-/// The outside of a storm, all its puffs, lumpy.
-fn outside(track: &Track, storm: &Storm) -> Mesh {
+/// The outside of a storm, `heaps` of puffs, lumpy.
+fn outside(heaps: &[Heap]) -> Mesh {
     let (round, rings) = PUFF_FACETS;
     let mut mesh = MeshBuilder::default();
-    for heap in heaps(track, storm) {
+    for &heap in heaps {
         let turn = heap.at.x + heap.at.z;
         let point = |ring: usize, k: usize| {
             let (across, up) = (PI * ring as f32 / rings as f32).sin_cos();
@@ -482,9 +493,9 @@ fn outside(track: &Track, storm: &Storm) -> Mesh {
 /// all its corners in the middle of its puff, which the vertex shader draws
 /// out to face the camera; which corner each is, its uv, and how far out it
 /// goes (m), its normal.
-fn mist(track: &Track, storm: &Storm) -> Mesh {
+fn mist(heaps: &[Heap]) -> Mesh {
     let mut mesh = MeshBuilder::default();
-    for heap in heaps(track, storm) {
+    for heap in heaps {
         let size = MIST * Vec3::new(heap.wide, heap.tall, 0.0);
         mesh.smooth_quad(
             [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
@@ -598,11 +609,15 @@ pub fn spawn_storms(
         let (tunnel, long) = inside(track, storm);
         let middle = track.index_at(storm.span.from + 0.5 * long);
         let top = track.surface_point(middle, 0.0).y + TOWER;
-        for (mesh, part) in [
-            (tunnel, Part::Inside),
-            (outside(track, storm), Part::Puffs),
-            (mist(track, storm), Part::Mist),
-            (veils(track, storm), Part::Veils),
+        let (mouths, body): (Vec<Heap>, Vec<Heap>) =
+            heaps(track, storm).into_iter().partition(|heap| heap.mouth);
+        for (mesh, part, shell) in [
+            (tunnel, Part::Inside, false),
+            (outside(&mouths), Part::Puffs, false),
+            (outside(&body), Part::Puffs, true),
+            (mist(&mouths), Part::Mist, false),
+            (mist(&body), Part::Mist, true),
+            (veils(track, storm), Part::Veils, false),
         ] {
             let cloud = CloudMaterial::storm(scenery.sky, part, long, top);
             let mut cloud = world.spawn((
@@ -612,6 +627,9 @@ pub fn spawn_storms(
             // (The rest casts its shadow: the sun does not come in.)
             if matches!(part, Part::Veils | Part::Mist) {
                 cloud.insert(NotShadowCaster);
+            }
+            if shell {
+                cloud.insert(Shell([*storm]));
             }
         }
         let rain = Petals {
@@ -646,6 +664,78 @@ pub fn spawn_storms(
             ));
         }
     }
+}
+
+/// What of a storm is only seen from out of it, along its stretch of the
+/// lap.
+#[derive(Component)]
+pub struct Shell([Storm; 1]);
+
+/// The sea of clouds under a circuit, which goes with the camera.
+#[derive(Component)]
+pub struct CloudSea;
+
+/// How far in from a storm's nearest mouth a camera has to be for its shell
+/// not to be drawn (m): its inside is whole from there on (nearer its mouths
+/// it is torn). And how far in no mouth is seen through its haze.
+const SHELL_HIDDEN: f32 = 60.0;
+const SEALED: f32 = STORM_FOG.1 + 15.0;
+
+/// Inside a storm what is out of it is not drawn: its hundreds of puffs and
+/// their mist were, behind its walls, each dearer than the walls, and all
+/// the rest of the circuit, past its haze. For each camera deep in it
+/// nothing is past its haze; and its shell is hidden while no camera sees
+/// it.
+#[allow(clippy::type_complexity)]
+pub fn shelter(
+    (current, circuits, track): (Res<CurrentCircuit>, Res<Circuits>, Res<Track>),
+    mut shells: Query<(&Shell, &mut Visibility), Without<CloudSea>>,
+    mut seas: Query<&mut Visibility, With<CloudSea>>,
+    mut cameras: Query<(Entity, &GlobalTransform, &mut Projection), With<DistanceFog>>,
+    mut sheltered: Local<Vec<(Entity, f32)>>,
+) {
+    let storms = circuits.get(*current).scenery.storms;
+    if storms.is_empty() && sheltered.is_empty() {
+        return;
+    }
+    for (shell, mut visibility) in &mut shells {
+        let hidden = !cameras.is_empty()
+            && cameras
+                .iter()
+                .all(|(_, at, _)| from_mouths(&shell.0, &track, at.translation()) > SHELL_HIDDEN);
+        visibility.set_if_neq(match hidden {
+            true => Visibility::Hidden,
+            false => Visibility::Inherited,
+        });
+    }
+    let sealed = !cameras.is_empty()
+        && cameras
+            .iter()
+            .all(|(_, at, _)| from_mouths(storms, &track, at.translation()) > SEALED);
+    for mut sea in &mut seas {
+        sea.set_if_neq(match sealed {
+            true => Visibility::Hidden,
+            false => Visibility::Inherited,
+        });
+    }
+    for (camera, at, mut projection) in &mut cameras {
+        let sealed = from_mouths(storms, &track, at.translation()) > SEALED;
+        let was = sheltered.iter().position(|&(other, _)| other == camera);
+        if sealed == was.is_some() {
+            continue;
+        }
+        let Projection::Perspective(perspective) = projection.as_mut() else {
+            continue;
+        };
+        match was {
+            Some(place) => perspective.far = sheltered.swap_remove(place).1,
+            None => {
+                sheltered.push((camera, perspective.far));
+                perspective.far = SEALED;
+            }
+        }
+    }
+    sheltered.retain(|&(camera, _)| cameras.contains(camera));
 }
 
 /// How brightly bolt `number` shines `time` seconds in (0 to 1): most of the
@@ -818,6 +908,57 @@ mod tests {
     }
 
     #[test]
+    fn what_is_out_of_a_storm_is_not_drawn_from_deep_in_it() {
+        let (track, _) = a_city_in_the_sky();
+        let mut app = App::new();
+        app.insert_resource(CurrentCircuit(0));
+        // The demo circuit, with a storm.
+        let text = crate::testing::demo_file("circuits/bahia.ron").replacen(
+            "scenery: (",
+            "scenery: (storms: [(span: Span(300.0, 900.0))],",
+            1,
+        );
+        let files = [("circuits/bahia.ron".to_string(), &*String::leak(text))];
+        let circuits = Circuits::parse(&files).expect("it is a circuit");
+        let camera = |along: f32| {
+            let at = track.surface_point(track.index_at(along), 0.0) + 2.0 * Vec3::Y;
+            GlobalTransform::from(Transform::from_translation(at))
+        };
+        let eye = app
+            .world_mut()
+            .spawn((Projection::default(), DistanceFog::default(), camera(100.0)))
+            .id();
+        let storm = Shell([circuits.at(0).scenery.storms[0]]);
+        let shell = app.world_mut().spawn((storm, Visibility::Inherited)).id();
+        let sea = app
+            .world_mut()
+            .spawn((CloudSea, Visibility::Inherited))
+            .id();
+        app.insert_resource(circuits)
+            .insert_resource(a_city_in_the_sky().0)
+            .add_systems(Update, shelter);
+        let far = |app: &App| app.world().get::<Projection>(eye).unwrap().far();
+        let clear = far(&app);
+        // On the way in, near its mouth, deep in it, and out again.
+        for (along, whole, open) in [
+            (100.0, true, true),
+            (330.0, true, true),
+            (420.0, false, true),
+            (600.0, false, false),
+            (870.0, true, true),
+            (1000.0, true, true),
+        ] {
+            *app.world_mut().get_mut::<GlobalTransform>(eye).unwrap() = camera(along);
+            app.update();
+            let seen = |entity: Entity| {
+                *app.world().get::<Visibility>(entity).unwrap() != Visibility::Hidden
+            };
+            assert_eq!((seen(shell), seen(sea)), (whole, open), "at {along} m");
+            assert_eq!(far(&app) == clear, open, "at {along} m");
+        }
+    }
+
+    #[test]
     fn a_storm_s_cloud_leaves_the_road_clear() {
         let (track, _) = a_city_in_the_sky();
         // On a straight, where nothing of it is over another stretch.
@@ -827,7 +968,7 @@ mod tests {
                 to: 300.0,
             },
         };
-        let meshes = [inside(&track, &storm).0, outside(&track, &storm)];
+        let meshes = [inside(&track, &storm).0, outside(&heaps(&track, &storm))];
         for p in meshes.iter().flat_map(positions) {
             let nearest = track.nearest(Vec2::new(p.x, p.z));
             let up = p.y - track.surface_point(nearest.index, 0.0).y;
@@ -841,11 +982,11 @@ mod tests {
         let (track, scenery) = a_city_in_the_sky();
         let storm = &scenery.storms[0];
         let foot = track.surface_point(track.index_at(600.0), 0.0);
-        let points = positions(&outside(&track, storm));
+        let heaps = heaps(&track, storm);
+        let points = positions(&outside(&heaps));
         let top = points.iter().map(|p| p.y - foot.y).fold(0.0, f32::max);
         assert!((TOWER - 20.0..TOWER + 80.0).contains(&top), "{top}");
         // A puff every so often all along it, on both sides of the road.
-        let heaps = heaps(&track, storm);
         for along in (300..=900).step_by(30) {
             let at = track.surface_point(track.index_at(along as f32), 0.0);
             let near = heaps.iter().filter(|heap| heap.at.distance(at) < 120.0);

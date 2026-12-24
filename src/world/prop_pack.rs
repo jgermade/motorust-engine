@@ -37,6 +37,8 @@ pub struct Piece {
     pub high: Vec3,
     pub surface: Vec<MirrorPoint>,
     lighter: [Handle<Mesh>; LEVELS - 1],
+    /// How far from the camera each lighter mesh is drawn from (m).
+    from: [f32; LEVELS - 1],
 }
 
 impl Piece {
@@ -48,7 +50,7 @@ impl Piece {
             Mesh3d(self.mesh.clone()),
             PropLevels {
                 meshes: [self.mesh.clone(), first, second],
-                size: (self.high - self.low).max_element(),
+                from: self.from,
                 level: 0,
             },
         )
@@ -60,28 +62,45 @@ pub const LEVELS: usize = 3;
 /// The share of a piece's triangles each lighter mesh keeps, and the fewest
 /// it keeps (one with as few or fewer stays as it is).
 const LIGHTER: [(usize, usize); LEVELS - 1] = [(4, 48), (12, 24)];
-/// How far from the nearest camera (in times its size: its widest, or
-/// tallest, as it stands) a prop is drawn with each lighter mesh: from
-/// there on it is under about 200 pixels high on a full screen of 1080, and
-/// then 90.
-const LEVEL_DISTANCES: [f32; LEVELS - 1] = [4.0, 10.0];
+/// How far it may be seen that a prop is drawn with a lighter mesh, in
+/// pixels of a full screen of 1080: how far the lighter one strays from the
+/// full one, seen from where it takes its place. Drawn lighter by its size
+/// alone, some changed shape before one's eyes. And how much that is of a
+/// metre at a metre from the camera, at its narrowest.
+const SEEN: f32 = 1.3;
+const PIXEL: f32 = 0.0011;
+/// The nearest and the farthest each lighter mesh takes its place, in times
+/// the size of the prop (its widest, or tallest, as it stands): from the
+/// farthest on, too small for anything to be seen of it.
+const LEVEL_DISTANCES: [(f32, f32); LEVELS - 1] = [(4.0, 40.0), (10.0, 80.0)];
 
-/// The lighter meshes of a piece's `full` one (see [`LIGHTER`]): the full
-/// one where it would not be lighter.
-fn lighter(full: &Mesh) -> [Option<Mesh>; LEVELS - 1] {
-    let triangles = full.indices().map_or(0, |indices| indices.len() / 3);
-    LIGHTER.map(|(share, fewest)| {
-        let target = (triangles / share).max(fewest);
-        (target < triangles).then(|| lod::simplify_textured(full, target))
+/// How far from the camera a prop as big as `size` (m) is drawn with each
+/// lighter mesh, that strays so far from its full one (m).
+fn drawn_from(size: f32, strays: [f32; LEVELS - 1]) -> [f32; LEVELS - 1] {
+    std::array::from_fn(|k| {
+        let (nearest, farthest) = LEVEL_DISTANCES[k];
+        (strays[k] / (SEEN * PIXEL)).clamp(nearest * size, farthest * size)
     })
 }
 
-/// A prop drawn lighter far away: its meshes, full first, and the size of
-/// its piece as made (m).
+/// The lighter meshes of a piece's `full` one (see [`LIGHTER`]): the full
+/// one where it would not be lighter; and how far each strays from it (m).
+fn lighter(full: &Mesh) -> [(Option<Mesh>, f32); LEVELS - 1] {
+    let triangles = full.indices().map_or(0, |indices| indices.len() / 3);
+    LIGHTER.map(|(share, fewest)| {
+        let target = (triangles / share).max(fewest);
+        let light = (target < triangles).then(|| lod::simplify_textured(full, target));
+        let strays = light.as_ref().map_or(0.0, |light| lod::strays(full, light));
+        (light, strays)
+    })
+}
+
+/// A prop drawn lighter far away: its meshes, full first, and how far from
+/// the camera each lighter one is drawn from (m), at the size it was made.
 #[derive(Component, Clone, Debug)]
 pub struct PropLevels {
     meshes: [Handle<Mesh>; LEVELS],
-    size: f32,
+    from: [f32; LEVELS - 1],
     level: usize,
 }
 
@@ -94,7 +113,7 @@ impl PropLevels {
 }
 
 /// The props in view with the mesh their distance from the nearest camera
-/// calls for (see [`LEVEL_DISTANCES`]); all whole with Options > Graphics
+/// calls for (see [`drawn_from`]); all whole with Options > Graphics
 /// > lighter far props off.
 pub fn dress_props(
     settings: Option<Res<Settings>>,
@@ -130,8 +149,12 @@ pub fn dress_props(
                     .iter()
                     .map(|eye| eye.distance(at))
                     .fold(f32::MAX, f32::min);
-                let size = levels.size * transform.affine().matrix3.x_axis.length();
-                lod::level_at(distance, levels.level, &LEVEL_DISTANCES.map(|k| k * size))
+                let scale = transform.affine().matrix3.x_axis.length();
+                lod::level_at(
+                    distance,
+                    levels.level,
+                    &levels.from.map(|from| from * scale),
+                )
             };
             if level != levels.level {
                 levels.level = level;
@@ -258,8 +281,10 @@ impl PropPack {
                 let (low, high) = bounds(&piece.mesh);
                 let surface = surface(&piece.mesh, &atlas);
                 let mesh = meshes.add(piece.mesh);
-                let lighter = lighter
-                    .map(|light| light.map_or_else(|| mesh.clone(), |light| meshes.add(light)));
+                let from = drawn_from((high - low).max_element(), lighter.each_ref().map(|l| l.1));
+                let lighter = lighter.map(|(light, _)| {
+                    light.map_or_else(|| mesh.clone(), |light| meshes.add(light))
+                });
                 (
                     piece.name,
                     Piece {
@@ -268,6 +293,7 @@ impl PropPack {
                         high,
                         surface,
                         lighter,
+                        from,
                     },
                 )
             })
@@ -436,4 +462,46 @@ pub fn spot<M>(track: &Track, prop: &Prop<M>) -> (Vec2, Quat) {
 /// The rotation that turns a prop's front (+Z) towards `direction` (x, z).
 pub fn facing(direction: Vec2) -> Quat {
     Quat::from_rotation_y(direction.x.atan2(direction.y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::quads::MeshBuilder;
+
+    /// A sheet 10 m long and wide, its middle risen `high` metres in a dome.
+    fn dome(high: f32) -> Mesh {
+        let mut mesh = MeshBuilder::default();
+        let at = |i: i32, k: i32| {
+            let p = Vec2::new(i as f32, k as f32) / 10.0 - 0.5;
+            let up = high * (1.0 - 4.0 * p.length_squared()).max(0.0);
+            (Vec3::new(10.0 * p.x, up, 10.0 * p.y), Vec2::ZERO)
+        };
+        for i in 0..10 {
+            for k in 0..10 {
+                let corners = [at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)];
+                mesh.quad(corners, Vec3::Y, Color::WHITE);
+            }
+        }
+        mesh.build()
+    }
+
+    #[test]
+    fn a_prop_is_drawn_lighter_only_from_where_it_is_hardly_seen() {
+        let from = |high: f32| {
+            let [first, second] = lighter(&dome(high)).map(|(light, strays)| {
+                assert!(light.is_some());
+                strays
+            });
+            assert!(second >= first, "{first} {second}");
+            drawn_from(10.0, [first, second])
+        };
+        // One that loses nothing, as near as any; one that does, farther.
+        let (flat, round) = (from(0.0), from(5.0));
+        assert_eq!(flat, LEVEL_DISTANCES.map(|(nearest, _)| 10.0 * nearest));
+        assert!(round[0] > flat[0] && round[1] > flat[1], "{round:?}");
+        // And from the farthest on always, whatever is lost.
+        let lost = drawn_from(10.0, [9.0, 9.0]);
+        assert_eq!(lost, LEVEL_DISTANCES.map(|(_, farthest)| 10.0 * farthest));
+    }
 }
