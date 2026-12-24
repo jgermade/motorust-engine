@@ -212,6 +212,10 @@ const TUBE_SEAM: f32 = 1.15;
 /// may come back past it (over it, under it).
 const LAP_AROUND: f32 = 220.0;
 
+/// How near another road is looked for where two meet (m): further than the
+/// walls of the widest and the ways off it are, before they are apart.
+const OTHER_ROAD_REACH: f32 = 60.0;
+
 /// How far before a narrow stretch the walls start closing in, and after it
 /// they have opened out again (m), unless it says otherwise
 /// ([`Narrowing::ease`]).
@@ -516,6 +520,9 @@ pub struct Track {
     /// from 0 where it lies on the lap's to 1 once it is apart. Empty on
     /// the lap.
     apart: Vec<f32>,
+    /// Whether another road meets it at each point (see
+    /// [`Self::meets_another`]). Empty: nowhere.
+    meets: Vec<bool>,
     /// The roads off the lap: for each branch, the road to its loop and the
     /// road back. Numbered from 1 in [`Nearest::road`]; the lap is 0.
     side_roads: Vec<Track>,
@@ -825,7 +832,7 @@ impl Track {
             .collect()
     }
 
-    /// The grids of the lap and of the roads off it, once they are all laid.
+    /// The grids of the lap and of the roads off it, and where they meet, once they are all laid.
     fn make_grids(&mut self) {
         let n = self.centerline.len();
         self.grid = SegmentGrid::new(self.segment_count(), |index| {
@@ -833,7 +840,19 @@ impl Track {
         });
         for road in &mut self.side_roads {
             road.make_grids();
+            road.meets = road.apart.iter().map(|&apart| apart < 1.0).collect();
         }
+        if self.side_roads.is_empty() {
+            return;
+        }
+        let meeting: Vec<Vec2> = (self.side_roads.iter())
+            .flat_map(|road| road.centerline.iter().zip(&road.meets))
+            .filter_map(|(&point, &meets)| meets.then_some(point))
+            .collect();
+        let near = OTHER_ROAD_REACH * OTHER_ROAD_REACH;
+        self.meets = (self.centerline.iter())
+            .map(|here| (meeting.iter()).any(|point| point.distance_squared(*here) < near))
+            .collect();
     }
 
     /// The lap of a layout, without its branches.
@@ -861,6 +880,7 @@ impl Track {
             recharges: Vec::new(),
             lap_along: Vec::new(),
             apart: Vec::new(),
+            meets: Vec::new(),
             side_roads: Vec::new(),
             loops: Vec::new(),
             boosters: Vec::new(),
@@ -1163,6 +1183,7 @@ impl Track {
             recharges: Vec::new(),
             lap_along: Vec::new(),
             apart: Vec::new(),
+            meets: Vec::new(),
             side_roads: Vec::new(),
             loops: Vec::new(),
             boosters: Vec::new(),
@@ -1575,6 +1596,42 @@ impl Track {
             })
     }
 
+    /// How far `point`, at `height`, is outside every road on its level but
+    /// number `road` (m, negative inside it), `within` saying how far from
+    /// its centre line each reaches there: `f32::INFINITY` well clear of
+    /// them all. `only` says which roads count.
+    pub fn clear_of_other_roads(
+        &self,
+        road: usize,
+        point: Vec2,
+        height: f32,
+        only: impl Fn(usize) -> bool,
+        within: impl Fn(&Track, &Nearest) -> f32,
+    ) -> f32 {
+        (0..=self.side_roads.len())
+            .filter(|&other| other != road && only(other))
+            .filter_map(|other| {
+                let line = self.road(other);
+                let level = |here: &Nearest| on_level_with(line.height_on_road(here), height);
+                let nearest = match line.searches_grid(point) {
+                    true => line.nearest_in_grid(point, OTHER_ROAD_REACH, level),
+                    false => line.search(point, Some(height), other).1,
+                }?;
+                Some(nearest.distance - within(line, &nearest))
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Whether another road meets road number `road` at point `index`: from
+    /// where a way off the lap leaves it to where it is quite apart from it.
+    pub fn meets_another(&self, road: usize, index: usize) -> bool {
+        let road = self.road(road);
+        road.meets
+            .get(road.wrap(index as isize))
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// The point of the lap nearest `point` on its level at `height`, if
     /// `point` is on the lap's asphalt, whichever road's line is nearer.
     pub fn on_the_lap_at(&self, point: Vec2, height: f32) -> Option<Nearest> {
@@ -1635,6 +1692,18 @@ impl Track {
             self.wrap(nearest.index as isize + 1),
         );
         self.grip[i].lerp(self.grip[j], nearest.t)
+    }
+
+    /// How the road bends there (1/m, positive to the left): over some
+    /// 40 m of it, the next more than the last.
+    pub fn bend_beside(&self, nearest: &Nearest) -> f32 {
+        const BEHIND: isize = 6;
+        const AHEAD: isize = 14;
+        let index = nearest.index as isize;
+        (index - BEHIND..=index + AHEAD)
+            .map(|i| self.curvature(self.wrap(i)))
+            .sum::<f32>()
+            / (BEHIND + AHEAD + 1) as f32
     }
 
     pub fn lift(&self, index: usize) -> f32 {

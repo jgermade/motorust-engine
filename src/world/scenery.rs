@@ -323,11 +323,10 @@ pub enum SkyStyle {
     /// overhead, plenty of it in the shade, as it comes from all sides, and
     /// over it a black sky with hardly a star.
     Floodlit,
-    /// A great city's night under its own haze: no stars, the sky a dull
-    /// glow of amber and rust low down from the city's lights, dark teal
-    /// overhead, the haze closing in a few hundred metres off and swallowing
-    /// what is far; the light dim and warm from above, the shade cold; what
-    /// is lit of its own burns through it.
+    /// A great city at the blue hour, under its own haze: no stars, deep
+    /// blue overhead, the haze low down lit violet by the city's signs and
+    /// swallowing what is far; a cool light and blue shade, enough of it for
+    /// the walls to be seen, and the water blue.
     Smog,
     /// The blue twilight of the polar winter: the sun just under the horizon,
     /// a band of rose along it, deep blue overhead with the first stars and

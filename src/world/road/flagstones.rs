@@ -47,7 +47,7 @@ fn shade(row: usize, column: usize, count: usize) -> usize {
 pub fn lay(
     spawn: &mut impl FnMut(Mesh, StandardMaterial),
     road: Road,
-    at: impl Fn(usize, [Vec2; 4]) -> (bool, bool),
+    at: impl Fn(usize) -> (bool, bool),
 ) {
     let line = road.line();
     let (half, wall) = (line.half_width(), line.wall() + 0.3);
@@ -59,7 +59,7 @@ pub fn lay(
     let slab = 2.0 * half / ACROSS as f32;
     for column in 0..ACROSS {
         let from = -half + column as f32 * slab;
-        let paved = |index: usize, corners| match at(index, corners) {
+        let paved = |index: usize| match at(index) {
             (false, _) => None,
             (true, true) => Some(CARBON),
             // (Each row of them begun half a slab from the one beside it.)
@@ -75,8 +75,8 @@ pub fn lay(
         spawn(ribbon(road, from, from + slab, 0.0, 1.0, paved), stone());
     }
     for (side, (from, to)) in [(half, wall), (-wall, -half)].into_iter().enumerate() {
-        let blocks = |index: usize, corners| {
-            at(index, corners)
+        let blocks = |index: usize| {
+            at(index)
                 .0
                 .then(|| BORDER[shade(index, 20 + side, BORDER.len())])
         };
@@ -86,8 +86,8 @@ pub fn lay(
         let across = |k: usize| half * CHEVRON * k as f32 / STRIPS as f32;
         let (inner, outer) = (across(strip), across(strip + 1));
         for (from, to) in [(inner, outer), (-outer, -inner)] {
-            let chevron = |index: usize, corners| {
-                let (paved, fills) = at(index, corners);
+            let chevron = |index: usize| {
+                let (paved, fills) = at(index);
                 (paved && !fills && (index + strip) % CHEVRON_EVERY < CHEVRON_LONG)
                     .then_some(SEA_GREEN)
             };

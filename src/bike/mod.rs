@@ -12,6 +12,7 @@ mod grass_kickup;
 pub mod learning;
 mod loop_ride;
 pub mod model;
+mod wake;
 pub mod wheelie_halo;
 
 #[cfg(any(test, feature = "testing"))]
@@ -143,16 +144,24 @@ pub const STOPPED_SPEED: f32 = 2.5;
 /// A hover bike's drift (see [`BikeTuning::hover`]): what pulls a wheelie
 /// on a bike with wheels, held into a bend, swings its nose into the bend
 /// up to this angle (rad) while it slides round it.
-pub const DRIFT_ANGLE: f32 = 0.42;
-/// The steering from which it drifts all out: less of it, less of a drift;
-/// none, none (on a straight it does nothing).
-const DRIFT_STEER: f32 = 0.35;
+pub const DRIFT_ANGLE: f32 = 0.34;
+/// The steering from which it drifts all out: less of it, less of a drift,
+/// as much less; none, none (on a straight it does nothing).
+const DRIFT_STEER: f32 = 0.55;
 /// The speeds between which the drift comes in (m/s): none at a walking
 /// pace, all of it at the pace of a bend.
 const DRIFT_SPEEDS: (f32, f32) = (12.0, 30.0);
 /// How fast the nose swings into the bend, and back once let go (1/s).
-const DRIFT_IN: f32 = 7.0;
-const DRIFT_OUT: f32 = 5.0;
+const DRIFT_IN: f32 = 4.0;
+const DRIFT_OUT: f32 = 3.0;
+/// Steered the other way in the middle of a drift, to correct it, the nose
+/// only comes back until it is this straight (rad): it does not whip over to
+/// the other side.
+const DRIFT_OVER: f32 = 0.04;
+/// How much of its turn a bike drifting all out takes from the bend itself,
+/// the rest from the steering: the slide goes round with the road, and the
+/// steering, that much gentler, tightens it or opens it out.
+const DRIFT_FOLLOWS: f32 = 0.5;
 /// Drifting all out, how much tighter the bike turns flat out (a share of
 /// its grip);
 const DRIFT_TURN: f32 = 0.3;
@@ -239,6 +248,7 @@ impl Plugin for BikePlugin {
         app.add_plugins((
             BikeModelPlugin,
             GrassKickupPlugin,
+            wake::WakePlugin,
             wheelie_halo::WheelieHaloPlugin,
             learning::LearningPlugin,
         ))
@@ -656,6 +666,9 @@ pub struct Ground {
     /// Whether it is on a stretch that fills the nitro (see
     /// [`crate::track::Recharge`]).
     pub recharge: bool,
+    /// How the road bends under it (1/m, positive to the left), for the
+    /// bikes that drift: nought for the others.
+    pub bend: f32,
 }
 
 impl Ground {
@@ -669,6 +682,7 @@ impl Ground {
             grip: 1.0,
             pad: false,
             recharge: false,
+            bend: 0.0,
         }
     }
 }
@@ -1087,8 +1101,12 @@ pub fn step(
         }
         // Banked track that grips harder (the toy cars').
         * ground.grip
-        // A hover bike drifting turns tighter.
-        * (1.0 + DRIFT_TURN * sliding);
+        // A hover bike drifting turns tighter, the way it slides.
+        * if steer * state.drift > 0.0 {
+            1.0 + DRIFT_TURN * sliding
+        } else {
+            1.0
+        };
     let max_yaw_rate = tuning.max_yaw_rate_with_grip(speed, corner_grip);
     // Con una rueda en el aire apenas se puede girar.
     let grip = state.chassis.steering_grip();
@@ -1097,15 +1115,27 @@ pub fn step(
         false => tuning.air_steering,
     };
     let yaw_rate = steer * max_yaw_rate * speed.signum() * traction * grip;
+    // Drifting round a bend, part of the turn is the road's own.
+    let yaw_rate = if sliding > 0.0 && ground.bend * state.drift > 0.0 {
+        let round = (ground.bend * speed).clamp(-max_yaw_rate, max_yaw_rate) * grip;
+        yaw_rate.lerp(round, DRIFT_FOLLOWS * sliding)
+    } else {
+        yaw_rate
+    };
     let heading = state.heading + yaw_rate * dt;
 
     // A hover bike's drift: held into a bend at speed, the nose swings into
     // it, and back when it is let go or the bend ends.
     let drift_target = if tuning.hover && state.grounded {
-        DRIFT_ANGLE
+        let asked = DRIFT_ANGLE
             * input.wheelie.clamp(0.0, 1.0)
             * smoothstep(DRIFT_SPEEDS.0, DRIFT_SPEEDS.1, speed)
-            * (steer / DRIFT_STEER).clamp(-1.0, 1.0)
+            * (steer / DRIFT_STEER).clamp(-1.0, 1.0);
+        if asked * state.drift < 0.0 && state.drift.abs() > DRIFT_OVER {
+            0.0
+        } else {
+            asked
+        }
     } else if tuning.motocross && state.grounded {
         // On earth, the rear slides out driving round a bend...
         POWER_SLIDE
@@ -1380,6 +1410,11 @@ pub fn advance_hitting_walls(
         grip: track.grip_beside(&nearest),
         pad: track.pad_beside(&nearest),
         recharge: track.recharge_beside(&nearest),
+        bend: if tuning.hover {
+            track.bend_beside(&nearest)
+        } else {
+            0.0
+        },
     };
     let mut next = step(state, input, &ground, tuning, dt);
     steady_in_the_tube(&mut next, input, track, &nearest, dt);
@@ -1400,6 +1435,17 @@ pub fn advance_hitting_walls(
 /// steering can still point it (rad, standing; flat out, a third of it).
 const TUBE_STEADY: f32 = 5.0;
 const TUBE_STEER: f32 = 0.3;
+
+/// How much a bike at `speed` at point `index` of the lap turns on its own
+/// with the tube it is in (1/m, positive to the left; see
+/// [`steady_in_the_tube`]): nought out of one.
+fn led_round(track: &Track, index: usize, speed: f32) -> f32 {
+    let curled = (track.roll_at(index) / TUBE_UPRIGHT).min(1.0);
+    if curled <= 0.0 {
+        return 0.0;
+    }
+    curled * (speed / HOVER_TOP_SPEED).clamp(0.0, 1.0) * track.curvature(index)
+}
 
 /// Round a tube, the bike is held to run along it, the more firmly the
 /// faster it goes: it turns as the tube does, and is drawn back onto its
@@ -2057,8 +2103,9 @@ fn read_controller_binding(
                 } else {
                     0.0
                 };
-                // The triggers to go and to brake; X (square) the wheelie
-                // or the drift, B (circle) too; A (cross) the nitro.
+                // The triggers to go and to brake; A (cross) the nitro, or
+                // the wheelie on wheels; X (square) the drift or the
+                // wheelie, B (circle) too.
                 let throttle = arming.filter(entity, THROTTLE, squeezed(trigger_r));
                 let brake = arming.filter(entity, BRAKE, squeezed(trigger_l));
 
@@ -2114,6 +2161,14 @@ fn read_controller_binding(
             }
         }
     }
+}
+
+/// How much the wheelie, or the drift where the bikes hover (`hover`), is
+/// pulled, with its own control at `wheelie` and the nitro's at `nitro`: on
+/// wheels there is no nitro, and its control (A, the handiest button of a
+/// gamepad) pulls the wheelie too.
+fn pulled(wheelie: f32, nitro: f32, hover: bool) -> f32 {
+    if hover { wheelie } else { wheelie.max(nitro) }
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -2177,6 +2232,7 @@ fn read_player_input(
                 analog_p1,
                 &mut arming,
             );
+            input.wheelie = pulled(input.wheelie, input.nitro, tuning.hover);
         }
         for (mut p2_input, p2_state, local_player) in &mut other_players {
             if let (1, Some(binding)) = (local_player.0, local_players.p2) {
@@ -2192,6 +2248,7 @@ fn read_player_input(
                     analog_p2,
                     &mut arming,
                 );
+                p2_input.wheelie = pulled(p2_input.wheelie, p2_input.nitro, tuning.hover);
             }
         }
     } else {
@@ -2287,7 +2344,7 @@ fn read_player_input(
             brake,
             steer: stick.steer.clamp(-1.0, 1.0),
             steer_direct: (keys.steer + stick.direct).clamp(-1.0, 1.0),
-            wheelie,
+            wheelie: pulled(wheelie, nitro, tuning.hover),
             nitro,
             pivot_slowing: keys.pivot_slowing,
             lean: keys.lean.or(stick.lean),
@@ -4560,10 +4617,16 @@ pub mod tests {
         let right = ride(&hovering(), turning(1.0, -1.0), fast, 1.0);
         assert!((right.drift + DRIFT_ANGLE).abs() < 0.02);
         // It comes in smoothly, and goes once let go.
-        let begun = ride(&hovering(), turning(1.0, 1.0), fast, 0.1);
+        let begun = ride(&hovering(), turning(1.0, 1.0), fast, 0.25);
         assert!(begun.drift > 0.05 && begun.drift < 0.8 * DRIFT_ANGLE);
-        let let_go = ride(&hovering(), turning(0.0, 1.0), left, 1.0);
+        let let_go = ride(&hovering(), turning(0.0, 1.0), left, 1.5);
         assert!(let_go.drift.abs() < 0.01, "{}", let_go.drift);
+        // Steered a little, it drifts a little; corrected the other way for
+        // a moment, its nose comes back but never whips over.
+        let little = ride(&hovering(), turning(1.0, 0.25), fast, 2.0);
+        assert!((0.3..0.6).contains(&little.sliding()), "{}", little.drift);
+        let corrected = ride(&hovering(), turning(1.0, -0.6), left, 0.35);
+        assert!(corrected.drift > 0.0, "{}", corrected.drift);
         // On a straight it does nothing, nor at a walking pace, nor in the
         // air.
         let straight = ride(&hovering(), turning(1.0, 0.0), fast, 1.0);
@@ -4626,6 +4689,53 @@ pub mod tests {
         // In a gentle bend it only costs: a drift is for the tight ones.
         let (gentle, sliding) = (round(0.0, 0.3), round(1.0, 0.3));
         assert!(sliding.speed < gentle.speed - 1.0);
+    }
+
+    #[test]
+    fn a_drift_goes_round_with_the_bend_and_the_steering_opens_it_or_tightens_it() {
+        let tuning = hovering();
+        // A wide bend to the left, at a hover bike's pace.
+        let (radius, speed) = (240.0, 140.0);
+        let bend = Ground {
+            grip: 1.3,
+            bend: 1.0 / radius,
+            ..Ground::flat(Surface::Asphalt)
+        };
+        // How fast it turns, against what the bend asks for, once settled.
+        let turns = |wheelie: f32, steer: f32| {
+            let input = BikeInput {
+                throttle: 1.0,
+                steer,
+                wheelie,
+                ..default()
+            };
+            let from = BikeState { speed, ..parked() };
+            let settled = (0..(1.0 / DT) as usize)
+                .fold(from, |state, _| step(&state, &input, &bend, &tuning, DT));
+            let next = step(&settled, &input, &bend, &tuning, DT);
+            (next.heading - settled.heading) / DT / (settled.speed / radius)
+        };
+        // Half a push more or less: gripping it goes from far too little to
+        // far too much; drifting, less of either.
+        let spread = |wheelie: f32| turns(wheelie, 0.6) - turns(wheelie, 0.3);
+        assert!(
+            spread(1.0) < 0.85 * spread(0.0),
+            "{} {}",
+            spread(1.0),
+            spread(0.0)
+        );
+        // Some steering keeps it right round the bend; all of it still
+        // tightens it, and little opens it out.
+        assert!(turns(1.0, 0.25) < 1.0, "{}", turns(1.0, 0.25));
+        assert!(turns(1.0, 1.0) > 1.3, "{}", turns(1.0, 1.0));
+    }
+
+    #[test]
+    fn the_nitro_s_button_pulls_the_wheelie_on_wheels_and_never_drifts() {
+        assert_eq!(pulled(0.0, 1.0, false), 1.0);
+        assert_eq!(pulled(1.0, 0.0, false), 1.0);
+        assert_eq!(pulled(0.0, 1.0, true), 0.0);
+        assert_eq!(pulled(1.0, 0.0, true), 1.0);
     }
 
     #[test]

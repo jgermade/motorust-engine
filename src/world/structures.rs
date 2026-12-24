@@ -343,7 +343,7 @@ pub fn structure_pieces(
         let indices = indices(track, bridge.span, lap);
         if bridge.style == BridgeStyle::Water {
             let light = scenery.curbs[0];
-            let afloat = super::afloat::afloat(track, &indices, light);
+            let afloat = super::afloat::afloat(track, 0, &indices, light);
             lamps.extend(afloat.lamps);
             pieces.push((
                 afloat.bodies,
@@ -431,7 +431,7 @@ pub fn structure_pieces(
         }
         let (deck, steel) = match bridge.style {
             BridgeStyle::Truss => truss_bridge_meshes(track, terrain, &indices),
-            BridgeStyle::Skyway => skyway_meshes(track, track, terrain, &indices),
+            BridgeStyle::Skyway => skyway_meshes(track, terrain, &indices),
             BridgeStyle::Basalt => basalt_meshes(track, terrain, &indices),
             BridgeStyle::Staging => (
                 concrete_deck(track, terrain, &indices, &[]).build(),
@@ -467,7 +467,9 @@ pub fn structure_pieces(
         }
     }
     // The ways off the lap where it is a skyway, or over the water: skyways
-    // too, where they are apart from it, with their masts and lamps.
+    // too from where their walls part from its own, with masts and lamps once
+    // they are well apart from it. On the water, before that, they are as the
+    // lap: buoys along them.
     let skyway = |along: f32| {
         scenery.bridges.iter().any(|bridge| {
             matches!(bridge.style, BridgeStyle::Skyway | BridgeStyle::Water)
@@ -476,36 +478,63 @@ pub fn structure_pieces(
     };
     for fork in track.forks() {
         let road = track.road(fork.road);
-        let on = |i: usize| road.apart_at(i) >= 1.0 && skyway(road.lap_along_at(i));
-        let mut runs: Vec<Vec<usize>> = Vec::new();
-        for i in 0..road.sample_count() {
-            match runs.last_mut() {
-                Some(run) if on(i) && run.last() == Some(&(i - 1)) => run.push(i),
-                _ if on(i) => runs.push(vec![i]),
-                _ => {}
+        let runs = |on: &dyn Fn(usize) -> bool| {
+            let mut runs: Vec<Vec<usize>> = Vec::new();
+            for i in 0..road.sample_count() {
+                match runs.last_mut() {
+                    Some(run) if on(i) && run.last() == Some(&(i - 1)) => run.push(i),
+                    _ if on(i) => runs.push(vec![i]),
+                    _ => {}
+                }
             }
-        }
-        for run in runs.into_iter().filter(|run| run.len() > 2) {
+            runs.into_iter().filter(|run| run.len() > 2)
+        };
+        let light = scenery.curbs[0];
+        let lit = || StandardMaterial {
+            base_color: light,
+            emissive: light.to_linear() * RING_GLOW,
+            ..default()
+        };
+        // (To the very point where its deck begins.)
+        let is_afloat = |i: usize| super::afloat::is_afloat(track, scenery, fork.road, i);
+        let last = road.sample_count() - 1;
+        for run in runs(&|i| {
+            is_afloat(i) || is_afloat(i.saturating_sub(1)) || is_afloat((i + 1).min(last))
+        }) {
             if !wanted(&Span {
                 from: road.lap_along_at(run[0]),
                 to: road.lap_along_at(run[run.len() - 1]),
             }) {
                 continue;
             }
-            let light = scenery.curbs[0];
-            let (strips, hung) = skyway_lamps(road, &run, light);
-            lamps.extend(hung);
+            let afloat = super::afloat::afloat(track, fork.road, &run, light);
             pieces.push((
-                strips,
+                afloat.bodies,
                 StandardMaterial {
-                    base_color: light,
-                    emissive: light.to_linear() * RING_GLOW,
+                    perceptual_roughness: 0.5,
                     ..default()
                 },
             ));
-            let (deck, _) = skyway_meshes(track, road, terrain, &run);
+            pieces.push((afloat.lights, lit()));
+        }
+        for run in runs(&|i| road.apart_at(i) > 0.0 && skyway(road.lap_along_at(i))) {
+            if !wanted(&Span {
+                from: road.lap_along_at(run[0]),
+                to: road.lap_along_at(run[run.len() - 1]),
+            }) {
+                continue;
+            }
+            let mut deck = fork_deck(track, fork.road, &run);
+            let clear: Vec<usize> =
+                (run.into_iter().filter(|&i| road.apart_at(i) >= 1.0)).collect();
+            if clear.len() > 2 {
+                let (strips, hung) = skyway_lamps(road, &clear, light);
+                lamps.extend(hung);
+                pieces.push((strips, lit()));
+                skyway_masts(&mut deck, track, road, terrain, &clear);
+            }
             pieces.push((
-                deck,
+                deck.build(),
                 StandardMaterial {
                     base_color: SKYWAY_DECK,
                     base_color_texture: Some(textures.plaster.clone()),
@@ -1179,16 +1208,28 @@ fn concrete_deck(
             );
         }
     }
-    // Pilares hasta el suelo.
+    deck_pillars(&mut deck, track, terrain, indices, piers);
+    deck
+}
+
+/// Pilares hasta el suelo under a deck along the points `indices` of `track`,
+/// a pair at each of the points `piers` (of `indices`).
+fn deck_pillars(
+    deck: &mut MeshBuilder,
+    track: &Track,
+    terrain: &Terrain,
+    indices: &[usize],
+    piers: &[usize],
+) {
+    let edge = deck_half(track) + 0.8;
     for &k in piers {
         let i = indices[k];
         for side in [-1.0, 1.0] {
-            let top = road(i, side * (edge - 1.5)) - Vec3::Y * DECK_DEPTH;
+            let top = track.surface_point(i, side * (edge - 1.5)) - Vec3::Y * DECK_DEPTH;
             let ground = terrain.height(Vec2::new(top.x, top.z)).min(top.y) - 2.0;
             deck.beam(Vec3::new(top.x, ground, top.z), top, 2.2, 2.2, Color::WHITE);
         }
     }
-    deck
 }
 
 /// A race track's tunnel's rings of light (see [`tunnel_rings`]): one every
@@ -1348,19 +1389,95 @@ fn column(mesh: &mut MeshBuilder, at: Vec2, foot: f32, top: f32) {
 
 /// A skyway: its deck on pairs of pylons every so often, and nothing more
 /// (the second mesh is empty).
-fn skyway_meshes(
+fn skyway_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, Mesh) {
+    let mut deck = concrete_deck(track, terrain, indices, &[]);
+    skyway_masts(&mut deck, track, track, terrain, indices);
+    (deck.build(), MeshBuilder::default().build())
+}
+
+/// The deck of road number `number` of `whole`, a way off a skyway or off
+/// the water, along its points `indices`: out to its own walls, growing out
+/// of the lap's surface where they part from the lap's, closed at its ends.
+fn fork_deck(whole: &Track, number: usize, indices: &[usize]) -> MeshBuilder {
+    let line = whole.road(number);
+    let mut deck = MeshBuilder::default();
+    let at = |i: usize, lateral: f32| whole.surface_point_on(number, i, lateral);
+    // Past the walls as on any deck, but none of it on the lap's side of
+    // them where the two have only just parted.
+    let edge = |i: usize| line.wall_at(i) + 0.8 * line.apart_at(i);
+    let inner = line.half_width() - 0.3;
+    let down = Vec3::Y * DECK_DEPTH;
+    let corner = |p: Vec3| (p, Vec2::new(p.x, p.z) / DECK_TILE);
+    for pair in indices.windows(2) {
+        let (i, j) = (pair[0], pair[1]);
+        for side in [-1.0, 1.0] {
+            let (a, b) = (at(i, side * edge(i)), at(j, side * edge(j)));
+            deck.quad(
+                [
+                    corner(at(i, side * inner)),
+                    corner(at(j, side * inner)),
+                    corner(b),
+                    corner(a),
+                ],
+                Vec3::Y,
+                Color::WHITE,
+            );
+            let out = a - at(i, 0.0);
+            deck.quad(
+                [
+                    (a - down, Vec2::ZERO),
+                    (b - down, Vec2::X),
+                    (b, Vec2::ONE),
+                    (a, Vec2::Y),
+                ],
+                out,
+                Color::WHITE,
+            );
+        }
+        deck.quad(
+            [
+                (at(i, -edge(i)) - down, Vec2::ZERO),
+                (at(j, -edge(j)) - down, Vec2::X),
+                (at(j, edge(j)) - down, Vec2::ONE),
+                (at(i, edge(i)) - down, Vec2::Y),
+            ],
+            Vec3::NEG_Y,
+            Color::WHITE,
+        );
+    }
+    let last = indices.len() - 1;
+    for (end, next) in [(indices[0], indices[1]), (indices[last], indices[last - 1])] {
+        let (left, right) = (at(end, edge(end)), at(end, -edge(end)));
+        deck.quad(
+            [
+                (left - down, Vec2::ZERO),
+                (right - down, Vec2::X),
+                (right, Vec2::ONE),
+                (left, Vec2::Y),
+            ],
+            at(end, 0.0) - at(next, 0.0),
+            Color::WHITE,
+        );
+    }
+    deck
+}
+
+/// What a skyway is built on along the points `indices` of `track`, one of
+/// the roads of `whole`: its pillars, and over the deck its masts.
+fn skyway_masts(
+    deck: &mut MeshBuilder,
     whole: &Track,
     track: &Track,
     terrain: &Terrain,
     indices: &[usize],
-) -> (Mesh, Mesh) {
+) {
     let last = indices.len() - 1;
     let piers: Vec<usize> = (0..=last)
         .step_by(SKYWAY_PIER_EVERY)
         .chain(std::iter::once(last))
         .collect();
     let pillars = clear_of_roads(whole, track, indices, &piers);
-    let mut deck = concrete_deck(track, terrain, indices, &pillars);
+    deck_pillars(deck, track, terrain, indices, &pillars);
     // What it is built on, in sight from the road: at each pair of pylons
     // a mast either side, rising over the deck, a beam across between
     // their tops, and stays from the tops down to the deck's edges ahead
@@ -1401,7 +1518,6 @@ fn skyway_meshes(
             Color::WHITE,
         );
     }
-    (deck.build(), MeshBuilder::default().build())
 }
 
 /// The lamps of a skyway along the points `indices` of the lap: one under
@@ -2051,7 +2167,7 @@ pub mod tests {
                     | BridgeStyle::Slide => continue,
                     BridgeStyle::RedArches => bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Truss => truss_bridge_meshes(&track, &terrain, &indices),
-                    BridgeStyle::Skyway => skyway_meshes(&track, &track, &terrain, &indices),
+                    BridgeStyle::Skyway => skyway_meshes(&track, &terrain, &indices),
                     BridgeStyle::Basalt => basalt_meshes(&track, &terrain, &indices),
                     BridgeStyle::Staging => (
                         concrete_deck(&track, &terrain, &indices, &[]).build(),

@@ -7,6 +7,7 @@
 
 use bevy::prelude::*;
 
+use super::afloat::is_afloat;
 use super::cavern::stone_at;
 use super::scenery::{BridgeStyle, FlowerKind, Scenery, Soil, Stone};
 use super::terrain::{Ground, Terrain};
@@ -58,13 +59,13 @@ fn road_shoulders(
                     .any(|bridge| bridge.style == wanted && in_span(&bridge.span))
             };
             // Over the water there is nothing else, from wall to wall.
-            if road == 0 && on(BridgeStyle::Water) {
+            if is_afloat(track, scenery, road, index) {
                 return [Surface::Water; 2];
             }
             // A way off a skyway, or off the water, where it is apart from
             // it, is a skyway too.
             let skyway = road > 0
-                && line.apart_at(index) >= 1.0
+                && line.apart_at(index) > 0.0
                 && (on(BridgeStyle::Skyway) || on(BridgeStyle::Water));
             let paved = skyway
                 || road == 0

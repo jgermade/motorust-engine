@@ -503,35 +503,36 @@ impl Palette {
                 glint: GLINT,
                 deep_water: None,
             },
-            // A great city's night under its haze: deep blue overhead, the
-            // haze low down lit violet and magenta by the city's signs, and
-            // near, so that the city's feet are lost in it; a dim light from
-            // high up, a cold fill, and the picture a little crushed and
-            // saturated, as a film of neon in the rain.
+            // A great city at the blue hour, under its haze: the last light
+            // of the day still blue overhead, the haze low down lit lilac
+            // by the city's signs, far enough off for the towers to
+            // be seen down to the water; a cool light from high up and a lot
+            // of blue filling the shade, so that the walls are seen between
+            // their windows; and the water under it a clear, deep blue.
             SkyStyle::Smog => Self {
-                zenith: Color::srgb(0.02, 0.03, 0.09),
-                above_horizon: Color::srgb(0.16, 0.07, 0.2),
-                horizon: Color::srgb(0.32, 0.14, 0.3),
+                zenith: Color::srgb(0.06, 0.17, 0.42),
+                above_horizon: Color::srgb(0.2, 0.33, 0.64),
+                horizon: Color::srgb(0.47, 0.47, 0.76),
                 glow: 0.0,
                 glow_color: Color::srgb(0.9, 0.5, 0.2),
                 sun_azimuth: 0.3 * std::f32::consts::PI,
-                sun_elevation: 1.1,
+                sun_elevation: 1.0,
                 sun_disc: Color::BLACK,
-                sunlight: Color::srgb(0.82, 0.86, 0.95),
-                sunlight_strength: 0.25,
-                ambient: Color::srgb(0.6, 0.7, 0.85),
-                ambient_brightness: 560.0,
+                sunlight: Color::srgb(0.8, 0.87, 1.0),
+                sunlight_strength: 0.42,
+                ambient: Color::srgb(0.7, 0.8, 1.0),
+                ambient_brightness: 1050.0,
                 clouds: Color::srgba(0.4, 0.25, 0.15, 0.0),
-                fog: (180.0, 2100.0),
+                fog: (450.0, 4200.0),
                 grade: Grade {
-                    saturation: 1.12,
-                    contrast: 1.18,
-                    exposure: 0.2,
-                    warmth: 0.004,
+                    saturation: 1.1,
+                    contrast: 1.08,
+                    exposure: 0.25,
                     highlight_saturation: 0.95,
+                    ..Grade::NONE
                 },
                 glint: GLINT,
-                deep_water: Some(Color::srgb(0.02, 0.03, 0.04)),
+                deep_water: Some(Color::srgb(0.02, 0.33, 0.66)),
             },
             // Indoors, under the lamps of a shop's ceiling: no sky to see
             // (the room's walls and ceiling hide it; what is left of it is
@@ -2385,6 +2386,19 @@ mod tests {
     }
 
     #[test]
+    fn a_city_at_the_blue_hour_is_light_enough_to_race_and_its_water_is_blue() {
+        let city = Palette::of(SkyStyle::Smog);
+        let night = Palette::of(SkyStyle::Night);
+        assert!(city.ambient_brightness > 1.5 * night.ambient_brightness);
+        let water = city.deep_water.unwrap().to_srgba();
+        assert!(water.blue > 1.8 * water.green && water.green > water.red);
+        for sky in [city.zenith, city.above_horizon, city.horizon] {
+            let sky = sky.to_srgba();
+            assert!(sky.blue > sky.red && sky.blue > sky.green);
+        }
+    }
+
+    #[test]
     fn a_volcano_s_night_is_black_smoke_lit_from_below_and_light_enough_to_race() {
         let volcano = Palette::of(SkyStyle::Volcano);
         let light = |color: Color| color.to_linear().to_vec3().element_sum();
@@ -2392,9 +2406,9 @@ mod tests {
         assert!(light(volcano.above_horizon) < light(volcano.horizon));
         let horizon = volcano.horizon.to_linear();
         assert!(horizon.red > 2.0 * horizon.green && horizon.red < 0.1);
-        // As light as the city's night at least, by the lamps of neither.
-        let city = Palette::of(SkyStyle::Smog);
-        assert!(volcano.ambient_brightness >= city.ambient_brightness);
+        // Lighter in the shade than any night: nothing else lights it.
+        let night = Palette::of(SkyStyle::Night);
+        assert!(volcano.ambient_brightness >= night.ambient_brightness);
         assert_eq!(volcano.sun_disc, Color::NONE);
     }
 

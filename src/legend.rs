@@ -278,15 +278,22 @@ pub fn race_prompts(
         (first(Action::Throttle), lang.action_throttle()),
         (first(Action::Brake), lang.hint_brake()),
         (steer, lang.hint_steer()),
-        // What pulls a wheelie on wheels drifts where the bikes hover.
-        (
-            first(Action::Wheelie),
-            if hover {
-                lang.action_drift()
+        // What drifts where the bikes hover pulls a wheelie on wheels, and
+        // so does a gamepad's nitro button, the handier: that one is shown.
+        if hover {
+            (first(Action::Wheelie), lang.action_drift())
+        } else {
+            let on_nitro = match device {
+                ActiveDevice::Keyboard => Vec::new(),
+                _ => first(Action::Nitro),
+            };
+            let badges = if on_nitro.is_empty() {
+                first(Action::Wheelie)
             } else {
-                lang.action_wheelie()
-            },
-        ),
+                on_nitro
+            };
+            (badges, lang.action_wheelie())
+        },
     ];
     if hover {
         prompts.push((first(Action::Nitro), lang.action_nitro()));
@@ -881,6 +888,25 @@ mod tests {
         );
         assert_eq!(pad[0].action, "Throttle");
         assert_eq!(pad[0].badges[0].label, Label::Text("R1".into()));
+        // On a gamepad, the wheelie on cross; hovering, the drift on square
+        // and the nitro on cross.
+        let on = |prompts: &[KeyPrompt], action: &str| {
+            let prompt = prompts.iter().find(|p| p.action == action);
+            prompt.map(|p| p.badges[0].label.clone())
+        };
+        let (cross, square) = (
+            Some(Label::Glyphs(vec![Glyph::Cross])),
+            Some(Label::Glyphs(vec![Glyph::Square])),
+        );
+        assert_eq!(on(&pad, "Wheelie"), cross);
+        let hovering = race_prompts(
+            ActiveDevice::PlayStation,
+            Language::English,
+            &controls,
+            true,
+        );
+        assert_eq!(on(&hovering, "Drift"), square);
+        assert_eq!(on(&hovering, "Nitro"), cross);
         // The sound: Select held with the top face button on a gamepad.
         let sound = pad.iter().find(|p| p.action == "Sound").unwrap();
         assert_eq!(sound.badges.len(), 2);

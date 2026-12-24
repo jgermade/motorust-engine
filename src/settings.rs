@@ -898,6 +898,7 @@ pub enum Action {
     Right,
     Wheelie,
     /// Where the bikes hover: the nitro (see `crate::bike::BikeState::nitro`).
+    /// On wheels it pulls the wheelie too.
     Nitro,
     Restart,
     Pause,
@@ -921,8 +922,8 @@ impl Action {
             Action::Brake => lang.action_brake(),
             Action::Left => lang.action_left(),
             Action::Right => lang.action_right(),
-            Action::Wheelie => lang.action_wheelie(),
-            Action::Nitro => lang.action_nitro(),
+            Action::Wheelie => lang.action_drift_or_wheelie(),
+            Action::Nitro => lang.action_nitro_or_wheelie(),
             Action::Restart => lang.restart(),
             Action::Pause => lang.action_pause(),
         }
@@ -1013,10 +1014,10 @@ impl Default for Controls {
         use GamepadButton as B;
         use KeyCode as K;
         Self {
-            // The triggers to go and to brake; the face buttons for the
-            // wheelie (the drift where the bikes hover) on X (Xbox) or
-            // square (PlayStation), and B or circle, and the nitro on A or
-            // cross.
+            // The triggers to go and to brake; where the bikes hover, the
+            // drift on X (Xbox) or square (PlayStation), and B or circle,
+            // and the nitro on A or cross. On wheels all three pull the
+            // wheelie.
             throttle: Binding::new(&[K::KeyW, K::ArrowUp], &[B::RightTrigger2]),
             brake: Binding::new(&[K::KeyS, K::ArrowDown], &[B::LeftTrigger2]),
             left: Binding::new(&[K::KeyA, K::ArrowLeft], &[B::DPadLeft]),

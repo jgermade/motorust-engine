@@ -69,6 +69,14 @@ const MERGE_BEHIND: f32 = 4.0;
 const MERGE_AHEAD: f32 = 15.0;
 const MERGE_MARGIN: f32 = 1.5;
 const MERGE_YIELD: f32 = 8.0;
+/// Past a road bike's top speed it does so from further back, up to this many
+/// times: the same metres go by in no time (see [`HOVER_ROOM_FROM`]).
+const HOVER_MERGE_ZONE: f32 = 3.5;
+/// Past a road bike's top speed (see [`HOVER_ROOM_FROM`]), over this long
+/// before it leaves the lap by a branch without a loop (s), a rival gives way
+/// as much to a bike about level with it on the side the branch leaves from:
+/// that one may well keep to the lap, and their ways would cross.
+const SPLIT_TIME: f32 = 2.5;
 /// Round a loop, how long a rival takes to get back to its line across the
 /// running surface (s), how far it turns for that at most (rad), and how
 /// long it takes to point the way it wants to (s).
@@ -352,11 +360,12 @@ pub fn plan_line(
         .map(across)
         .collect();
     // Coming off a branch without a loop, it joins the lap on its line
-    // there: it gives way to the bikes on the lap about level with it and
-    // near that line, dropping in behind them.
+    // there: it gives way to the bikes on the lap about level with it on
+    // that line or anywhere it crosses to get to it, dropping in behind them.
     if let Waypoint::Road(road, index) = way
         && track.forks().iter().any(|fork| fork.road == road)
     {
+        let zone = MERGE_ZONE * (1.0 + (HOVER_MERGE_ZONE - 1.0) * faster);
         let branch = track.road(road);
         let last = branch.sample_count() - 1;
         let to_join = (last - index.min(last)) as f32 * branch.step_length();
@@ -368,13 +377,21 @@ pub fn plan_line(
             .iter()
             .map(|other| other.speed)
             .fold(speed, f32::max);
-        let back = MERGE_BEHIND + (quickest - speed) * joining.min(MERGE_ZONE / speed.max(1.0));
+        let back = MERGE_BEHIND + (quickest - speed) * joining.min(zone / speed.max(1.0));
         let before = (back / track.step_length()).ceil() as usize + 4;
+        let before = before.min(track.sample_count() / 2);
         let reach = (horizon / track.step_length()).ceil() as usize + before;
         let on_lap = |other: &Traffic| {
             let from = (here as usize + track.sample_count() - before) % track.sample_count();
             track.nearest_among(other.position, from, reach).lateral
         };
+        let mine = on_lap(&Traffic {
+            position: state.position,
+            elevation: state.elevation,
+            speed,
+        });
+        let room = clearance + MERGE_MARGIN;
+        let crossed = mine.min(line) - room..mine.max(line) + room;
         let yielding = traffic
             .iter()
             .filter_map(|other| {
@@ -386,7 +403,7 @@ pub fn plan_line(
                 let level = far > -MERGE_BEHIND
                     && near < MERGE_AHEAD
                     && track.nearest_at(other.position, other.elevation).road != road
-                    && (on_lap(other) - line).abs() < clearance + MERGE_MARGIN;
+                    && crossed.contains(&on_lap(other));
                 // Slow enough that it is far enough ahead by then, though
                 // no more than twice as much slower as by default.
                 let clear = other.speed * to_join / (MERGE_AHEAD + to_join - gap).max(1.0);
@@ -397,8 +414,35 @@ pub fn plan_line(
                 })
             })
             .reduce(f32::min);
-        if let (true, Some(yielding)) = (to_join < MERGE_ZONE, yielding) {
+        if let (true, Some(yielding)) = (to_join < zone, yielding) {
             return (line, yielding.max(0.0));
+        }
+    }
+    if let Waypoint::Road(0, index) = way
+        && faster > 0.0
+    {
+        let count = (speed * SPLIT_TIME / track.step_length()).ceil() as usize;
+        let leaving = track.forks().iter().find(|fork| {
+            rival.takes(fork)
+                && (fork.fork + track.sample_count() - index) % track.sample_count() <= count
+        });
+        if let Some(fork) = leaving {
+            let mine = across(&Traffic {
+                position: state.position,
+                elevation: state.elevation,
+                speed,
+            });
+            let yielding = traffic
+                .iter()
+                .filter(|other| {
+                    (-MERGE_BEHIND..MERGE_AHEAD).contains(&gap_to(other))
+                        && (across(other) - mine) * fork.side > 0.0
+                })
+                .map(|other| other.speed - MERGE_YIELD)
+                .reduce(f32::min);
+            if let Some(yielding) = yielding {
+                return (line, yielding.max(0.0));
+            }
         }
     }
     let limit = way.half_width(track) - EDGE_MARGIN;
@@ -499,6 +543,12 @@ pub fn decide(
     let to_target = target.point(track, line) - state.position;
     let angle = wrap_angle(heading_of(to_target) - state.heading);
     let wanted_curvature = 2.0 * angle.sin() / to_target.length().max(1.0);
+    // In a tube the bike turns with it on its own: steering only does the
+    // rest. (Else it would cut in, and never get to its line.)
+    let wanted_curvature = match way[0] {
+        Waypoint::Road(0, index) => wanted_curvature - super::led_round(track, index, speed),
+        _ => wanted_curvature,
+    };
     // Where the road grips harder (the toy cars' banked track), the same
     // steering turns it more, as the physics has it.
     let held = way[0].grip(track);
@@ -1401,9 +1451,11 @@ pub mod tests {
         // Long enough for a lap of the longest track.
         let ridden = ride_pack(track, tuning, &mut pack, 100.0, |pack| {
             for (i, racer) in pack.iter().enumerate() {
+                // Between its walls, whichever they are.
                 assert!(
                     racer.state.ride.is_some()
-                        || track.distance_to_centerline(racer.state.position) < 11.5,
+                        || track.distance_to_centerline(racer.state.position)
+                            < track.wall().max(11.5),
                     "el rival {i} se ha salido de {name} en {:?}",
                     racer.state.position
                 );

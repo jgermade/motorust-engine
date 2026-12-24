@@ -12,6 +12,7 @@ use bevy::prelude::*;
 
 use super::lamps::Lamp;
 use super::quads::MeshBuilder;
+use super::scenery::{BridgeStyle, Scenery};
 use crate::geometry::random01;
 use crate::track::Track;
 
@@ -56,6 +57,25 @@ const GLINT_BRIGHT: (f32, f32) = (0.12, 0.6);
 const HULL: Color = Color::srgb(0.13, 0.14, 0.17);
 const BAND: Color = Color::srgb(0.98, 0.62, 0.08);
 
+/// Whether road number `number` runs where the lap is over the water at its
+/// point `index`: the lap itself, or a way off it beside it.
+pub fn is_over_water(track: &Track, scenery: &Scenery, number: usize, index: usize) -> bool {
+    let along = track.road(number).lap_along_at(index);
+    let lap = track.lap_length();
+    scenery
+        .bridges
+        .iter()
+        .any(|bridge| bridge.style == BridgeStyle::Water && bridge.span.contains(along, lap))
+}
+
+/// Whether road number `number` is the water itself at its point `index`: a
+/// way off the lap, until their walls part and it climbs onto a deck of its
+/// own.
+pub fn is_afloat(track: &Track, scenery: &Scenery, number: usize, index: usize) -> bool {
+    is_over_water(track, scenery, number, index)
+        && (number == 0 || track.road(number).apart_at(index) <= 0.0)
+}
+
 /// What floats along a stretch over the water.
 pub struct Afloat {
     /// The buoys and the beacons.
@@ -67,25 +87,86 @@ pub struct Afloat {
     pub lamps: Vec<Lamp>,
 }
 
-/// What floats along the points `indices` of the lap, its lamps in `color`.
-pub fn afloat(track: &Track, indices: &[usize], color: Color) -> Afloat {
+/// The stretches, as (fractional) places in a list of `count` points, where
+/// `clear` (m) says they are clear of something: to where each ends to a
+/// hair.
+fn stretches(count: usize, clear: impl Fn(usize) -> f32) -> Vec<(f32, f32)> {
+    let clears: Vec<f32> = (0..count).map(clear).collect();
+    let mut found: Vec<(f32, f32)> = Vec::new();
+    for k in 1..count {
+        let (from, to) = (clears[k - 1], clears[k]);
+        let cross = (k - 1) as f32 + from / (from - to);
+        match (from > 0.0, to > 0.0) {
+            (false, false) => {}
+            (false, true) => found.push((cross, k as f32)),
+            (true, after) => {
+                let end = if after { k as f32 } else { cross };
+                match found.last_mut() {
+                    Some(last) if last.1 == (k - 1) as f32 => last.1 = end,
+                    _ => found.push(((k - 1) as f32, end)),
+                }
+            }
+        }
+    }
+    found
+}
+
+/// What floats along the points `indices` of road number `number` of
+/// `track`, its lamps in `color`. Where another road meets it, its buoys and
+/// its lines go up to that one's, and none across it.
+pub fn afloat(track: &Track, number: usize, indices: &[usize], color: Color) -> Afloat {
     let mut bodies = MeshBuilder::default();
     let mut lights = MeshBuilder::default();
     let mut lamps = Vec::new();
-    let at =
-        |i: usize, side: f32, out: f32| track.surface_point(i, side * (track.wall_at(i) + out));
+    let line = track.road(number);
+    let at = |i: usize, side: f32, out: f32| {
+        track.surface_point_on(number, i, side * (line.wall_at(i) + out))
+    };
+    let clear = |i: usize, side: f32, out: f32| {
+        let here = at(i, side, out);
+        let only = |_: usize| true;
+        track
+            .clear_of_other_roads(
+                number,
+                Vec2::new(here.x, here.z),
+                here.y,
+                only,
+                |road, near| road.wall_at(near.index) + out,
+            )
+            .min(20.0)
+    };
+    // Some way on from a point of the list to the next.
+    let between = |s: f32, side: f32, out: f32| {
+        let k = (s as usize).min(indices.len() - 2);
+        at(indices[k], side, out).lerp(at(indices[k + 1], side, out), s - k as f32)
+    };
     for side in [1.0, -1.0] {
-        let buoys: Vec<usize> = indices.iter().copied().step_by(BUOY_EVERY).collect();
-        for &i in &buoys {
-            buoy(&mut bodies, &mut lights, at(i, side, BUOY_OUT));
-        }
-        for pair in buoys.windows(2) {
-            let [a, b] = [pair[0], pair[1]].map(|i| at(i, side, BUOY_OUT) + Vec3::Y * LINE_HEIGHT);
-            lights.beam(a, b, LINE_THICK, LINE_THICK, Color::WHITE);
+        let edges = stretches(indices.len(), |k| clear(indices[k], side, BUOY_OUT));
+        for (from, to) in edges {
+            // One at each end, and evenly between.
+            let mut buoys = vec![from];
+            let first = (from as usize / BUOY_EVERY + 1) * BUOY_EVERY;
+            buoys.extend(
+                (first..indices.len())
+                    .step_by(BUOY_EVERY)
+                    .map(|k| k as f32)
+                    .take_while(|&s| s < to - 1.0),
+            );
+            buoys.push(to);
+            for &s in &buoys {
+                buoy(&mut bodies, &mut lights, between(s, side, BUOY_OUT));
+            }
+            for pair in buoys.windows(2) {
+                let [a, b] =
+                    [pair[0], pair[1]].map(|s| between(s, side, BUOY_OUT) + Vec3::Y * LINE_HEIGHT);
+                lights.beam(a, b, LINE_THICK, LINE_THICK, Color::WHITE);
+            }
         }
         // The broken lines on the water.
         for (k, pair) in indices.windows(2).enumerate() {
-            if k % (DASH.0 + DASH.1) >= DASH.0 {
+            if k % (DASH.0 + DASH.1) >= DASH.0
+                || pair.iter().any(|&i| clear(i, side, -DASH_IN) < 0.0)
+            {
                 continue;
             }
             let edge =
@@ -102,8 +183,14 @@ pub fn afloat(track: &Track, indices: &[usize], color: Color) -> Afloat {
             );
         }
     }
-    for (number, &i) in indices.iter().step_by(BEACON_EVERY).enumerate() {
-        let side = if number % 2 == 0 { 1.0 } else { -1.0 };
+    // The beacons, along the lap.
+    let beacons = indices.iter().step_by(BEACON_EVERY).enumerate();
+    for (count, &i) in beacons.filter(|_| number == 0) {
+        let side = if count % 2 == 0 { 1.0 } else { -1.0 };
+        // (Not where another road goes by there.)
+        if clear(i, side, BEACON_OUT) < 0.0 {
+            continue;
+        }
         let foot = at(i, side, BEACON_OUT);
         let top = foot + Vec3::Y * BEACON_HEIGHT;
         ring(&mut bodies, foot - Vec3::Y * 0.6, (1.3, 1.1), 1.2, HULL);
@@ -128,7 +215,10 @@ pub fn afloat(track: &Track, indices: &[usize], color: Color) -> Afloat {
     Afloat {
         bodies: bodies.build(),
         lights: lights.build(),
-        glints: glints(track, indices),
+        glints: match number {
+            0 => glints(track, indices),
+            _ => MeshBuilder::default().build(),
+        },
         lamps,
     }
 }
@@ -254,11 +344,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_line_of_buoys_ends_where_another_road_begins() {
+        // Clear for two points and a half, then not until half a point on.
+        let clear = [3.0, 2.0, 1.0, -1.0, -1.0, 1.0, 4.0];
+        assert_eq!(stretches(7, |k| clear[k]), [(0.0, 2.5), (4.5, 6.0)]);
+        assert_eq!(stretches(4, |_| 1.0), [(0.0, 3.0)]);
+        assert!(stretches(4, |_| -1.0).is_empty());
+    }
+
+    #[test]
     fn what_floats_by_a_stretch_over_the_water_leaves_it_clear() {
         let circuit = crate::testing::demo_circuit();
         let track = Track::new(&circuit.layout);
         let indices: Vec<usize> = (100..260).collect();
-        let afloat = afloat(&track, &indices, Color::WHITE);
+        let afloat = afloat(&track, 0, &indices, Color::WHITE);
         assert_eq!(afloat.lamps.len(), indices.len().div_ceil(BEACON_EVERY));
         for (mesh, name) in [
             (&afloat.bodies, "bodies"),
