@@ -2017,6 +2017,27 @@ impl Track {
         self.nearest_on(point, None)
     }
 
+    /// Like [`Self::nearest`], of the places `keep` keeps alone, if any.
+    pub fn nearest_of(&self, point: Vec2, keep: impl Fn(&Nearest) -> bool) -> Option<Nearest> {
+        (0..=self.side_roads.len()).fold(None, |best: Option<Nearest>, number| {
+            let road = self.road(number);
+            let on = |here: &Nearest| Nearest {
+                road: number,
+                ..*here
+            };
+            let here = if road.searches_grid(point) {
+                let reach = best.map_or(f32::INFINITY, |best| best.distance);
+                road.nearest_in_grid(point, reach, |here| keep(&on(here)))
+            } else {
+                (0..road.segment_count())
+                    .map(|index| road.project(index, point))
+                    .filter(|here| keep(&on(here)))
+                    .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            };
+            closer(best, here.map(|here| on(&here)))
+        })
+    }
+
     /// Like [`Self::nearest`], for something at `height` (a bike, its
     /// rider): where the track passes over itself, the point on the stretch
     /// at its level, so a bike in the tunnel underneath stays on its road and
@@ -3663,6 +3684,26 @@ pub mod tests {
                 assert_eq!(every.index, nearest.index);
             }
         }
+    }
+
+    #[test]
+    fn the_nearest_of_some_places_is_the_nearest_of_them_alone() {
+        let track = Track::new(&crate::testing::motocross_oval(&[]));
+        let point = track.offset_point(40, 9.0);
+        let every = track.nearest(point);
+        let same = track.nearest_of(point, |_| true).expect("a road");
+        assert_eq!((every.road, every.index), (same.road, same.index));
+        let far = |here: &Nearest| track.along(here) > 0.5 * track.lap_length();
+        let of = track.nearest_of(point, far).expect("a road");
+        let least = (0..track.sample_count())
+            .filter(|&index| track.lap_along_at(index) > 0.5 * track.lap_length())
+            .map(|index| track.centerline()[index].distance(point))
+            .fold(f32::INFINITY, f32::min);
+        // (To a stretch between two points: across the line, it is kept or not
+        // by the end of it that is nearest.)
+        let apart = (of.distance - least).abs();
+        assert!(far(&of) && apart < 1.1 * track.step_length(), "{apart}");
+        assert!(track.nearest_of(point, |_| false).is_none());
     }
 
     #[test]

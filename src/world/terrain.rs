@@ -18,8 +18,8 @@ use super::flowers::{FlowerMap, phlox_color};
 use super::realm::Realm;
 use super::road::rampart;
 use super::scenery::{
-    BridgeStyle, Coast, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil, Turf, Water,
-    over_some, span,
+    Bridge, BridgeStyle, Coast, Desert, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil,
+    Turf, Water, over_some, span,
 };
 use super::sky::MEDITERRANEAN_SUN;
 use super::structures::{TUNNEL_SHELL, Tunnels};
@@ -148,6 +148,8 @@ pub struct Terrain {
     flowers: Option<FlowerMap>,
     /// Where the ground stays grass however steep it is.
     turf: &'static [Turf],
+    /// Where the land is dry (see [`dry`]).
+    deserts: &'static [Desert],
     /// Where the granite is of another colour.
     rock_tints: &'static [RockTint],
     /// The corners of the fine part of the grid, round the roads: past it
@@ -524,7 +526,7 @@ impl Terrain {
                     {
                         return track.height_beside(&tunnel) - UNDER_ROAD;
                     }
-                    shaper.height_at(point, Some(&track.nearest(point)))
+                    shaper.height_at(point, Some(&shaper.nearest(point)))
                 })
                 .collect::<Vec<_>>()
         };
@@ -559,6 +561,7 @@ impl Terrain {
             _ => None,
         };
         let turf = scenery.turf;
+        let deserts = scenery.deserts;
         let sculpt = scenery.sculpt;
         let painted =
             |p: Vec3| sculpt.and_then(|sculpt| sculpt.paint_at(Vec2::new(p.x, p.z)).ground());
@@ -573,7 +576,9 @@ impl Terrain {
                         hollow,
                         mountain,
                         up,
-                        painted(p).or_else(|| laid(soil, waters, p, mountain, up)),
+                        painted(p)
+                            .or_else(|| laid(soil, waters, p, mountain, up))
+                            .or_else(|| dry(deserts, p, up)),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -587,6 +592,7 @@ impl Terrain {
             waters,
             flowers,
             turf,
+            deserts,
             rock_tints: scenery.rock_tints,
             fine,
             mountain,
@@ -705,7 +711,8 @@ impl Terrain {
             self.on_grid(&self.mountain, point),
             self.on_grid(&self.up, point),
         );
-        if let Some(ground) = laid(self.soil, self.waters, p, mountain, up) {
+        let made = laid(self.soil, self.waters, p, mountain, up);
+        if let Some(ground) = made.or_else(|| dry(self.deserts, p, up)) {
             return ground;
         }
         if self.soil == Soil::Lunar && !is_earth_realm(point) && ground != Ground::Rock {
@@ -775,6 +782,7 @@ impl Terrain {
                     let mountain = self.on_grid(&self.mountain, point);
                     let up = self.on_grid(&self.up, point);
                     laid(self.soil, self.waters, p, mountain, up)
+                        .or_else(|| dry(self.deserts, p, up))
                 }),
         )
     }
@@ -906,7 +914,12 @@ impl Terrain {
             (Soil::Lunar, _) if !earth => lunar_vertex_color(ground, p, normal),
             (Soil::Checkered, Ground::Rock) => soil_vertex_color(p, normal),
             (_, Ground::Grass) => self.grass_color(p, normal),
-            _ => ground_vertex_color(ground, p, normal),
+            _ => dried(
+                ground_vertex_color(ground, p, normal),
+                ground,
+                p,
+                self.deserts,
+            ),
         }
     }
 
@@ -1111,7 +1124,10 @@ impl Terrain {
                                             smoothstep(0.0, WILD_REACH, outside).max(mountain);
                                         shaded(self.grass_tint(p, normal, wild), self.grass_shade)
                                     }
-                                    _ => ground_vertex_color(ground_type, p, normal),
+                                    _ => {
+                                        let color = ground_vertex_color(ground_type, p, normal);
+                                        dried(color, ground_type, p, self.deserts)
+                                    }
                                 };
                                 let color = if mountain > 0.0 {
                                     weathered(color, ground_type, p, hollow, mountain)
@@ -1948,6 +1964,7 @@ impl<'a> Shaper<'a> {
                     .zip(road.ground_elevations())
                     .enumerate()
                     .step_by(4)
+                    .filter(|(index, _)| !aloft(scenery.bridges, road.lap_along_at(*index), lap))
                     .map(|(index, (&point, height))| {
                         let under = under_rampart(scenery, lap, road.lap_along_at(index));
                         (point, height - under)
@@ -2100,6 +2117,19 @@ impl<'a> Shaper<'a> {
         nearest.distance - (self.track.wall() - WALL_DISTANCE).max(0.0)
     }
 
+    /// The road nearest to `point` that the ground follows: not where the lap
+    /// is up in the air ([`BridgeStyle::Aloft`]).
+    fn nearest(&self, point: Vec2) -> Nearest {
+        let nearest = self.track.nearest(point);
+        let aloft = |here: &Nearest| aloft(self.scenery.bridges, self.track.along(here), self.lap);
+        if !aloft(&nearest) {
+            return nearest;
+        }
+        self.track
+            .nearest_of(point, |here| !aloft(here))
+            .unwrap_or(nearest)
+    }
+
     /// Altura del terreno en un punto. `nearest` es la carretera más cercana,
     /// o `None` si está tan lejos que no importa.
     fn height_at(&self, point: Vec2, nearest: Option<&Nearest>) -> f32 {
@@ -2192,7 +2222,7 @@ impl<'a> Shaper<'a> {
         // Bajo los puentes, el terreno sigue su forma natural (el mar de la
         // ría), siempre por debajo del tablero.
         let bridge = over_some(self.scenery.bridges, along, self.lap, 15.0, |style| {
-            style != BridgeStyle::Rampart
+            !matches!(style, BridgeStyle::Rampart | BridgeStyle::Aloft)
         });
         if bridge > 0.0 {
             let wild = self.natural(point) + self.slopes(point) + self.rocks(point) + mountains;
@@ -2289,6 +2319,13 @@ const ARENA_SLOPE: f32 = 1.1;
 /// How much further under the track than elsewhere the ground is (m): its
 /// grid cuts straight across where a bend eases into its bank.
 const ARENA_UNDER: f32 = 0.11;
+
+/// Whether the lap is up in the air `along` it, on what a theme makes (see
+/// [`super::scenery::BridgeStyle::Aloft`]).
+fn aloft(bridges: &[Bridge], along: f32, lap: f32) -> bool {
+    (bridges.iter())
+        .any(|bridge| bridge.style == BridgeStyle::Aloft && bridge.span.contains(along, lap))
+}
 
 /// How far under the road the ground lies `along` the lap where the road
 /// runs along the top of a rampart (m; see
@@ -3073,6 +3110,33 @@ fn snow_color(p: Vec3, normal: Vec3) -> Color {
 /// water.
 fn dampness(p: Vec3) -> f32 {
     ((BEACH_HEIGHT - p.y) / (BEACH_HEIGHT - SEA_LEVEL)).clamp(0.0, 1.0)
+}
+
+/// What the ground is at `p`, facing `up` this much, where the land is dry
+/// (`deserts`, their edges ragged): sand, but for its steep faces, which are
+/// as anywhere.
+fn dry(deserts: &[Desert], p: Vec3, up: f32) -> Option<Ground> {
+    let point = Vec2::new(p.x, p.z);
+    let ragged = || 0.35 * (fbm(point / 38.0 + Vec2::splat(17.0), 3) - 0.5);
+    let inside = deserts.iter().any(|desert| {
+        let out = point.distance(desert.center) / desert.radius;
+        out < 1.2 && out + ragged() < 1.0
+    });
+    (inside && up > CLIFF_NORMAL_Y).then_some(Ground::Sand)
+}
+
+/// The colour of dry land's sand, over a beach's: ochre.
+const DRY: Vec3 = Vec3::new(1.0, 0.74, 0.46);
+
+/// The colour of `ground` at `p` as `color` is anywhere: ochre, if it is the
+/// sand of `deserts` and not a beach's.
+fn dried(color: [f32; 4], ground: Ground, p: Vec3, deserts: &[Desert]) -> [f32; 4] {
+    if ground != Ground::Sand || p.y < BEACH_HEIGHT || dry(deserts, p, 1.0).is_none() {
+        return color;
+    }
+    let [r, g, b, a] = color;
+    let [r, g, b] = (Vec3::new(r, g, b) * DRY).to_array();
+    [r, g, b, a]
 }
 
 /// What the ground at `p` is whatever its height, where the soil says so: a
@@ -4091,6 +4155,26 @@ pub mod tests {
         let snow = ice_vertex_color(Ground::Snow, Vec3::new(3.0, 5.0, 8.0), Vec3::Y);
         let ice = ice_vertex_color(Ground::Rock, Vec3::new(3.0, 5.0, 8.0), Vec3::X);
         assert!(snow[0] > 0.6 && ice[2] > 1.3 * ice[0], "{snow:?} {ice:?}");
+    }
+
+    #[test]
+    fn dry_land_is_sand_but_on_its_faces_and_not_past_its_edge() {
+        let deserts = [Desert {
+            center: Vec2::new(100.0, -40.0),
+            radius: 80.0,
+        }];
+        let at = |x: f32, up: f32| dry(&deserts, Vec3::new(x, 12.0, -40.0), up);
+        assert_eq!(at(100.0, 1.0), Some(Ground::Sand));
+        assert_eq!(at(130.0, 0.95), Some(Ground::Sand));
+        assert_eq!(at(100.0, 0.3), None);
+        assert_eq!(at(200.0, 1.0), None);
+        assert_eq!(dry(&[], Vec3::ZERO, 1.0), None);
+        // Its sand ochre, a beach's as it was.
+        let white = [1.0; 4];
+        let inland = dried(white, Ground::Sand, Vec3::new(100.0, 12.0, -40.0), &deserts);
+        assert!(inland[0] > inland[1] && inland[1] > inland[2]);
+        let beach = dried(white, Ground::Sand, Vec3::new(100.0, 0.5, -40.0), &deserts);
+        assert_eq!(beach, white);
     }
 
     #[test]

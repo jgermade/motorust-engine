@@ -385,6 +385,9 @@ pub fn structure_pieces(
             ));
             continue;
         }
+        if bridge.style == BridgeStyle::Aloft {
+            continue;
+        }
         if bridge.style == BridgeStyle::Rampart {
             for (mesh, texture) in [
                 (rampart::deck(track, &indices), &textures.slabs),
@@ -2217,6 +2220,7 @@ pub mod tests {
                     | BridgeStyle::OrangeTrack
                     | BridgeStyle::Tube
                     | BridgeStyle::Water
+                    | BridgeStyle::Aloft
                     | BridgeStyle::Slide => continue,
                     BridgeStyle::RedArches => bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Truss => truss_bridge_meshes(&track, &terrain, &indices),

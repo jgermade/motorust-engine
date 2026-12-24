@@ -1522,6 +1522,8 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             BridgeStyle::Tube | BridgeStyle::Water => None,
             // Its battlements (see `rampart`).
             BridgeStyle::Rampart => None,
+            // What carries it has edges of its own.
+            BridgeStyle::Aloft => None,
             BridgeStyle::SlotTrack => Some(WallStyle::SlotBorder),
             BridgeStyle::OrangeTrack => Some(WallStyle::OrangeEdge),
             BridgeStyle::Slide => Some(WallStyle::ChuteSide),
@@ -3100,7 +3102,10 @@ pub mod tests {
                         };
                         assert_eq!(wall, Some(style), "{}", circuit.name);
                     }
-                    BridgeStyle::Tube | BridgeStyle::Water | BridgeStyle::Rampart => {
+                    BridgeStyle::Tube
+                    | BridgeStyle::Water
+                    | BridgeStyle::Rampart
+                    | BridgeStyle::Aloft => {
                         assert_eq!(wall, None)
                     }
                     // A dam's crest: a low parapet over the lake, a barrier

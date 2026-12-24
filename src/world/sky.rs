@@ -308,6 +308,37 @@ impl Palette {
                 glint: GLINT,
                 deep_water: None,
             },
+            // A clear day as the cartoons drawn on cels and shot on film have
+            // it: a clean blue overhead, cyan above the horizon and nearly
+            // white at it; the light a cream; the shade light, for it was
+            // painted as a second colour, not as the lack of light, and
+            // leaning to lilac; and the picture as an old print of it: a
+            // little faded, a little warm, its blacks never black.
+            SkyStyle::Cel => Self {
+                zenith: Color::srgb(0.2, 0.5, 0.82),
+                above_horizon: Color::srgb(0.47, 0.75, 0.92),
+                horizon: Color::srgb(0.8, 0.93, 0.95),
+                glow: 0.0,
+                glow_color: Color::WHITE,
+                sun_azimuth: SUN_AZIMUTH,
+                sun_elevation: SUN_ELEVATION,
+                sun_disc: Color::srgb(1.0, 0.99, 0.94),
+                sunlight: Color::srgb(1.0, 0.95, 0.84),
+                sunlight_strength: 1.0,
+                ambient: Color::srgb(0.8, 0.8, 1.0),
+                ambient_brightness: 950.0,
+                clouds: Color::srgb(1.0, 1.0, 0.98),
+                fog: FOG,
+                grade: Grade {
+                    saturation: 0.88,
+                    contrast: 0.98,
+                    exposure: 0.22,
+                    warmth: 0.003,
+                    highlight_saturation: 0.9,
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
             // The sun low in the west-north-west, in front on the start
             // straight: violet overhead, rose above the horizon and orange
             // at it, glowing towards the sun; warm, slanting light and
@@ -2279,6 +2310,7 @@ mod tests {
         for style in [
             SkyStyle::Day,
             SkyStyle::Temperate,
+            SkyStyle::Cel,
             SkyStyle::Mediterranean,
             SkyStyle::GoldenHour,
             SkyStyle::Dusk,

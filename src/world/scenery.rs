@@ -304,6 +304,11 @@ pub enum SkyStyle {
     /// neither as pure nor as vivid as under [`SkyStyle::Day`].
     Temperate,
     Mediterranean,
+    /// A clear day as the backgrounds of the cartoons drawn on film were
+    /// painted: the sky from a clean blue to a pale cyan, a light the colour
+    /// of cream, the shade light and lilac, and the colours as soft as an
+    /// old print's. For a circuit drawn in ink ([`Scenery::inked`]).
+    Cel,
     GoldenHour,
     Dusk,
     /// A summer sunset in high country, the hills' long shadows over one
@@ -446,9 +451,14 @@ impl BridgeStyle {
     }
 
     /// Whether the road is not drawn along it: a wooden one's planks are the
-    /// road, as a rampart's slabs are, and over the water there is none.
+    /// road, as a rampart's slabs are, over the water there is none, and
+    /// aloft it is a theme's.
     pub fn bare(self) -> bool {
-        self.wooden() || matches!(self, BridgeStyle::Water | BridgeStyle::Rampart)
+        self.wooden()
+            || matches!(
+                self,
+                BridgeStyle::Water | BridgeStyle::Rampart | BridgeStyle::Aloft
+            )
     }
 }
 
@@ -515,6 +525,12 @@ pub enum BridgeStyle {
     /// through a tower, blocks of masonry fill in what is between them and
     /// the battlements.
     Rampart,
+    /// Nothing at all of the engine's, neither deck nor road nor walls: the
+    /// lap up in the air on the back of something a theme makes (a
+    /// dragon's), which draws what the bikes ride on. The ground lies as if
+    /// no road were there: it neither climbs to it nor is cut away under it,
+    /// past either end of the span following the road on the ground.
+    Aloft,
 }
 
 /// A dam across a gorge, as El Atazar's, with the road along its crest (a
@@ -836,6 +852,10 @@ pub struct Scenery {
     /// tunnels are dug through the rock (see [`Scenery::excavation`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub halls: &'static [Hall],
+    /// Whether it is drawn in ink, as a cartoon is: its light in flat bands
+    /// and dark lines round things (see `crate::camera::ink`).
+    #[serde(default)]
+    pub inked: bool,
     /// The colour of the halo the rear wheel leaves behind it on the road
     /// while the bike rides a wheelie, as a spin in a platformer, or
     /// `None` for none (see `crate::bike::wheelie_halo`).
@@ -850,6 +870,9 @@ pub struct Scenery {
     /// Where the ground stays grass however steep it is (see [`Turf`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub turf: &'static [Turf],
+    /// Where the land is dry, and nothing grows (see [`Desert`]).
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub deserts: &'static [Desert],
     /// Where the granite is of another colour (see [`RockTint`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub rock_tints: &'static [RockTint],
@@ -1129,6 +1152,15 @@ pub struct Turf {
     pub center: Vec2,
     pub radius: f32,
     pub steepest: f32,
+}
+
+/// A round stretch of dry land (see [`Scenery::deserts`]): sand where there
+/// would be grass, its edge ragged, the rock of its steep faces as it is.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Desert {
+    pub center: Vec2,
+    pub radius: f32,
 }
 
 /// A round stretch of land whose granite is of another colour (see

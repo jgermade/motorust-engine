@@ -362,14 +362,14 @@ impl ExtractComponent for SpeedBlur {
 /// How the pass reads the depth of a camera's picture: not at all (on the
 /// web), or one sample a pixel, or one of the several a pixel has.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Depth {
+pub(super) enum Depth {
     Off,
     Single,
     Multisampled,
 }
 
 impl Depth {
-    fn of(msaa: &Msaa) -> Self {
+    pub(super) fn of(msaa: &Msaa) -> Self {
         if !READS_DEPTH {
             Depth::Off
         } else if msaa.samples() > 1 {
@@ -384,7 +384,7 @@ impl Depth {
 /// each camera, at an offset each, and the depth (a layout for each way of
 /// reading it, see [`Depth`]).
 #[derive(Resource)]
-struct BlurPipeline {
+pub(super) struct BlurPipeline {
     layouts: [BindGroupLayoutDescriptor; 3],
     sampler: Sampler,
     fullscreen_shader: FullscreenShader,
@@ -476,7 +476,7 @@ impl SpecializedRenderPipeline for BlurPipeline {
 /// The pipeline a camera's speed blur is drawn with, and how it reads the
 /// depth.
 #[derive(Component)]
-struct BlurPipelineId(CachedRenderPipelineId, Depth);
+pub(super) struct BlurPipelineId(CachedRenderPipelineId, Depth);
 
 /// The pipeline for each camera that blurs, for the picture it draws into.
 fn specialize(
@@ -497,7 +497,7 @@ fn specialize(
 /// the module's notes for why its bind group is made every time). Only
 /// while it blurs: then it has its [`SpeedBlur`] (and its offset among the
 /// cameras' settings this frame).
-fn speed_blur(
+pub(super) fn speed_blur(
     view: ViewQuery<(
         &ViewTarget,
         &BlurPipelineId,
