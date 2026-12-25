@@ -15,7 +15,7 @@ use bevy::shader::ShaderRef;
 use super::Assets3d;
 use super::lamps::Lamp;
 use super::quads::MeshBuilder;
-use super::scenery::{LavaFall, LavaStream, Scenery, Span};
+use super::scenery::{LavaFall, LavaStream, Scenery};
 use super::sea::SeaMaterial;
 use super::structures::indices;
 use super::terrain::Terrain;

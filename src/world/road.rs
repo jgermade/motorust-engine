@@ -16,7 +16,7 @@ use super::Assets3d;
 use super::afloat::{is_afloat, is_over_water};
 use super::lettering::sign_image;
 use super::quads::MeshBuilder;
-use super::scenery::{BridgeStyle, Gantry, Paving, Scenery, Side, Soil, Span, WallStyle};
+use super::scenery::{BridgeStyle, Gantry, Paving, Scenery, Side, Soil, WallStyle};
 use super::terrain::{Terrain, shaded};
 use super::textures::{STONE_WALL, WorldTextures};
 use crate::geometry::{fbm, random01, smoothstep};

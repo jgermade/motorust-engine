@@ -60,10 +60,8 @@ use bevy::{
 
 use crate::circuits::reload::CircuitsReloaded;
 use crate::circuits::{Circuit, Circuits, CurrentCircuit};
-use crate::menu::GameState;
-use crate::settings::{Settings, WEB};
+use crate::settings::Settings;
 use crate::track::{Surface, Track};
-#[cfg(any(test, feature = "testing"))]
 pub use loading::CircuitLoading;
 use loading::Pace;
 // For the benchmark, which leaves the ground out of the shadows for a turn.
@@ -925,6 +923,7 @@ fn spawn_sun(mut commands: Commands) {
 #[cfg(any(test, feature = "testing"))]
 pub mod tests {
     use super::*;
+    use crate::menu::GameState;
 
     /// No circuit prepared has a mesh of its roads or structures with
     /// nothing in it: Bevy logs an error for each it uploads.
