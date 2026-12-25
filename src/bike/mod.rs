@@ -40,7 +40,7 @@ use chassis::{Chassis, Forces, Suspension};
 #[cfg(any(test, feature = "testing"))]
 use curves::KeyboardShapes;
 use curves::{CurveLean, CurveProbe, KeyboardCurves, KeyboardMode};
-use hands::{HandTurn, StickMode, StickTurns, steering_for};
+use hands::{HandTurn, QUICKER, StickMode, StickTurns, steering_for};
 use live_controls::{LiveControls, Touch, Trial};
 use model::{
     BikeBlueprint, BikeModelPlugin, COVER, DIAGONAL, Design, FLECHA, Livery, ROSSO, TRICOLOR, VERDE,
@@ -2273,8 +2273,9 @@ fn read_player_input(
         keys: (settings.keyboard_mode == KeyboardMode::Bezier).then_some(&keys_shaped),
         stick: (settings.stick_handling == StickMode::Bezier).then_some(&stick_shaped),
         top_speed: tuning.max_speed,
-        natural: (settings.stick_handling == StickMode::Natural)
-            .then(|| settings.stick_feel.turns()),
+        natural: settings.stick_handling.turns(),
+        quick_keys: settings.keyboard_mode == KeyboardMode::ClassicQuick,
+        quick_stick: settings.stick_handling == StickMode::ClassicQuick,
         live: live.trial(),
         tuning: &tuning,
     };
@@ -2610,6 +2611,10 @@ impl KeySteer {
     ) -> KeyTurn {
         let Some(how) = curves.live.and_then(|trial| trial.keys.as_ref()) else {
             self.live = HandTurn::default();
+            if curves.quick_keys {
+                let quick = options.quick_keys();
+                return self.update(pressed, speed, dt, &quick, curves.keys());
+            }
             return self.update(pressed, speed, dt, options, curves.keys());
         };
         self.digital = DigitalSteer::default();
@@ -2678,6 +2683,9 @@ struct SteerCurves<'a> {
     /// How the stick turns the bike in its natural behaviour, when it is on
     /// (see [`hands`]).
     natural: Option<StickTurns>,
+    /// Whether the keys and the stick are on their quick classic behaviour.
+    quick_keys: bool,
+    quick_stick: bool,
     /// The way of steering being tried, if any (see [`live_controls`]):
     /// before the curves and the options where it says how. And the bikes.
     live: Option<&'a Trial>,
@@ -2733,6 +2741,8 @@ impl StickSteer {
         let tried = curves.live.and_then(|trial| trial.stick);
         let Some(how) = tried.or(curves.natural) else {
             self.live = HandTurn::default();
+            // (Quicker: as if more time went by.)
+            let dt = if curves.quick_stick { QUICKER * dt } else { dt };
             return self.update(classic, travel, speed, dt, options, curves.stick());
         };
         self.analog = AnalogSteer::default();
@@ -4209,6 +4219,50 @@ pub mod tests {
             assert!(value >= last, "crece sin saltos");
             last = value;
         }
+    }
+
+    #[test]
+    fn the_quick_classic_gets_there_and_back_sooner_and_no_further() {
+        let tuning = BikeTuning::default();
+        let options = DebugOptions::default();
+        let curves = |quick: bool| SteerCurves {
+            keys: None,
+            stick: None,
+            top_speed: tuning.max_speed,
+            natural: None,
+            quick_keys: quick,
+            quick_stick: quick,
+            live: None,
+            tuning: &tuning,
+        };
+        const STEP: f32 = 0.01;
+        // Held for a while, then let go: how far in after `held` s, all the
+        // way in, and what is left `after` s after letting go.
+        let keys = |quick: bool, held: usize, after: usize| {
+            let mut keys = KeySteer::default();
+            let mut go = |pressed: f32, steps: usize| {
+                (0..steps).fold(0.0, |_, _| {
+                    keys.steer(pressed, 30.0, STEP, &options, curves(quick))
+                        .steer
+                })
+            };
+            (go(1.0, held), go(1.0, 200), go(0.0, after))
+        };
+        let (slow, quick) = (keys(false, 15, 30), keys(true, 15, 30));
+        assert!(quick.0 > slow.0 && quick.1 == slow.1 && quick.2 < slow.2);
+        let stick = |quick: bool, held: usize, after: usize| {
+            let mut stick = StickSteer::default();
+            let mut go = |pushed: f32, steps: usize| {
+                (0..steps).fold(0.0, |_, _| {
+                    stick
+                        .steer(pushed, pushed, 30.0, STEP, &options, curves(quick))
+                        .steer
+                })
+            };
+            (go(1.0, held), go(1.0, 200), go(0.0, after))
+        };
+        let (slow, quick) = (stick(false, 10, 3), stick(true, 10, 3));
+        assert!(quick.0 > slow.0 && quick.1 == slow.1 && quick.2 < slow.2);
     }
 
     #[test]

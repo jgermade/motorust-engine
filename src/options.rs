@@ -8,7 +8,7 @@ use bevy::window::PrimaryWindow;
 use crate::bike::curves::{
     CurveKind, CurveShape, KEYBOARD_MODES, KeyboardMode, KeyboardShapes, LEAN_LOOKS, LEARN_LINES,
 };
-use crate::bike::hands::{STICK_FEELS, STICK_MODES, StickMode};
+use crate::bike::hands::{STICK_MODES, StickMode};
 use crate::circuits::Circuits;
 use crate::gamepads::{ActiveController, Gamepads};
 use crate::hud::UiFont;
@@ -305,14 +305,14 @@ pub enum Page {
     /// The stick's page with its behaviour on Classic: its limit and
     /// response.
     Stick,
-    /// With its behaviour on Natural: how soon the bike follows it.
-    StickNatural,
     Keyboard,
     /// The keyboard's page with its behaviour on Bézier: its curves.
     KeyboardCurves,
     /// The stick's page with its behaviour on Bézier: its curves.
     StickCurves,
-    ControlAdvanced,
+    /// The keyboard's page with its behaviour on quick classic: the rates
+    /// that one sets left out.
+    KeyboardQuick,
     PerformanceHud,
     Advanced,
     /// Sound's music player: every song, played one at a time.
@@ -324,17 +324,13 @@ impl Page {
     fn row(self) -> usize {
         let at = |items: Vec<_>, row| items.iter().position(|&item| item == row);
         match self {
-            Page::Stick | Page::StickNatural | Page::StickCurves => at(
+            Page::Stick | Page::StickCurves => at(
                 control_items(None, &KeyboardShapes::default()),
                 ControlItem::StickBehaviour,
             ),
-            Page::Keyboard | Page::KeyboardCurves => at(
+            Page::Keyboard | Page::KeyboardQuick | Page::KeyboardCurves => at(
                 control_items(None, &KeyboardShapes::default()),
                 ControlItem::KeyboardBehaviour,
-            ),
-            Page::ControlAdvanced => at(
-                control_items(None, &KeyboardShapes::default()),
-                ControlItem::Advanced,
             ),
             Page::PerformanceHud => graphics_items(None)
                 .iter()
@@ -352,11 +348,15 @@ impl Page {
     /// As the panel's title says it, after "OPCIONES >".
     fn title(self, lang: Language) -> &'static str {
         match (self, lang) {
-            (Page::Stick | Page::StickNatural | Page::StickCurves, _) => "STICK",
-            (Page::Keyboard | Page::KeyboardCurves, Language::Spanish) => "TECLADO",
-            (Page::Keyboard | Page::KeyboardCurves, Language::English) => "KEYBOARD",
-            (Page::Advanced | Page::ControlAdvanced, Language::Spanish) => "AVANZADO",
-            (Page::Advanced | Page::ControlAdvanced, Language::English) => "ADVANCED",
+            (Page::Stick | Page::StickCurves, _) => "STICK",
+            (Page::Keyboard | Page::KeyboardQuick | Page::KeyboardCurves, Language::Spanish) => {
+                "TECLADO"
+            }
+            (Page::Keyboard | Page::KeyboardQuick | Page::KeyboardCurves, Language::English) => {
+                "KEYBOARD"
+            }
+            (Page::Advanced, Language::Spanish) => "AVANZADO",
+            (Page::Advanced, Language::English) => "ADVANCED",
             (Page::PerformanceHud, Language::Spanish) => "HUD DE RENDIMIENTO",
             (Page::PerformanceHud, Language::English) => "PERFORMANCE HUD",
             (Page::Player, Language::Spanish) => "REPRODUCTOR",
@@ -469,7 +469,8 @@ enum GameItem {
 enum ControlItem {
     /// The view where the keys and buttons are remapped.
     Mapping,
-    /// The pages of how the stick and the keyboard steer.
+    /// How the stick and the keyboard steer (natural, classic, by the
+    /// curves...), each with a page of its own for what can be set of it.
     StickBehaviour,
     KeyboardBehaviour,
     StickTurnLimit,
@@ -480,14 +481,6 @@ enum ControlItem {
     KeyboardReturnRate,
     /// How fast the keyboard turns over to the other side.
     KeyboardReverseRate,
-    /// The page of the advanced options: how the keyboard behaves.
-    Advanced,
-    /// Classic or by the curves, below (on the keyboard's page then), and
-    /// the same for the stick.
-    KeyboardMode,
-    StickMode,
-    /// How soon the bike follows the stick in its natural behaviour.
-    StickFeel,
     /// A curve's shape; under it, when custom, its four numbers on one
     /// line, and its time (or for D the lean at top speed).
     CurveShape(CurveKind),
@@ -637,8 +630,8 @@ fn shortcuts_after(tab: OptionsTab, page: Option<Page>, index: usize) -> bool {
             == Some(&ControlItem::ShowLegend)
 }
 
-/// Control's options: the mapping of the controls, the pages of how the
-/// stick and the keyboard steer and of the advanced options, the legend;
+/// Control's options: the mapping of the controls, how the stick and the
+/// keyboard steer (with a page each), the legend;
 /// or, with a page open, its own (the keyboard's or the stick's curves as
 /// `shapes` has them, see [`shapes_of`]: a custom one's numbers only while
 /// it is custom).
@@ -649,19 +642,20 @@ fn control_items(page: Option<Page>, shapes: &KeyboardShapes) -> Vec<ControlItem
             ControlItem::Mapping,
             ControlItem::StickBehaviour,
             ControlItem::KeyboardBehaviour,
-            ControlItem::Advanced,
             ControlItem::ShowLegend,
             ControlItem::RescanGamepads,
         ],
         Some(Page::Stick) => vec![ControlItem::StickTurnLimit, ControlItem::StickCurve],
-        Some(Page::StickNatural) => vec![ControlItem::StickFeel],
         Some(Page::Keyboard) => vec![
             ControlItem::KeyboardTurnLimit,
             ControlItem::KeyboardTurnRate,
             ControlItem::KeyboardReturnRate,
             ControlItem::KeyboardReverseRate,
         ],
-        Some(Page::ControlAdvanced) => vec![ControlItem::KeyboardMode, ControlItem::StickMode],
+        Some(Page::KeyboardQuick) => vec![
+            ControlItem::KeyboardTurnLimit,
+            ControlItem::KeyboardReverseRate,
+        ],
         Some(Page::KeyboardCurves | Page::StickCurves) => {
             let mut items = Vec::new();
             for &kind in shapes.kinds() {
@@ -891,23 +885,35 @@ fn curve_of(item: ControlItem) -> Option<CurveKind> {
     }
 }
 
-/// The keyboard's page for its behaviour: its rates and limit as always,
-/// or its curves in Bézier.
+/// The keyboard's page for its behaviour: its rates and limit as always
+/// (those the quick one does not set), or its curves in Bézier.
 fn keyboard_page(mode: KeyboardMode) -> Page {
     match mode {
         KeyboardMode::Classic => Page::Keyboard,
+        KeyboardMode::ClassicQuick => Page::KeyboardQuick,
         KeyboardMode::Bezier => Page::KeyboardCurves,
     }
 }
 
-/// The same for the stick: how soon the bike follows it in Natural, its
-/// limit and response in Classic, or its curves in Bézier.
-fn stick_page(mode: StickMode) -> Page {
+/// The same for the stick: its limit and response in the classic ones, or
+/// its curves in Bézier. The natural ones have nothing to set.
+fn stick_page(mode: StickMode) -> Option<Page> {
     match mode {
-        StickMode::Natural => Page::StickNatural,
-        StickMode::Classic => Page::Stick,
-        StickMode::Bezier => Page::StickCurves,
+        StickMode::Natural | StickMode::NaturalQuick => None,
+        StickMode::Classic | StickMode::ClassicQuick => Some(Page::Stick),
+        StickMode::Bezier => Some(Page::StickCurves),
     }
+}
+
+/// The row of a behaviour's value: its `name`, to change, and that it has a
+/// page, if it has.
+fn behaviour(name: &str, page: bool, lang: Language) -> String {
+    let more = match (page, lang) {
+        (false, _) => "",
+        (true, Language::Spanish) => "   ·   OK: ajustar",
+        (true, Language::English) => "   ·   OK: adjust",
+    };
+    format!("<  {name}  >{more}")
 }
 
 /// The curves `page` is about: the stick's on its page of curves, the
@@ -979,14 +985,11 @@ fn section_is_default(
     let first = first_settings();
     let at_first = DebugOptions::default();
     match (tab, page) {
-        (OptionsTab::Control, Some(Page::StickNatural)) => {
-            return settings.stick_feel == first.stick_feel;
-        }
         (OptionsTab::Control, Some(Page::Stick)) => {
             return (debug.stick_limit, debug.stick_curve)
                 == (at_first.stick_limit, at_first.stick_curve);
         }
-        (OptionsTab::Control, Some(Page::Keyboard)) => {
+        (OptionsTab::Control, Some(Page::Keyboard | Page::KeyboardQuick)) => {
             return keyboard(debug) == keyboard(&at_first);
         }
         (OptionsTab::Control, Some(Page::KeyboardCurves)) => {
@@ -994,10 +997,6 @@ fn section_is_default(
         }
         (OptionsTab::Control, Some(Page::StickCurves)) => {
             return settings.stick_shapes == first.stick_shapes;
-        }
-        (OptionsTab::Control, Some(Page::ControlAdvanced)) => {
-            return (settings.keyboard_mode, settings.stick_handling)
-                == (first.keyboard_mode, first.stick_handling);
         }
         (OptionsTab::Graphics, Some(Page::Advanced)) => {
             return advanced(settings) == advanced(first);
@@ -1040,7 +1039,6 @@ fn section_is_default(
                 && settings.keyboard_mode == first.keyboard_mode
                 && settings.keyboard_shapes == first.keyboard_shapes
                 && settings.stick_handling == first.stick_handling
-                && settings.stick_feel == first.stick_feel
                 && settings.stick_shapes == first.stick_shapes
         }
         OptionsTab::Sound => {
@@ -1090,16 +1088,12 @@ fn reset_section(
     let first = first_settings();
     let at_first = DebugOptions::default();
     match (tab, page) {
-        (OptionsTab::Control, Some(Page::StickNatural)) => {
-            settings.stick_feel = first.stick_feel;
-            return;
-        }
         (OptionsTab::Control, Some(Page::Stick)) => {
             debug.stick_limit = at_first.stick_limit;
             debug.stick_curve = at_first.stick_curve;
             return;
         }
-        (OptionsTab::Control, Some(Page::Keyboard)) => {
+        (OptionsTab::Control, Some(Page::Keyboard | Page::KeyboardQuick)) => {
             debug.keyboard_limit = at_first.keyboard_limit;
             debug.keyboard_rate = at_first.keyboard_rate;
             debug.keyboard_return = at_first.keyboard_return;
@@ -1112,11 +1106,6 @@ fn reset_section(
         }
         (OptionsTab::Control, Some(Page::StickCurves)) => {
             settings.stick_shapes = first.stick_shapes;
-            return;
-        }
-        (OptionsTab::Control, Some(Page::ControlAdvanced)) => {
-            settings.keyboard_mode = first.keyboard_mode;
-            settings.stick_handling = first.stick_handling;
             return;
         }
         (OptionsTab::Graphics, Some(Page::Advanced)) => {
@@ -1148,7 +1137,6 @@ fn reset_section(
             settings.keyboard_mode = first.keyboard_mode;
             settings.keyboard_shapes = first.keyboard_shapes;
             settings.stick_handling = first.stick_handling;
-            settings.stick_feel = first.stick_feel;
             settings.stick_shapes = first.stick_shapes;
         }
         OptionsTab::Sound => {
@@ -1409,30 +1397,26 @@ fn use_options_menu(
                     options_menu.mapping = Some(Mapping::open(MapDevice::of(device)));
                     sounds.write(MenuSound::Confirm);
                 }
-                // A page of its own, from its first option.
+                // A page of its own, from its first option, for those that
+                // have it; sideways, the next way of steering.
                 ControlItem::StickBehaviour
-                | ControlItem::KeyboardBehaviour
-                | ControlItem::Advanced
-                    if request.confirm || request.side > 0 =>
+                    if request.confirm && stick_page(settings.stick_handling).is_some() =>
                 {
-                    options_menu.page = Some(match item {
-                        ControlItem::StickBehaviour => stick_page(settings.stick_handling),
-                        ControlItem::KeyboardBehaviour => keyboard_page(settings.keyboard_mode),
-                        _ => Page::ControlAdvanced,
-                    });
+                    options_menu.page = stick_page(settings.stick_handling);
                     options_menu.selected = 0;
                     sounds.write(MenuSound::Confirm);
                 }
-                ControlItem::KeyboardMode if change != 0 => {
-                    settings.keyboard_mode = cycle(&KEYBOARD_MODES, settings.keyboard_mode, change);
-                    sounds.write(MenuSound::Move);
+                ControlItem::KeyboardBehaviour if request.confirm => {
+                    options_menu.page = Some(keyboard_page(settings.keyboard_mode));
+                    options_menu.selected = 0;
+                    sounds.write(MenuSound::Confirm);
                 }
-                ControlItem::StickMode if change != 0 => {
+                ControlItem::StickBehaviour if change != 0 => {
                     settings.stick_handling = cycle(&STICK_MODES, settings.stick_handling, change);
                     sounds.write(MenuSound::Move);
                 }
-                ControlItem::StickFeel if change != 0 => {
-                    settings.stick_feel = cycle(&STICK_FEELS, settings.stick_feel, change);
+                ControlItem::KeyboardBehaviour if change != 0 => {
+                    settings.keyboard_mode = cycle(&KEYBOARD_MODES, settings.keyboard_mode, change);
                     sounds.write(MenuSound::Move);
                 }
                 // While the game learns them, the curves are its own.
@@ -2093,22 +2077,18 @@ fn show_options_menu(
                             Language::Spanish => "Comportamiento Stick",
                             Language::English => "Stick behaviour",
                         },
-                        match settings.stick_handling {
-                            StickMode::Natural => {
-                                format!("{}   >", settings.stick_feel.name(lang))
-                            }
-                            mode => format!("{}   >", mode.name(lang)),
-                        },
+                        behaviour(
+                            settings.stick_handling.name(lang),
+                            stick_page(settings.stick_handling).is_some(),
+                            lang,
+                        ),
                     ),
                     ControlItem::KeyboardBehaviour => Row::with_value(
                         match lang {
                             Language::Spanish => "Comportamiento Teclado",
                             Language::English => "Keyboard behaviour",
                         },
-                        match settings.keyboard_mode {
-                            KeyboardMode::Classic => ">".to_string(),
-                            mode => format!("{}   >", mode.name(lang)),
-                        },
+                        behaviour(settings.keyboard_mode.name(lang), true, lang),
                     ),
                     ControlItem::Mapping => Row::with_value(
                         match lang {
@@ -2161,34 +2141,6 @@ fn show_options_menu(
                             Language::English => "Turning the other way",
                         },
                         format!("<  {}  >", debug_options.keyboard_reverse.name(lang)),
-                    ),
-                    ControlItem::Advanced => Row::with_value(
-                        match lang {
-                            Language::Spanish => "Avanzado",
-                            Language::English => "Advanced",
-                        },
-                        ">",
-                    ),
-                    ControlItem::KeyboardMode => Row::with_value(
-                        match lang {
-                            Language::Spanish => "Comportamiento de teclado",
-                            Language::English => "Keyboard behaviour",
-                        },
-                        format!("<  {}  >", settings.keyboard_mode.name(lang)),
-                    ),
-                    ControlItem::StickMode => Row::with_value(
-                        match lang {
-                            Language::Spanish => "Comportamiento del stick",
-                            Language::English => "Stick behaviour",
-                        },
-                        format!("<  {}  >", settings.stick_handling.name(lang)),
-                    ),
-                    ControlItem::StickFeel => Row::with_value(
-                        match lang {
-                            Language::Spanish => "Respuesta",
-                            Language::English => "Response",
-                        },
-                        format!("<  {}  >", settings.stick_feel.name(lang)),
                     ),
                     // A learnt curve, while the game learns them all, in the
                     // amber of what changes by itself.
@@ -3307,51 +3259,37 @@ mod tests {
     }
 
     #[test]
-    fn the_natural_stick_s_page_has_its_response_and_resets_it() {
-        use crate::bike::hands::StickFeel;
-        let control = OptionsTab::Control;
-        let page = Some(stick_page(Settings::default().stick_handling));
-        assert_eq!(page, Some(Page::StickNatural));
+    fn how_the_hands_steer_is_chosen_on_control_and_its_page_follows() {
+        // On Control itself, each way with a name of its own.
+        let items = control_items(None, &KeyboardShapes::default());
+        assert!(items.contains(&ControlItem::StickBehaviour));
+        assert!(items.contains(&ControlItem::KeyboardBehaviour));
+        for lang in [Language::Spanish, Language::English] {
+            let mut names: Vec<_> = STICK_MODES.iter().map(|mode| mode.name(lang)).collect();
+            names.sort();
+            names.dedup();
+            assert_eq!(names.len(), STICK_MODES.len());
+        }
+        assert_eq!(behaviour("A", false, Language::Spanish), "<  A  >");
+        assert!(behaviour("A", true, Language::Spanish).ends_with("OK: ajustar"));
+        // The quick keyboard sets its rates: its page leaves them out.
+        let quick = Some(keyboard_page(KeyboardMode::ClassicQuick));
         assert_eq!(
-            control_items(page, &KeyboardShapes::default()),
-            [ControlItem::StickFeel]
+            control_items(quick, &KeyboardShapes::default()),
+            [
+                ControlItem::KeyboardTurnLimit,
+                ControlItem::KeyboardReverseRate
+            ]
         );
-        let mut settings = Settings {
-            stick_feel: StickFeel::Quick,
-            ..default()
-        };
-        let mut debug = DebugOptions::default();
-        assert!(!section_is_default(control, page, &settings, &debug));
-        assert!(!section_is_default(control, None, &settings, &debug));
-        reset_section(control, page, &mut settings, &mut debug);
-        assert_eq!(settings.stick_feel, StickFeel::Natural);
-        assert!(section_is_default(control, None, &settings, &debug));
-    }
-
-    #[test]
-    fn control_s_advanced_page_chooses_how_the_keyboard_behaves_and_its_page_follows() {
-        let advanced = Some(Page::ControlAdvanced);
-        assert_eq!(
-            control_items(advanced, &KeyboardShapes::default()),
-            [ControlItem::KeyboardMode, ControlItem::StickMode]
-        );
-        let mut menu = OptionsMenu::default();
-        menu.open(OptionsReturn::Welcome);
-        menu.tab = OptionsTab::Control;
-        menu.page = advanced;
-        menu.leave_page(Page::ControlAdvanced);
-        assert_eq!(
-            control_items(None, &KeyboardShapes::default())[menu.selected],
-            ControlItem::Advanced
-        );
+        assert_eq!(Page::KeyboardQuick.row(), Page::Keyboard.row());
         // The keyboard's page: its rates as always, its curves in Bézier,
         // both back on its row.
         assert_eq!(keyboard_page(KeyboardMode::Classic), Page::Keyboard);
         assert_eq!(keyboard_page(KeyboardMode::Bezier), Page::KeyboardCurves);
-        assert_eq!(stick_page(StickMode::Classic), Page::Stick);
-        assert_eq!(stick_page(StickMode::Bezier), Page::StickCurves);
-        assert_eq!(stick_page(StickMode::Natural), Page::StickNatural);
-        assert_eq!(Page::StickNatural.row(), Page::Stick.row());
+        assert_eq!(stick_page(StickMode::Classic), Some(Page::Stick));
+        assert_eq!(stick_page(StickMode::Bezier), Some(Page::StickCurves));
+        assert_eq!(stick_page(StickMode::ClassicQuick), Some(Page::Stick));
+        assert_eq!(stick_page(StickMode::Natural), None);
         assert_eq!(Page::StickCurves.row(), Page::Stick.row());
         // The stick's curves: its response first, then the keyboard's.
         let stick = Settings::default();
@@ -3399,17 +3337,20 @@ mod tests {
         let curves = Some(Page::KeyboardCurves);
         let mut settings = Settings::default();
         let mut debug = DebugOptions::default();
-        assert!(section_is_default(control, advanced, &settings, &debug));
+        assert!(section_is_default(control, None, &settings, &debug));
+        settings.stick_handling = StickMode::NaturalQuick;
+        assert!(!section_is_default(control, None, &settings, &debug));
+        settings.stick_handling = StickMode::Natural;
         settings.keyboard_mode = KeyboardMode::Bezier;
         settings.keyboard_shapes.turn.shape = CurveShape::Linear;
-        assert!(!section_is_default(control, advanced, &settings, &debug));
         assert!(!section_is_default(control, curves, &settings, &debug));
         // Each page puts back its own.
         reset_section(control, curves, &mut settings, &mut debug);
         assert!(section_is_default(control, curves, &settings, &debug));
         assert_eq!(settings.keyboard_mode, KeyboardMode::Bezier);
         assert!(!section_is_default(control, None, &settings, &debug));
-        reset_section(control, advanced, &mut settings, &mut debug);
+        reset_section(control, None, &mut settings, &mut debug);
+        assert_eq!(settings.keyboard_mode, KeyboardMode::Classic);
         assert!(section_is_default(control, None, &settings, &debug));
 
         // The four numbers named by the end they shape and what they

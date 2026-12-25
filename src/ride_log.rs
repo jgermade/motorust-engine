@@ -814,14 +814,13 @@ impl Pace {
 fn controls_on(settings: &Settings, options: &DebugOptions) -> String {
     let mut said = format!(
         "keys={:?} keys_limit={:?} keys_rate={:?} keys_return={:?} keys_reverse={:?} \
-         stick={:?} stick_feel={:?} stick_limit={:?} stick_curve={:?}",
+         stick={:?} stick_limit={:?} stick_curve={:?}",
         settings.keyboard_mode,
         options.keyboard_limit,
         options.keyboard_rate,
         options.keyboard_return,
         options.keyboard_reverse,
         settings.stick_handling,
-        settings.stick_feel,
         options.stick_limit,
         options.stick_curve,
     );

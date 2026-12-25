@@ -1,4 +1,4 @@
-//! The keyboard's curves: with Options > Control > Advanced's keyboard
+//! The keyboard's curves: with Options > Control's keyboard
 //! behaviour on Bézier, the keyboard and the d-pad lean the bike over and the lean
 //! turns it, each step shaped by a Bézier curve (see [`crate::bezier`]):
 //!
@@ -24,23 +24,31 @@ use serde::{Deserialize, Serialize};
 use crate::bezier::Bezier;
 use crate::locale::Language;
 
-/// How the keyboard and the d-pad steer, as Options > Control > Advanced
-/// says: as always (Options > Control > Keyboard behaviour's rates and
-/// limit), or by the curves (that page then sets them).
+/// How the keyboard and the d-pad steer, as Options > Control says: as
+/// always (by the rates and the limit of its page), the same but turning in
+/// and coming back as fast as they can, or by the curves (that page then
+/// sets them).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum KeyboardMode {
     #[default]
     Classic,
+    ClassicQuick,
     Bezier,
 }
 
-pub const KEYBOARD_MODES: [KeyboardMode; 2] = [KeyboardMode::Classic, KeyboardMode::Bezier];
+pub const KEYBOARD_MODES: [KeyboardMode; 3] = [
+    KeyboardMode::Classic,
+    KeyboardMode::ClassicQuick,
+    KeyboardMode::Bezier,
+];
 
 impl KeyboardMode {
     pub fn name(self, lang: Language) -> &'static str {
         match (self, lang) {
             (KeyboardMode::Classic, Language::Spanish) => "Clásico",
             (KeyboardMode::Classic, Language::English) => "Classic",
+            (KeyboardMode::ClassicQuick, Language::Spanish) => "Clásico rápido",
+            (KeyboardMode::ClassicQuick, Language::English) => "Quick classic",
             (KeyboardMode::Bezier, _) => "Bézier",
         }
     }

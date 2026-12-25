@@ -15,59 +15,55 @@ use serde::{Deserialize, Serialize};
 use super::{BikeTuning, move_toward};
 use crate::locale::Language;
 
-/// How the stick steers, as Options > Control > Advanced says: by the turn
-/// it asks for, by its response and its limit with speed as it did at first,
-/// or by the curves (see [`super::curves`]).
+/// How the stick steers, as Options > Control says: by the turn it asks for
+/// (calmly, for most players, or quickly, which asks for a finer hand), by
+/// its response and its limit with speed as it did at first (or the same,
+/// quicker), or by the curves (see [`super::curves`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum StickMode {
     #[default]
     Natural,
+    NaturalQuick,
     Classic,
+    ClassicQuick,
     Bezier,
 }
 
-pub const STICK_MODES: [StickMode; 3] = [StickMode::Natural, StickMode::Classic, StickMode::Bezier];
+pub const STICK_MODES: [StickMode; 5] = [
+    StickMode::Natural,
+    StickMode::NaturalQuick,
+    StickMode::Classic,
+    StickMode::ClassicQuick,
+    StickMode::Bezier,
+];
+
+/// How much sooner the bike follows the stick in its quick modes.
+pub const QUICKER: f32 = 1.4;
 
 impl StickMode {
     pub fn name(self, lang: Language) -> &'static str {
         match (self, lang) {
             (StickMode::Natural, _) => "Natural",
+            (StickMode::NaturalQuick, Language::Spanish) => "Natural rápido",
+            (StickMode::NaturalQuick, Language::English) => "Quick natural",
             (StickMode::Classic, Language::Spanish) => "Clásico",
             (StickMode::Classic, Language::English) => "Classic",
+            (StickMode::ClassicQuick, Language::Spanish) => "Clásico rápido",
+            (StickMode::ClassicQuick, Language::English) => "Quick classic",
             (StickMode::Bezier, _) => "Bézier",
         }
     }
-}
 
-/// How soon the turn follows the stick in its natural behaviour: calmly, for
-/// most players, or quickly, which asks for a finer hand.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
-pub enum StickFeel {
-    #[default]
-    Natural,
-    Quick,
-}
-
-pub const STICK_FEELS: [StickFeel; 2] = [StickFeel::Natural, StickFeel::Quick];
-
-impl StickFeel {
-    pub fn name(self, lang: Language) -> &'static str {
-        match (self, lang) {
-            (StickFeel::Natural, _) => "Natural",
-            (StickFeel::Quick, Language::Spanish) => "Natural rápida",
-            (StickFeel::Quick, Language::English) => "Natural, quick",
-        }
-    }
-
-    /// How the stick turns the bike with it.
-    pub fn turns(self) -> StickTurns {
+    /// How the stick turns the bike with it, if by the turn it asks for.
+    pub fn turns(self) -> Option<StickTurns> {
         match self {
-            StickFeel::Natural => StickTurns::default(),
-            StickFeel::Quick => StickTurns {
+            StickMode::Natural => Some(StickTurns::default()),
+            StickMode::NaturalQuick => Some(StickTurns {
                 follow: 7.0,
                 back: 11.0,
                 ..StickTurns::default()
-            },
+            }),
+            StickMode::Classic | StickMode::ClassicQuick | StickMode::Bezier => None,
         }
     }
 }
@@ -194,7 +190,10 @@ mod tests {
 
     #[test]
     fn the_quick_stick_only_gets_there_sooner() {
-        let (calm, quick) = (StickFeel::Natural.turns(), StickFeel::Quick.turns());
+        let (calm, quick) = (
+            StickMode::Natural.turns().unwrap(),
+            StickMode::NaturalQuick.turns().unwrap(),
+        );
         assert_eq!((calm.max, calm.curve), (quick.max, quick.curve));
         let after = |how: &StickTurns, seconds: f32| {
             let mut hand = HandTurn::default();
@@ -202,7 +201,15 @@ mod tests {
         };
         assert!(after(&quick, 0.1) > 1.3 * after(&calm, 0.1));
         assert_eq!(after(&quick, 1.0), after(&calm, 1.0));
-        assert_eq!(StickFeel::default(), StickFeel::Natural);
+        assert!(
+            [
+                StickMode::Classic,
+                StickMode::ClassicQuick,
+                StickMode::Bezier
+            ]
+            .iter()
+            .all(|mode| mode.turns().is_none())
+        );
         assert_eq!(StickMode::default(), StickMode::Natural);
     }
 

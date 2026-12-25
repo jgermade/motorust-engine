@@ -37,7 +37,7 @@ impl Plugin for PausePlugin {
 }
 
 /// Opciones de depuración, para probar variantes del manejo.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub struct DebugOptions {
     /// Con el stick, cuánto limitar el giro según la velocidad (de entrada,
     /// medio).
@@ -58,6 +58,18 @@ pub struct DebugOptions {
     pub keyboard_reverse: ReverseRate,
     /// Si se ve en la carrera la leyenda con los controles (de entrada, no).
     pub show_legend: bool,
+}
+
+impl DebugOptions {
+    /// These, with the keys turning in and coming back as fast as they can
+    /// (see [`crate::bike::curves::KeyboardMode::ClassicQuick`]).
+    pub fn quick_keys(&self) -> Self {
+        Self {
+            keyboard_rate: SteerRate::Fast,
+            keyboard_return: ReturnRate::Fast,
+            ..self.clone()
+        }
+    }
 }
 
 impl Default for DebugOptions {
