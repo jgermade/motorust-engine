@@ -12,14 +12,14 @@ use bevy::{
 };
 
 use super::cavern::excavation_width;
-use super::dam::DamGround;
+use super::dam::{DamGround, LakeGround};
 use super::dunes::{barren, sand_color};
 use super::flowers::{FlowerMap, phlox_color};
 use super::realm::Realm;
 use super::road::rampart;
 use super::scenery::{
-    Bridge, BridgeStyle, Coast, Desert, FlowerKind, Greens, Pit, RockTint, Scenery, Side, Soil,
-    Turf, Water, over_some, span,
+    Bridge, BridgeStyle, Coast, Desert, FlowerKind, Greens, Pit, RockTint, Scenery, Side,
+    Snowfield, Soil, Turf, Water, over_some, span,
 };
 use super::sky::MEDITERRANEAN_SUN;
 use super::structures::{TUNNEL_SHELL, Tunnels};
@@ -150,6 +150,8 @@ pub struct Terrain {
     turf: &'static [Turf],
     /// Where the land is dry (see [`dry`]).
     deserts: &'static [Desert],
+    /// Where snow lies in patches (see [`snowed`]).
+    snowfields: &'static [Snowfield],
     /// How high the sea's surface is over a circuit under it (m).
     surface: Option<f32>,
     /// Where the granite is of another colour.
@@ -173,9 +175,9 @@ pub struct Terrain {
     /// `Scenery::grass_shade`).
     greens: Greens,
     grass_shade: f32,
-    /// The dams' lakes, whose water stands over the sea's (see
+    /// The dams' lakes and the tarns, whose water stands over the sea's (see
     /// [`Terrain::water_level`]).
-    lakes: Vec<DamGround>,
+    lakes: Vec<LakeGround>,
     /// The ground as shaped and painted by hand (see [`super::sculpt`]).
     sculpt: Option<&'static super::sculpt::Sculpt>,
     /// The ground's blocks, where it is drawn as voxels (see
@@ -564,6 +566,7 @@ impl Terrain {
         };
         let turf = scenery.turf;
         let deserts = scenery.deserts;
+        let snowfields = scenery.snowfields;
         let surface = scenery.sunken.map(|sunken| sunken.surface);
         let sculpt = scenery.sculpt;
         let painted =
@@ -581,7 +584,8 @@ impl Terrain {
                         up,
                         painted(p)
                             .or_else(|| laid(soil, waters, p, mountain, up))
-                            .or_else(|| dry(deserts, p, up)),
+                            .or_else(|| dry(deserts, p, up))
+                            .or_else(|| snowed(snowfields, p, up)),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -596,6 +600,7 @@ impl Terrain {
             flowers,
             turf,
             deserts,
+            snowfields,
             surface,
             rock_tints: scenery.rock_tints,
             fine,
@@ -604,7 +609,9 @@ impl Terrain {
             up,
             greens: scenery.greens,
             grass_shade: scenery.grass_shade,
-            lakes: shaper.dams,
+            lakes: (shaper.dams.into_iter().map(|dam| dam.lake))
+                .chain(shaper.tarns)
+                .collect(),
             sculpt: scenery.sculpt,
             voxel: scenery.look.voxel_size().map(|size| {
                 VoxelGrid::new(track, scenery, fine, size, scenery.look.voxel_shades())
@@ -716,7 +723,10 @@ impl Terrain {
             self.on_grid(&self.up, point),
         );
         let made = laid(self.soil, self.waters, p, mountain, up);
-        if let Some(ground) = made.or_else(|| dry(self.deserts, p, up)) {
+        if let Some(ground) = made
+            .or_else(|| dry(self.deserts, p, up))
+            .or_else(|| snowed(self.snowfields, p, up))
+        {
             return ground;
         }
         if self.soil == Soil::Lunar && !is_earth_realm(point) && ground != Ground::Rock {
@@ -787,6 +797,7 @@ impl Terrain {
                     let up = self.on_grid(&self.up, point);
                     laid(self.soil, self.waters, p, mountain, up)
                         .or_else(|| dry(self.deserts, p, up))
+                        .or_else(|| snowed(self.snowfields, p, up))
                 }),
         )
     }
@@ -1961,6 +1972,8 @@ struct Shaper<'a> {
     shore: Option<(Vec<Vec2>, Vec2, Vec2)>,
     /// What the dams do to the ground round them.
     dams: Vec<DamGround>,
+    /// And its tarns.
+    tarns: Vec<LakeGround>,
 }
 
 impl<'a> Shaper<'a> {
@@ -2010,6 +2023,9 @@ impl<'a> Shaper<'a> {
             road_field,
             shore,
             dams: scenery.dams.iter().map(DamGround::new).collect(),
+            tarns: (scenery.tarns.iter())
+                .map(|tarn| LakeGround::new(tarn.shore, tarn.level))
+                .collect(),
         }
     }
 
@@ -2158,6 +2174,8 @@ impl<'a> Shaper<'a> {
                 .dams
                 .iter()
                 .fold(wild, |height, dam| dam.shape(point, height, 1.0));
+            let height =
+                (self.tarns.iter()).fold(height, |height, tarn| tarn.shape(point, height, 1.0));
             return self.plunged(height + self.shaped(point));
         };
         let track = self.track;
@@ -2258,6 +2276,9 @@ impl<'a> Shaper<'a> {
             let free = smoothstep(FLAT, FLAT + 5.0, distance)
                 .max(dam.crest.weight(along, self.lap, CREST_FADE));
             height = dam.shape(point, height, free);
+        }
+        for tarn in &self.tarns {
+            height = tarn.shape(point, height, smoothstep(FLAT, FLAT + 5.0, distance));
         }
         // As shaped by hand, past the walls (see `super::sculpt`).
         self.plunged(height + self.shaped(point) * sculpt_reach(distance))
@@ -3142,6 +3163,19 @@ fn dry(deserts: &[Desert], p: Vec3, up: f32) -> Option<Ground> {
         out < 1.2 && out + ragged() < 1.0
     });
     (inside && up > CLIFF_NORMAL_Y).then_some(Ground::Sand)
+}
+
+/// What the ground is at `p`, facing `up` this much, where snow still lies in
+/// patches (`fields`): snow, but for on its steep faces.
+fn snowed(fields: &[Snowfield], p: Vec3, up: f32) -> Option<Ground> {
+    let point = Vec2::new(p.x, p.z);
+    let inside = fields.iter().any(|field| {
+        let out = point.distance(field.center) / field.radius;
+        // (More of it where the noise is high, less and less further out.)
+        out < 1.0
+            && fbm(point / 34.0 + Vec2::splat(41.0), 3) > 1.0 - field.cover + 0.6 * out * out * out
+    });
+    (inside && up > CLIFF_NORMAL_Y).then_some(Ground::Snow)
 }
 
 /// The colour of dry land's sand, over a beach's: ochre.
@@ -4240,6 +4274,35 @@ pub mod tests {
         assert!(inland[0] > inland[1] && inland[1] > inland[2]);
         let beach = dried(white, Ground::Sand, Vec3::new(100.0, 0.5, -40.0), &deserts);
         assert_eq!(beach, white);
+    }
+
+    #[test]
+    fn snow_lies_in_patches_in_the_middle_of_its_field_and_not_past_its_edge() {
+        let fields = [Snowfield {
+            center: Vec2::new(300.0, 60.0),
+            radius: 200.0,
+            cover: 0.6,
+        }];
+        // How much of a ring of land so far from its middle is under snow.
+        let share = |out: f32| {
+            let under = (0..400)
+                .map(|k| Vec2::from_angle(k as f32 * 0.7) * (out + (k % 20) as f32))
+                .filter(|&at| {
+                    let p = Vec3::new(300.0 + at.x, 90.0, 60.0 + at.y);
+                    snowed(&fields, p, 1.0) == Some(Ground::Snow)
+                });
+            under.count() as f32 / 400.0
+        };
+        let (middle, edge) = (share(20.0), share(170.0));
+        assert!((0.3..0.95).contains(&middle), "{middle}");
+        assert!(edge < 0.6 * middle, "{edge} of {middle}");
+        assert_eq!(share(201.0), 0.0);
+        // Nor on a steep face.
+        let bare = (0..50).all(|k| {
+            let p = Vec3::new(290.0 + k as f32, 90.0, 60.0);
+            snowed(&fields, p, 0.4).is_none()
+        });
+        assert!(bare);
     }
 
     #[test]

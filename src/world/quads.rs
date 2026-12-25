@@ -200,6 +200,21 @@ impl MeshBuilder {
         }
     }
 
+    /// Adds all of `other`, where `at` puts it (as big each way).
+    pub fn join(&mut self, other: MeshBuilder, at: Transform) {
+        let first = self.positions.len() as u32;
+        let points = other.positions.into_iter();
+        self.positions
+            .extend(points.map(|p| at.transform_point(p.into()).to_array()));
+        let normals = other.normals.into_iter();
+        self.normals
+            .extend(normals.map(|n| (at.rotation * Vec3::from(n)).to_array()));
+        self.uvs.extend(other.uvs);
+        self.colors.extend(other.colors);
+        self.indices
+            .extend(other.indices.into_iter().map(|index| first + index));
+    }
+
     pub fn is_empty(&self) -> bool {
         self.indices.is_empty()
     }
@@ -220,6 +235,26 @@ impl MeshBuilder {
 #[cfg(any(test, feature = "testing"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_is_joined_stands_where_it_is_put() {
+        let beam = |a: Vec3, b: Vec3| {
+            let mut mesh = MeshBuilder::default();
+            mesh.beam(a, b, 0.2, 0.2, Color::WHITE);
+            mesh
+        };
+        let mut mesh = beam(Vec3::ZERO, Vec3::X);
+        let own = (mesh.positions.len(), mesh.indices.len());
+        let at = Transform::from_xyz(5.0, 0.0, 0.0)
+            .with_rotation(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        mesh.join(beam(Vec3::ZERO, 2.0 * Vec3::Z), at);
+        assert_eq!(mesh.positions.len(), 2 * own.0);
+        // Along +Z it was, along +X it is, from where it was put.
+        let far = |k: usize| mesh.positions[own.0..].iter().map(move |p| p[k]);
+        assert!((far(0).fold(f32::MIN, f32::max) - 7.0).abs() < 1e-4);
+        assert!(far(2).all(|z| z.abs() < 0.11));
+        assert!((mesh.indices[own.1..].iter()).all(|&index| index as usize >= own.0));
+    }
 
     #[test]
     fn beams_are_closed_boxes_facing_out() {

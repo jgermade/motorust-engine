@@ -765,6 +765,9 @@ pub struct Scenery {
     /// Dams, each with the road along its crest (see [`Dam`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub dams: &'static [Dam],
+    /// Small lakes up on the land, over the sea's level (see [`Tarn`]).
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub tarns: &'static [Tarn],
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub gantries: &'static [Gantry],
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
@@ -887,6 +890,9 @@ pub struct Scenery {
     /// Where the land is dry, and nothing grows (see [`Desert`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub deserts: &'static [Desert],
+    /// Where snow lies under the snow line, in patches (see [`Snowfield`]).
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub snowfields: &'static [Snowfield],
     /// The sea over the circuit, if it goes under it (see [`Sunken`]).
     #[serde(default)]
     pub sunken: Option<Sunken>,
@@ -1191,6 +1197,31 @@ pub struct Turf {
 pub struct Desert {
     pub center: Vec2,
     pub radius: f32,
+}
+
+/// A round stretch of land where snow still lies in patches, however low it
+/// is (see [`Scenery::snowfields`]), fewer and smaller towards its edge, and
+/// none on its steep faces.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Snowfield {
+    pub center: Vec2,
+    pub radius: f32,
+    /// How much of its middle is under snow, about (0 to 1).
+    pub cover: f32,
+}
+
+/// A small lake up on the land, as among mountains (see
+/// [`Scenery::tarns`]): the ground is dug under it and holds it in round
+/// it, but for by the roads, and its water mirrors what stands round it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tarn {
+    /// Its shore: a smooth closed curve through these points.
+    #[serde(deserialize_with = "crate::circuits::data::leak")]
+    pub shore: &'static [Vec2],
+    /// How high its water is (m).
+    pub level: f32,
 }
 
 /// A round stretch of land whose granite is of another colour (see
