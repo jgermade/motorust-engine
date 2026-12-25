@@ -197,16 +197,19 @@ fn specialize<E: PictureEffect>(
     }
 }
 
+/// What a camera's `E` is drawn with.
+type Drawn<E> = (
+    &'static ViewTarget,
+    &'static PassPipelineId<E>,
+    &'static E,
+    &'static DynamicUniformIndex<E>,
+    &'static ViewDepthTexture,
+);
+
 /// A camera's `E`, drawn from its picture into the other one, as its speed
 /// blur is.
 fn draw<E: PictureEffect>(
-    view: ViewQuery<(
-        &ViewTarget,
-        &PassPipelineId<E>,
-        &E,
-        &DynamicUniformIndex<E>,
-        &ViewDepthTexture,
-    )>,
+    view: ViewQuery<Drawn<E>>,
     pipeline: Res<PassPipeline<E>>,
     cache: Res<PipelineCache>,
     uniforms: Res<ComponentUniforms<E>>,

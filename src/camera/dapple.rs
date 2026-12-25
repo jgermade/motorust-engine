@@ -77,11 +77,9 @@ impl ExtractComponent for Dapple {
 /// of it.
 fn dapple_cameras(
     time: Res<Time>,
-    (circuits, current, track): (
-        Option<Res<Circuits>>,
-        Option<Res<CurrentCircuit>>,
-        Option<Res<Track>>,
-    ),
+    circuits: Option<Res<Circuits>>,
+    current: Option<Res<CurrentCircuit>>,
+    track: Option<Res<Track>>,
     mut surface: Local<Option<Surface>>,
     mut cameras: Query<(&Camera, &GlobalTransform, &mut Dapple)>,
 ) {
