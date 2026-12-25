@@ -560,7 +560,7 @@ fn follow_player(
 ) {
     let watched = watching.map(|watching| watching.bike);
     let curves_steer = settings.keyboard_mode == KeyboardMode::Bezier
-        || settings.stick_mode == KeyboardMode::Bezier;
+        || settings.stick_handling == crate::bike::hands::StickMode::Bezier;
     for (mut transform, mut projection, mut chase, cam_player) in &mut cameras {
         // Watching another bike, or back on the player's: a cut, the camera
         // right behind it.
