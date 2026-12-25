@@ -167,7 +167,7 @@ pub fn structure_pieces(
                 perceptual_roughness: 0.9,
                 ..default()
             },
-            Soil::Granite | Soil::Isles => StandardMaterial {
+            Soil::Granite | Soil::Isles | Soil::Seabed => StandardMaterial {
                 base_color: Color::srgb(0.78, 0.78, 0.8),
                 base_color_texture: Some(textures.granite.clone()),
                 perceptual_roughness: 0.9,
@@ -215,6 +215,7 @@ pub fn structure_pieces(
             | Soil::Dunes
             | Soil::Granite
             | Soil::Isles
+            | Soil::Seabed
             | Soil::Ice
             | Soil::Basalt
             | Soil::Floor
@@ -300,7 +301,7 @@ pub fn structure_pieces(
         };
         // Through granite, the frame is cut from it, as a gate in a mountain.
         let frame = match scenery.soil {
-            Soil::Granite | Soil::Isles | Soil::Ice | Soil::Basalt => rock.clone(),
+            Soil::Granite | Soil::Isles | Soil::Seabed | Soil::Ice | Soil::Basalt => rock.clone(),
             _ => concrete.clone(),
         };
         let (rock, grass, lining, frame, concrete) = match voxel {

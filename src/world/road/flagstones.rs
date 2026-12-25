@@ -9,6 +9,7 @@ use bevy::prelude::*;
 
 use super::{CARBON, PAINT_LIFT, Road, ribbon};
 use crate::geometry::random01;
+use crate::track::Track;
 
 /// The slabs: how many there are across the road, how many points of the lap
 /// each is long, and their shades.
@@ -19,6 +20,13 @@ const CREAM: [Color; 4] = [
     Color::srgb(0.755, 0.73, 0.67),
     Color::srgb(0.83, 0.81, 0.76),
     Color::srgb(0.72, 0.695, 0.64),
+];
+/// The same under the sea: mother-of-pearl, washed blue and green.
+const PEARL: [Color; 4] = [
+    Color::srgb(0.6, 0.69, 0.68),
+    Color::srgb(0.53, 0.63, 0.65),
+    Color::srgb(0.66, 0.73, 0.71),
+    Color::srgb(0.56, 0.62, 0.68),
 ];
 /// The border's blocks, past the road's edges.
 const BORDER: [Color; 2] = [
@@ -33,8 +41,23 @@ const CHEVRON: f32 = 0.42;
 const STRIPS: usize = 4;
 const CHEVRON_LONG: usize = 2;
 const CHEVRON_EVERY: usize = 14;
+/// Curled up more than this (1/m), a road is of glass but for a path as wide
+/// as this share of it: half of its slabs.
+const GLAZED: f32 = 0.05;
+const PATH: f32 = 0.5;
 /// The courses across it: every how many points.
 const COURSE_EVERY: usize = 42;
+
+/// How far either side of the middle the stone goes at point `index` (m):
+/// the whole width, but where the road is curled up into a tube of glass,
+/// where it is a path along its bottom and the glass goes on from there.
+pub fn glazed_from(line: &Track, index: usize) -> f32 {
+    let half = line.half_width();
+    match line.roll_at(index).min(line.roll_at(index + 1)) > GLAZED {
+        true => half * PATH,
+        false => half,
+    }
+}
 
 /// Which of `count` shades the slab `row` along and `column` across is of.
 fn shade(row: usize, column: usize, count: usize) -> usize {
@@ -43,13 +66,16 @@ fn shade(row: usize, column: usize, count: usize) -> usize {
 
 /// Lays the flagstones of `road`: `at` says of each of its points whether it
 /// is paved there, and whether it fills the nitro, where its middle is black
-/// under the bars of light.
+/// under the bars of light. Under the sea (`sunken`) they are of
+/// mother-of-pearl; and in a tube only as wide as [`glazed_from`] says.
 pub fn lay(
     spawn: &mut impl FnMut(Mesh, StandardMaterial),
     road: Road,
+    sunken: bool,
     at: impl Fn(usize) -> (bool, bool),
 ) {
     let line = road.line();
+    let slabs = if sunken { PEARL } else { CREAM };
     let (half, wall) = (line.half_width(), line.wall() + 0.3);
     let stone = || StandardMaterial {
         perceptual_roughness: 0.82,
@@ -61,6 +87,7 @@ pub fn lay(
         let from = -half + column as f32 * slab;
         let paved = |index: usize| match at(index) {
             (false, _) => None,
+            _ if (from + 0.5 * slab).abs() > glazed_from(line, index) => None,
             (true, true) => Some(CARBON),
             // (Each row of them begun half a slab from the one beside it.)
             (true, false) => {
@@ -68,7 +95,7 @@ pub fn lay(
                 let course = index.is_multiple_of(COURSE_EVERY);
                 Some(match course {
                     true => SEA_GREEN,
-                    false => CREAM[shade(row, column, CREAM.len())],
+                    false => slabs[shade(row, column, slabs.len())],
                 })
             }
         };
@@ -76,8 +103,7 @@ pub fn lay(
     }
     for (side, (from, to)) in [(half, wall), (-wall, -half)].into_iter().enumerate() {
         let blocks = |index: usize| {
-            at(index)
-                .0
+            (at(index).0 && glazed_from(line, index) >= half)
                 .then(|| BORDER[shade(index, 20 + side, BORDER.len())])
         };
         spawn(ribbon(road, from, to, 0.0, 1.0, blocks), stone());

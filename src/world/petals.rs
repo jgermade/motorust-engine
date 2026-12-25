@@ -38,6 +38,8 @@ const FLURRY_REACH: f32 = 4.5;
 const FLAKE_FALL: f32 = 2.2;
 /// How many times as fast as a petal falls embers rise.
 const EMBER_RISE: f32 = 2.6;
+/// And bubbles, through the water.
+const BUBBLE_RISE: f32 = 3.4;
 /// And how many times as fast rain does, a shower of so many drops to each.
 const RAIN_FALL: f32 = 24.0;
 const DROPS: u32 = 40;
@@ -117,6 +119,7 @@ fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> 
     let quicker = match petals.kind {
         PetalKind::Snow => FLAKE_FALL,
         PetalKind::Embers => -EMBER_RISE,
+        PetalKind::Bubbles => -BUBBLE_RISE,
         PetalKind::Rain => RAIN_FALL,
         _ => 1.0,
     };
@@ -185,6 +188,7 @@ pub fn spawn_petals(
             PetalKind::Ash => (flurry_mesh(1.1), Color::srgb(0.3, 0.28, 0.28)),
             PetalKind::Rain => (shower_mesh(), Color::srgb(0.5, 0.55, 0.66)),
             PetalKind::Embers => (flurry_mesh(0.6), Color::linear_rgb(5.0, 1.3, 0.2)),
+            PetalKind::Bubbles => (flurry_mesh(0.8), Color::srgb(0.66, 0.9, 0.95)),
             PetalKind::Gold => (cherry_petal_mesh(), Color::srgb(0.93, 0.72, 0.24)),
         };
         let mesh = assets.meshes.add(mesh);
@@ -245,7 +249,11 @@ impl PetalKind {
     fn in_flurries(self) -> bool {
         matches!(
             self,
-            PetalKind::Snow | PetalKind::Ash | PetalKind::Embers | PetalKind::Rain
+            PetalKind::Snow
+                | PetalKind::Ash
+                | PetalKind::Embers
+                | PetalKind::Bubbles
+                | PetalKind::Rain
         )
     }
 }
@@ -432,10 +440,11 @@ pub mod tests {
             };
             plan_petals(&track, &terrain, &Petals { area, kind }, 1)
         };
-        let (snow, ash, embers) = (
+        let (snow, ash, embers, bubbles) = (
             planned(PetalKind::Snow),
             planned(PetalKind::Ash),
             planned(PetalKind::Embers),
+            planned(PetalKind::Bubbles),
         );
         assert!(!ash.is_empty() && ash.len() == snow.len());
         assert!(
@@ -443,7 +452,7 @@ pub mod tests {
                 .zip(&snow)
                 .all(|(ash, snow)| 0.0 < ash.fall && ash.fall < snow.fall)
         );
-        for ember in &embers {
+        for ember in embers.iter().chain(&bubbles) {
             assert!(ember.fall < 0.0);
             // Within its column, whichever way it goes.
             for time in [0.0, 3.0, 50.0] {

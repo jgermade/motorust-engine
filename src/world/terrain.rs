@@ -150,6 +150,8 @@ pub struct Terrain {
     turf: &'static [Turf],
     /// Where the land is dry (see [`dry`]).
     deserts: &'static [Desert],
+    /// How high the sea's surface is over a circuit under it (m).
+    surface: Option<f32>,
     /// Where the granite is of another colour.
     rock_tints: &'static [RockTint],
     /// The corners of the fine part of the grid, round the roads: past it
@@ -562,6 +564,7 @@ impl Terrain {
         };
         let turf = scenery.turf;
         let deserts = scenery.deserts;
+        let surface = scenery.sunken.map(|sunken| sunken.surface);
         let sculpt = scenery.sculpt;
         let painted =
             |p: Vec3| sculpt.and_then(|sculpt| sculpt.paint_at(Vec2::new(p.x, p.z)).ground());
@@ -593,6 +596,7 @@ impl Terrain {
             flowers,
             turf,
             deserts,
+            surface,
             rock_tints: scenery.rock_tints,
             fine,
             mountain,
@@ -902,6 +906,7 @@ impl Terrain {
             (Soil::Mine, _) => canyon_vertex_color(ground, p, normal),
             (Soil::Ice, _) => ice_vertex_color(ground, p, normal),
             (Soil::Basalt, _) => basalt_vertex_color(ground, p, normal, self.lava_shore(p)),
+            (Soil::Seabed, _) => seabed_vertex_color(ground, p, normal, self.surface),
             (Soil::Isles, _) => misted(
                 ground,
                 p,
@@ -1097,6 +1102,9 @@ impl Terrain {
                                     ),
                                     (Soil::Dunes, Ground::Sand | Ground::Rock, _) => {
                                         sand_color(p, normal, dampness(p))
+                                    }
+                                    (Soil::Seabed, ..) => {
+                                        seabed_vertex_color(ground_type, p, normal, self.surface)
                                     }
                                     (Soil::Isles, Ground::Rock, _) => {
                                         misted(ground_type, p, isle_rock_color(p, normal))
@@ -1318,7 +1326,7 @@ impl Terrain {
             Vec3::new(color.red, color.green, color.blue)
         };
         let rock = match soil {
-            Soil::Granite | Soil::Isles => colors.granite,
+            Soil::Granite | Soil::Isles | Soil::Seabed => colors.granite,
             Soil::Checkered => colors.soil,
             _ => colors.rock,
         };
@@ -1679,7 +1687,9 @@ pub fn ground_look(
             Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Lunar | Soil::Floor | Soil::Arena,
         ) => (Some(&textures.rock), 0.78, 0.42),
         (Ground::Rock, Soil::Checkered) => (Some(&textures.soil), 0.92, 0.2),
-        (Ground::Rock, Soil::Granite | Soil::Isles) => (Some(&textures.granite), 0.82, 0.4),
+        (Ground::Rock, Soil::Granite | Soil::Isles | Soil::Seabed) => {
+            (Some(&textures.granite), 0.82, 0.4)
+        }
         // A glacier's ice, over a grey rock's grain, and shining.
         (Ground::Rock, Soil::Ice) => (Some(&textures.granite), 0.42, 0.55),
         (Ground::Rock, Soil::Basalt) => (Some(&textures.granite), 0.8, 0.3),
@@ -2231,7 +2241,16 @@ impl<'a> Shaper<'a> {
             // else, so that cliffs may rise beside a long bridge over a
             // river (as statues either side of a causeway).
             let near = 1.0 - smoothstep(BRIDGE_REACH.0, BRIDGE_REACH.1, distance);
-            height = height.lerp(wild.min(road - 2.5), bridge * near);
+            height = match self.scenery.sunken {
+                // Under the sea, its floor all the way: a road that climbs
+                // through the water has no hill beside it.
+                Some(_) => {
+                    let free = smoothstep(FLAT, FLAT + 8.0, distance);
+                    let floor = self.terraced(point, wild, free);
+                    height.lerp(floor.lerp(floor.min(road - 2.5), near), bridge)
+                }
+                None => height.lerp(wild.min(road - 2.5), bridge * near),
+            };
         }
         // A dam's river, the gorge round it and its lake: past the walls,
         // and under its crest, which the dam covers.
@@ -3159,6 +3178,12 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
     if soil == Soil::Arena {
         return Some(Ground::Sand);
     }
+    if soil == Soil::Seabed {
+        return Some(match up < ICE_FACE {
+            true => Ground::Rock,
+            false => Ground::Sand,
+        });
+    }
     if soil == Soil::Isles {
         return Some(match up < ICE_FACE {
             true => Ground::Rock,
@@ -3172,6 +3197,40 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
 /// and the ice shows (the upward part of its normal); and a volcano's, the
 /// ash and the rock.
 const ICE_FACE: f32 = 0.74;
+
+/// The colours of the sea's floor under its `surface`: pale sand, darker in
+/// the hollows of its ripples and in broad patches; its rock grown over with
+/// cushions of coral, rose, ochre and green, thicker on what faces up; and
+/// out of the water, both dry.
+fn seabed_vertex_color(ground: Ground, p: Vec3, normal: Vec3, surface: Option<f32>) -> [f32; 4] {
+    let at = Vec2::new(p.x, p.z);
+    let dry = surface.map_or(0.0, |surface| smoothstep(surface - 1.0, surface + 2.5, p.y));
+    let (wet, sunned) = match ground {
+        Ground::Rock => {
+            let rock = Color::srgb(0.4, 0.44, 0.47).mix(
+                &Color::srgb(0.24, 0.28, 0.33),
+                smoothstep(0.35, 0.7, fbm(at / 9.0 + p.y * 0.13, 3)),
+            );
+            let grown = smoothstep(0.42, 0.62, fbm(at / 13.0 - p.y * 0.09 + 7.0, 3))
+                * (0.45 + 0.55 * normal.y.max(0.0));
+            let kind = fbm(at / 31.0 + 40.0, 2);
+            let growth = Color::srgb(0.62, 0.36, 0.4)
+                .mix(&Color::srgb(0.66, 0.5, 0.27), smoothstep(0.42, 0.5, kind))
+                .mix(&Color::srgb(0.25, 0.42, 0.32), smoothstep(0.55, 0.62, kind));
+            (rock.mix(&growth, 0.8 * grown), Color::srgb(0.8, 0.74, 0.62))
+        }
+        _ => {
+            let ripples = (0.5 + 0.5 * (p.x * 0.33 + 3.0 * fbm(at / 24.0, 2) * 6.0).sin()) * 0.22;
+            let patches = smoothstep(0.45, 0.65, fbm(at / 70.0 + 3.0, 3)) * 0.5;
+            let sand = Color::srgb(0.78, 0.79, 0.72);
+            (
+                sand.mix(&Color::srgb(0.42, 0.52, 0.53), (ripples + patches).min(0.8)),
+                Color::srgb(0.83, 0.74, 0.55),
+            )
+        }
+    };
+    wet.mix(&sunned, dry).to_linear().to_f32_array()
+}
 
 /// The colours of a glacier: its ice, over the grey of the granite's
 /// texture, in wavy bands of pale and deep blue, as the snow of each year

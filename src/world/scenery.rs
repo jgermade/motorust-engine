@@ -271,6 +271,10 @@ pub enum Soil {
     /// beach, and pale rock on the steep faces, both fading into white mist
     /// low over the clouds ([`Water::Clouds`]).
     Isles,
+    /// The floor of the sea (see [`Sunken`]): pale sand, blue in its
+    /// ripples, and on the steep faces rock grown over with coral and weed;
+    /// out of the water, dry sand and cream rock.
+    Seabed,
     /// The floor of a room, indoors: flat boards, with no rock, sand nor
     /// grass; its tunnels are what stands over the road (a table, another
     /// stretch of the road), which draw nothing of their own (the toy
@@ -873,6 +877,9 @@ pub struct Scenery {
     /// Where the land is dry, and nothing grows (see [`Desert`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub deserts: &'static [Desert],
+    /// The sea over the circuit, if it goes under it (see [`Sunken`]).
+    #[serde(default)]
+    pub sunken: Option<Sunken>,
     /// Where the granite is of another colour (see [`RockTint`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub rock_tints: &'static [RockTint],
@@ -1068,6 +1075,9 @@ pub enum PetalKind {
     Ash,
     /// Embers, glowing, going up.
     Embers,
+    /// Bubbles, in clouds of them, going up fast through the water (see
+    /// [`Sunken`]).
+    Bubbles,
     /// Rain, hard (a storm's, see [`Storm`]).
     Rain,
 }
@@ -1272,6 +1282,19 @@ pub struct LavaStream {
     pub width: f32,
     #[serde(default)]
     pub lift: f32,
+}
+
+/// A circuit that goes under the sea: its land is the floor of it, and the
+/// sea's surface is `surface` metres high over it, wherever the land does not
+/// come up out of it. Along `whirlpool`, if any, the road goes down round one,
+/// ever nearer its eye, on its wall: its bridge there is the water
+/// ([`BridgeStyle::Water`]). See `super::deep`.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sunken {
+    pub surface: f32,
+    #[serde(default)]
+    pub whirlpool: Option<Span>,
 }
 
 /// A storm: along `span` of the lap the road goes through a thundercloud,

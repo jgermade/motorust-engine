@@ -190,7 +190,7 @@ impl Parts {
                 self.outside,
                 // The rock of the land round it: a desert's red, or granite.
                 match soil {
-                    Soil::Granite | Soil::Isles => StandardMaterial {
+                    Soil::Granite | Soil::Isles | Soil::Seabed => StandardMaterial {
                         base_color: Color::srgb(0.8, 0.8, 0.82),
                         base_color_texture: Some(textures.granite.clone()),
                         perceptual_roughness: 0.9,

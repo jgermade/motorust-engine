@@ -630,7 +630,7 @@ fn texel(
             (Ground::Grass, Soil::Mine) | (Ground::Sand, _) => SAND_AVERAGE,
             (Ground::Grass, _) => [grass_average.red, grass_average.green, grass_average.blue],
             (Ground::Rock, Soil::Checkered) => SOIL_AVERAGE,
-            (Ground::Rock, Soil::Ice | Soil::Basalt | Soil::Isles) => [0.5; 3],
+            (Ground::Rock, Soil::Ice | Soil::Basalt | Soil::Isles | Soil::Seabed) => [0.5; 3],
             (Ground::Rock, _) => ROCK_AVERAGE,
             (Ground::Snow, _) => [0.9, 0.92, 0.95],
         };

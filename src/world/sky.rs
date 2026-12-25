@@ -642,6 +642,17 @@ impl Palette {
         (self.horizon, self.fog)
     }
 
+    /// What water shows of the sky (linear light): overhead, at the horizon,
+    /// and the sun's light.
+    pub fn over_water(&self) -> (Vec3, Vec3, Vec3) {
+        let linear = |color: Color| color.to_linear().to_vec3();
+        (
+            linear(self.zenith),
+            linear(self.horizon),
+            linear(self.sunlight) * self.sunlight_strength,
+        )
+    }
+
     /// Clouds close by, in the sun and in the shade (linear light): the first
     /// the colour of the sunlight, the second of the sky's.
     pub fn close_clouds(&self) -> (Vec3, Vec3) {

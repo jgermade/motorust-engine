@@ -161,13 +161,17 @@ const RAIL_WIDTH: f32 = 0.3;
 const TUBE_STRIP: f32 = 0.8;
 
 /// The glass of a tube round the points of `road` where `glazed` says,
-/// from the edge of its plates either side up and over to its seam, and
-/// the hoops of light round it.
-fn tube_meshes(road: Road, glazed: impl Fn(usize) -> bool) -> (Mesh, Mesh) {
+/// from the edge of its plates either side (`plates` metres from its middle)
+/// up and over to its seam, and the hoops of light round it.
+fn tube_meshes(
+    road: Road,
+    glazed: impl Fn(usize) -> bool,
+    plates: impl Fn(usize) -> f32,
+) -> (Mesh, Mesh) {
     let line = road.line();
     let (mut glass, mut hoops) = (MeshBuilder::default(), MeshBuilder::default());
-    let half = line.half_width();
     for index in (0..line.segment_count()).filter(|&index| glazed(index)) {
+        let half = plates(index);
         let at = |i: usize, share: f32, side: f32| {
             // From the plates' edge to the tube's top at that point (or, where
             // it is still curling up, as far as its walls are).
@@ -912,7 +916,10 @@ fn spawn_surface(
             shown(index) && design(index) == wanted && (!flagged || wanted == PlateDesign::Bars)
         };
         if flagged {
-            flagstones::lay(spawn, road, |index| (shown(index), recharges(index)));
+            let sunken = scenery.sunken.is_some();
+            flagstones::lay(spawn, road, sunken, |index| {
+                (shown(index), recharges(index))
+            });
         }
         spawn(
             ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index| {
@@ -1097,7 +1104,12 @@ fn spawn_surface(
                         && bridge.span.contains(index as f32 * line.step_length(), lap)
                 })
         };
-        let (glass, hoops) = tube_meshes(road, glazed);
+        let flagged = scenery.paving == Paving::Flagstones && !indoors;
+        let plates = |index: usize| match flagged {
+            true => flagstones::glazed_from(line, index),
+            false => half,
+        };
+        let (glass, hoops) = tube_meshes(road, glazed, plates);
         if glass.count_vertices() > 0 {
             spawn(
                 glass,

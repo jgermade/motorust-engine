@@ -907,10 +907,12 @@ pub mod tests {
     }
 
     pub fn every_circuit_has_shore_near_its_road_on(circuits: &'static crate::circuits::Circuits) {
-        // Indoors, or in a stadium, there is no sea.
+        // Indoors, or in a stadium, there is no sea; under one, it is another's
+        // (see `super::deep`), with no shore.
         for circuit in circuits
             .iter()
             .filter(|circuit| !circuit.scenery.soil.laid_flat())
+            .filter(|circuit| circuit.scenery.sunken.is_none())
         {
             let track = Track::new(&circuit.layout);
             let terrain = Terrain::new(&track, &circuit.scenery);

@@ -8,6 +8,7 @@ mod boosters;
 pub mod cavern;
 pub mod clouds;
 pub mod dam;
+pub mod deep;
 pub mod detail;
 pub mod dunes;
 pub mod flowers;
@@ -82,6 +83,7 @@ impl Plugin for WorldPlugin {
         embedded_asset!(app, "sea.wgsl");
         embedded_asset!(app, "lava.wgsl");
         embedded_asset!(app, "clouds.wgsl");
+        embedded_asset!(app, "deep.wgsl");
         embedded_asset!(app, "mirror.wgsl");
         embedded_asset!(app, "grid.wgsl");
         // Without the renderer (in the tests), the sea's and the mirroring
@@ -91,6 +93,7 @@ impl Plugin for WorldPlugin {
                 MaterialPlugin::<sea::SeaMaterial>::default(),
                 MaterialPlugin::<lava::LavaMaterial>::default(),
                 MaterialPlugin::<clouds::CloudMaterial>::default(),
+                MaterialPlugin::<deep::SurfaceMaterial>::default(),
                 MaterialPlugin::<mirror::MirrorMaterial>::default(),
                 MaterialPlugin::<sea::GridMaterial>::default(),
             ));
@@ -98,6 +101,7 @@ impl Plugin for WorldPlugin {
             app.init_asset::<sea::SeaMaterial>()
                 .init_asset::<lava::LavaMaterial>()
                 .init_asset::<clouds::CloudMaterial>()
+                .init_asset::<deep::SurfaceMaterial>()
                 .init_asset::<mirror::MirrorMaterial>()
                 .init_asset::<sea::GridMaterial>();
         }
@@ -162,7 +166,13 @@ impl Plugin for WorldPlugin {
                     landmarks::flow,
                     sky::drift_clouds,
                     aurora::drift_aurora,
-                    (sky::light_the_sky, clouds::storm, clouds::shelter).chain(),
+                    (
+                        sky::light_the_sky,
+                        clouds::storm,
+                        clouds::shelter,
+                        deep::sink,
+                    )
+                        .chain(),
                     portals::spin_portals,
                     prop_pack::turn_wheels,
                     petals::drift_petals,
@@ -1181,6 +1191,7 @@ struct Builder<'w> {
     sea_materials: ResMut<'w, Assets<sea::SeaMaterial>>,
     lava_materials: ResMut<'w, Assets<lava::LavaMaterial>>,
     cloud_materials: ResMut<'w, Assets<clouds::CloudMaterial>>,
+    surface_materials: ResMut<'w, Assets<deep::SurfaceMaterial>>,
     mirror_materials: ResMut<'w, Assets<mirror::MirrorMaterial>>,
     grid_materials: ResMut<'w, Assets<sea::GridMaterial>>,
     meshes: ResMut<'w, Assets<Mesh>>,
@@ -1256,6 +1267,13 @@ fn build(
         (
             builder.meshes.add(clouds::sea_mesh()),
             (builder.cloud_materials).add(clouds::CloudMaterial::sea(scenery.sky, &basis.track)),
+        )
+    });
+    let surface = deep::Surface::over(&basis.track, scenery).map(|surface| {
+        let material = deep::SurfaceMaterial::new(&surface, &basis.track, scenery.sky);
+        deep::sheet(
+            (builder.meshes).add(deep::surface_mesh(&surface, &basis.track)),
+            builder.surface_materials.add(material),
         )
     });
     let lakes: Vec<_> = lakes
@@ -1374,6 +1392,11 @@ fn build(
                     .with_children(|scenery| put_up(scenery));
             } else {
                 put_up(world);
+            }
+            // The sea a circuit goes under has its surface over it.
+            if let Some(surface) = surface {
+                world.spawn(surface);
+                return;
             }
             // The sea: the cartoon one at first, mirroring, if it should,
             // before it is first drawn (see `sea::dress_the_sea`).

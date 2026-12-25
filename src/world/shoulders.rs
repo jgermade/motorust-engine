@@ -123,7 +123,7 @@ fn terrain_surface(ground: Ground, soil: Soil) -> Surface {
         (Soil::Arena, _) => Surface::Dirt(Dust::Earth),
         (_, Ground::Sand) => Surface::Dirt(Dust::Sand),
         (_, Ground::Grass) => Surface::Grass,
-        (Soil::Rock | Soil::Granite | Soil::Isles | Soil::Dunes, Ground::Rock) => {
+        (Soil::Rock | Soil::Granite | Soil::Isles | Soil::Seabed | Soil::Dunes, Ground::Rock) => {
             Surface::Dirt(Dust::Sand)
         }
         (Soil::Checkered, Ground::Rock) => Surface::Dirt(Dust::Earth),
