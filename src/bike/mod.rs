@@ -2031,7 +2031,7 @@ fn spawn_grid(
                     // As fast as the difficulty asks. It sets off on its
                     // slot's line, and goes over to its lane once there is
                     // room beside it.
-                    let skill = settings.difficulty.rival_skill(rival.skill);
+                    let skill = settings.difficulty.rival_skill(rival.skill, machines);
                     let line = ai::Line(Track::grid_lane(slot));
                     bike.insert((Rival { skill, ..rival }, line));
                 }

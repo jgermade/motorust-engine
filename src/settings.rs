@@ -296,11 +296,19 @@ impl Difficulty {
     /// on very hard, more than all for most of them: past 1, a rival brakes
     /// later and rides the corners harder, its top speed the bike's (see
     /// [`crate::bike::ai::decide`]).
-    pub fn rival_skill(self, skill: f32) -> f32 {
+    ///
+    /// On bikes that hover, hard and very hard ask for a smaller step:
+    /// hardly a bend of theirs is braked for, so that a lap is ridden at the speed a rival
+    /// dares, and there is nowhere to win back what a mistake costs. A point
+    /// of it there is worth twice what it is on wheels.
+    pub fn rival_skill(self, skill: f32, machines: Machines) -> f32 {
+        let hover = machines == Machines::Hover;
         match self {
             Difficulty::Easy => skill - 0.07,
             Difficulty::Medium => skill,
+            Difficulty::Hard if hover => (skill + 0.022).min(1.0),
             Difficulty::Hard => (skill + 0.045).min(1.0),
+            Difficulty::VeryHard if hover => skill + 0.055,
             Difficulty::VeryHard => skill + VERY_HARD,
         }
     }
@@ -2584,17 +2592,26 @@ mod tests {
 
     #[test]
     fn the_rivals_ride_slower_on_easy_and_faster_on_hard() {
-        for skill in [0.88, 0.95] {
-            assert_eq!(Difficulty::Medium.rival_skill(skill), skill);
-            assert!(Difficulty::Easy.rival_skill(skill) < skill - 0.05);
-            assert!(Difficulty::Hard.rival_skill(skill) > skill);
-            assert!(Difficulty::Hard.rival_skill(skill) <= 1.0);
+        let every = [Machines::Road, Machines::Motocross, Machines::Hover];
+        for (skill, on) in [0.88, 0.95]
+            .into_iter()
+            .flat_map(|k| every.map(|on| (k, on)))
+        {
+            let asked = |difficulty: Difficulty| difficulty.rival_skill(skill, on);
+            assert_eq!(asked(Difficulty::Medium), skill);
+            assert!(asked(Difficulty::Easy) < skill - 0.05);
+            assert!(asked(Difficulty::Hard) > skill && asked(Difficulty::Hard) <= 1.0);
             // Very hard, more than hard: the quickest past what the bike
             // gives (braking later and riding the corners harder).
-            let very_hard = Difficulty::VeryHard.rival_skill(skill);
-            assert!(very_hard > Difficulty::Hard.rival_skill(skill));
+            assert!(asked(Difficulty::VeryHard) > asked(Difficulty::Hard));
+            // On bikes that hover, each step is a smaller one.
+            for difficulty in [Difficulty::Hard, Difficulty::VeryHard] {
+                assert!(difficulty.rival_skill(skill, Machines::Hover) <= asked(difficulty));
+            }
         }
-        assert!(Difficulty::VeryHard.rival_skill(0.95) > 1.0);
+        for on in every {
+            assert!(Difficulty::VeryHard.rival_skill(0.95, on) > 1.0);
+        }
         assert_eq!(DIFFICULTIES.last(), Some(&Difficulty::VeryHard));
         assert_eq!(Difficulty::VeryHard.name(Language::Spanish), "Muy difícil");
     }

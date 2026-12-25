@@ -63,6 +63,8 @@ use crate::circuits::{Circuit, Circuits, CurrentCircuit};
 use crate::settings::Settings;
 use crate::track::{Surface, Track};
 pub use loading::CircuitLoading;
+// For what a game paints with gaps in it (leaves).
+pub use foliage::{ALPHA_CUTOFF, keep_coverage};
 use loading::Pace;
 // For the benchmark, which leaves the ground out of the shadows for a turn.
 pub use lod::{level_at, simplify_textured};

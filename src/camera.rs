@@ -45,6 +45,15 @@ const HEIGHT: f32 = 1.55;
 /// La cámara mira a un punto por delante de la moto, no a la moto.
 const LOOK_AHEAD: f32 = 5.0;
 const LOOK_HEIGHT: f32 = 1.0;
+/// Down a slope the road behind the bike is higher than under it, and what
+/// comes hides behind the bike: the camera goes up by as much as the road
+/// does and this much more (m, for each metre down in one along), and looks
+/// that much of the slope down ahead. How steep it reckons with at most, and
+/// how fast it goes up and comes back (1/s).
+const DOWNHILL_RAISES: f32 = 2.4;
+const DOWNHILL_LOOKS: f32 = 0.6;
+const STEEPEST_DOWNHILL: f32 = 0.45;
+const DOWNHILL_RESPONSE: f32 = 2.5;
 /// Campo de visión vertical: parada .. a toda velocidad. Abrirlo con la
 /// velocidad exagera la sensación de rapidez.
 const FOV: Range<f32> = 1.05..1.35;
@@ -162,6 +171,9 @@ struct ChaseCamera {
     yaw: Option<f32>,
     /// Distancia extra por la inercia (m).
     surge: f32,
+    /// How steep the road goes down under the bike (metres down for each
+    /// along; nought up or level), smoothed: see [`DOWNHILL_RAISES`].
+    downhill: f32,
     /// How much wider it sees for a boost (rad, see [`BOOST_WIDER`]).
     wider: f32,
     /// Hacia dónde mira respecto a la moto (rad, positivo a la izquierda),
@@ -509,6 +521,16 @@ fn tilted_chase_view(target: Vec3, heading: f32, distance: f32, tilt: Quat) -> (
     )
 }
 
+/// The view (where from, and at what) raised for a road that goes down
+/// `downhill` metres for each along, from `distance` behind.
+fn raised_downhill(view: (Vec3, Vec3), distance: f32, downhill: f32) -> (Vec3, Vec3) {
+    let (position, look_at) = view;
+    (
+        position + Vec3::Y * downhill * (distance + DOWNHILL_RAISES),
+        look_at - Vec3::Y * downhill * LOOK_AHEAD * DOWNHILL_LOOKS,
+    )
+}
+
 /// The tilt (see [`tilted_chase_view`]) of the camera facing `yaw` behind a
 /// bike turned `rotation` round a loop: turned over with the bike, and on
 /// the running surface turned as far as the camera has followed it there,
@@ -675,6 +697,17 @@ fn follow_player(
             distance,
             chase.tilt.unwrap_or(Quat::IDENTITY),
         );
+        // Down a slope, from higher up; not looking back or aside, nor over
+        // a loop or a tube.
+        let downhill = if down || chase.tilt.is_some() {
+            0.0
+        } else {
+            let ahead = bike_transform.forward().as_vec3();
+            let slope = -ahead.y / ahead.xz().length().max(0.2);
+            slope.clamp(0.0, STEEPEST_DOWNHILL) * chase.look.cos().max(0.0)
+        };
+        chase.downhill = approach(chase.downhill, downhill, DOWNHILL_RESPONSE, dt);
+        let (position, look_at) = raised_downhill((position, look_at), distance, chase.downhill);
         transform.translation = position;
         transform.look_at(look_at, up);
         // The way ahead: where it looks, but level with the bike's road.
@@ -718,6 +751,25 @@ mod tests {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
     use super::*;
+
+    #[test]
+    fn down_a_slope_the_camera_is_as_high_over_the_road_as_on_the_level_and_more() {
+        let distance = DISTANCE.end;
+        let view = chase_view(Vec3::ZERO, 0.0, distance);
+        assert_eq!(raised_downhill(view, distance, 0.0), view);
+        for slope in [0.1, 0.2, 0.4] {
+            let (position, look_at) = raised_downhill(view, distance, slope);
+            let over_the_road = position.y - position.z * slope;
+            assert!(over_the_road > HEIGHT + slope, "{over_the_road} at {slope}");
+            // Looking further down, but not more than the slope goes.
+            let down = |from: Vec3, to: Vec3| (from.y - to.y) / (from.z - to.z);
+            let more = down(position, look_at) - down(view.0, view.1);
+            assert!(
+                (0.5 * slope..1.1 * slope).contains(&more),
+                "{more} at {slope}"
+            );
+        }
+    }
 
     #[test]
     fn up_off_the_road_is_square_to_its_slope_and_level_across_it() {

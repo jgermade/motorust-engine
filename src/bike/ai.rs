@@ -834,7 +834,7 @@ pub mod tests {
     use crate::bike::crash::{
         CrashState, fall, fall_against_wall, rejoin_pose, slide, wall_knocks_down,
     };
-    use crate::bike::{BikeState, Body, Knock, advance, advance_hitting_walls};
+    use crate::bike::{BikeState, Body, Knock, Machines, advance, advance_hitting_walls};
     use crate::settings::Difficulty;
 
     pub fn rival_laps_the_track_without_leaving_it_on(
@@ -926,7 +926,8 @@ pub mod tests {
             assert_eq!(times.len(), points.len(), "{}", circuit.name);
             // On very hard, a ride as good as its rivals'. (With its drifts
             // or its wheelies, which earn half a second more here and there.)
-            let very_hard = checkpoint_times(circuit, Difficulty::VeryHard.rival_skill(0.9), 1);
+            let skill = Difficulty::VeryHard.rival_skill(0.9, circuit.machines());
+            let very_hard = checkpoint_times(circuit, skill, 1);
             for (difficulty, earns) in [
                 (Difficulty::Medium, 1.0..5.6),
                 (Difficulty::Hard, 0.3..4.0),
@@ -1611,7 +1612,7 @@ pub mod tests {
         // The quickest rival of the grid, a lap from the grid, each way.
         for circuit in circuits.iter() {
             let times = |difficulty: Difficulty| -> f32 {
-                checkpoint_times(circuit, difficulty.rival_skill(0.95), 1)
+                checkpoint_times(circuit, difficulty.rival_skill(0.95, circuit.machines()), 1)
                     .iter()
                     .sum()
             };
@@ -1623,7 +1624,7 @@ pub mod tests {
             );
         }
         // Up to 1 nothing changes: hard's rivals ride as they did.
-        assert_eq!(Difficulty::Hard.rival_skill(0.99), 1.0);
+        assert_eq!(Difficulty::Hard.rival_skill(0.99, Machines::Road), 1.0);
     }
 
     #[test]
@@ -1729,7 +1730,12 @@ pub mod tests {
             Difficulty::Hard,
             Difficulty::VeryHard,
         ] {
-            let ride = rides(&track, &tuning, difficulty.rival_skill(0.92), 80.0);
+            let ride = rides(
+                &track,
+                &tuning,
+                difficulty.rival_skill(0.92, Machines::Road),
+                80.0,
+            );
             let held = ride.iter().map(|(s, _)| s.pulled).fold(0.0, f32::max);
             assert!(held > longest + 0.1, "{difficulty:?}: {held} s");
             longest = held;
@@ -1795,7 +1801,7 @@ pub mod tests {
             .enumerate()
             .filter_map(|(slot, rival)| {
                 rival.map(|rival| {
-                    let skill = difficulty.rival_skill(rival.skill);
+                    let skill = difficulty.rival_skill(rival.skill, tuning.machines());
                     Racer::on_grid(track, slot, Rival { skill, ..rival })
                 })
             })
@@ -1852,7 +1858,7 @@ pub mod tests {
                     .map(|(slot, rival)| {
                         let rival = match rival {
                             Some(rival) => Rival {
-                                skill: difficulty.rival_skill(rival.skill),
+                                skill: difficulty.rival_skill(rival.skill, circuit.machines()),
                                 ..*rival
                             },
                             None => Rival {
