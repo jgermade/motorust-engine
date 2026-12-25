@@ -1144,13 +1144,15 @@ fn update_rider_mount(
         let local = if crash.is_down() {
             let (from, to) = (&crash.previous, &crash.rider);
             let position = from.position.lerp(to.position, alpha);
-            let height = (from.ground + from.height).lerp(to.ground + to.height, alpha);
+            let sinking = crash.sinking_rider.at(alpha);
+            let height = (from.ground + from.height).lerp(to.ground + to.height, alpha)
+                - crash.liquid.rider_depth(sinking);
             // Facing where the bike faced, rolled over by the fall and the
             // tumble, and laid on the back.
             let rotation = ThrownRider::body_rotation(
                 to.heading,
                 from.roll.lerp(to.roll, alpha),
-                from.lie.lerp(to.lie, alpha),
+                from.lie.lerp(to.lie, alpha) - crash.liquid.rider_tip(sinking),
             );
             let hips = Transform::from_translation(to_world(position, height + SURFACE_Y))
                 .with_rotation(rotation);

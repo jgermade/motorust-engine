@@ -14,6 +14,7 @@ pub mod learning;
 pub mod live_controls;
 mod loop_ride;
 pub mod model;
+pub mod sinking;
 mod wake;
 pub mod wheelie_halo;
 
@@ -262,6 +263,7 @@ impl Plugin for BikePlugin {
             BikeModelPlugin,
             GrassKickupPlugin,
             wake::WakePlugin,
+            sinking::SinkingPlugin,
             wheelie_halo::WheelieHaloPlugin,
             learning::LearningPlugin,
             live_controls::LiveControlsPlugin,
@@ -2919,6 +2921,7 @@ fn simulate_bikes(
     track: Res<Track>,
     race: Res<Race>,
     settings: Option<Res<crate::settings::Settings>>,
+    circuit: (Option<Res<Circuits>>, Option<Res<CurrentCircuit>>),
     mut bikes: Query<(
         Entity,
         &BikeInput,
@@ -2937,6 +2940,7 @@ fn simulate_bikes(
         .map(|(entity, _, state, ..)| (entity, state.position))
         .collect();
     let idle = BikeInput::default();
+    let liquid = sinking::Liquid::of(circuit.0.as_deref(), circuit.1.as_deref());
     for (entity, input, mut state, mut previous, mut knock, mut crash, line, impact, retired) in
         &mut bikes
     {
@@ -2991,6 +2995,7 @@ fn simulate_bikes(
             crash::carry(&mut state, &mut knock, &track, dt);
             continue;
         }
+        crash.liquid = liquid;
         crash::slide(&mut state, &mut knock, &mut crash, &track, dt);
         if crash.is_over() {
             // Back on the track at once, next to where the bike stopped and
@@ -3062,8 +3067,12 @@ fn separate_bikes(
         ],
     ) = pairs.fetch_next()
     {
-        // A bike on a loop is clear of the others.
-        if state_a.ride.is_some() || state_b.ride.is_some() {
+        // A bike on a loop is clear of the others, and one that has sunk,
+        // under them.
+        let clear = |state: &BikeState, crash: &CrashState| {
+            state.ride.is_some() || crash.is_down() && crash.is_gone()
+        };
+        if clear(&state_a, &crash_a) || clear(&state_b, &crash_b) {
             continue;
         }
         let (down_a, down_b) = (crash_a.is_down(), crash_b.is_down());
@@ -3204,11 +3213,19 @@ fn rumble_controllers(
 fn interpolate_bikes(
     fixed_time: Res<Time<Fixed>>,
     track: Option<Res<Track>>,
-    mut bikes: Query<(&BikeState, &PreviousBikeState, &mut Transform), Without<LeanPivot>>,
+    mut bikes: Query<
+        (
+            &BikeState,
+            &PreviousBikeState,
+            &mut Transform,
+            Option<&CrashState>,
+        ),
+        Without<LeanPivot>,
+    >,
     mut pivots: Query<(&ChildOf, &mut Transform), With<LeanPivot>>,
 ) {
     let alpha = fixed_time.overstep_fraction();
-    for (state, previous, mut transform) in &mut bikes {
+    for (state, previous, mut transform, _) in &mut bikes {
         let (from, to) = (&previous.0, state);
         // Taken round a tube's top in this step (see
         // `Track::round_the_tube`), it is drawn where it now is: half way
@@ -3235,7 +3252,7 @@ fn interpolate_bikes(
         }
     }
     for (child_of, mut transform) in &mut pivots {
-        if let Ok((state, previous, _)) = bikes.get(child_of.parent()) {
+        if let Ok((state, previous, bike, crash)) = bikes.get(child_of.parent()) {
             let lean = previous.0.lean.lerp(state.lean, alpha);
             // In a tube the bike does not lean: steering takes it round
             // the tube, upright on its wall.
@@ -3247,6 +3264,16 @@ fn interpolate_bikes(
             // Drifting, a hover bike's nose is swung into the bend.
             let drift = previous.0.drift.lerp(state.drift, alpha);
             transform.rotation = Quat::from_rotation_y(drift) * Quat::from_rotation_z(lean);
+            transform.translation = Vec3::ZERO;
+            // Down over the water it sinks, tail first. (Its own transform
+            // stays where it was: the camera goes with it.)
+            if let Some(crash) = crash.filter(|crash| crash.is_down()) {
+                let time = crash.sinking_bike.at(alpha);
+                transform.translation =
+                    bike.rotation.inverse() * Vec3::NEG_Y * crash.liquid.bike_depth(time);
+                transform.rotation =
+                    Quat::from_rotation_x(crash.liquid.bike_tip(time)) * transform.rotation;
+            }
         }
     }
 }

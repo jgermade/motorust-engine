@@ -308,7 +308,7 @@ impl Difficulty {
             Difficulty::Medium => skill,
             Difficulty::Hard if hover => (skill + 0.022).min(1.0),
             Difficulty::Hard => (skill + 0.045).min(1.0),
-            Difficulty::VeryHard if hover => skill + 0.055,
+            Difficulty::VeryHard if hover => skill + 0.045,
             Difficulty::VeryHard => skill + VERY_HARD,
         }
     }
@@ -2601,17 +2601,20 @@ mod tests {
             assert_eq!(asked(Difficulty::Medium), skill);
             assert!(asked(Difficulty::Easy) < skill - 0.05);
             assert!(asked(Difficulty::Hard) > skill && asked(Difficulty::Hard) <= 1.0);
-            // Very hard, more than hard: the quickest past what the bike
-            // gives (braking later and riding the corners harder).
+            // Very hard, more than hard: on wheels, the quickest past what
+            // the bike gives (braking later and riding the corners harder).
             assert!(asked(Difficulty::VeryHard) > asked(Difficulty::Hard));
             // On bikes that hover, each step is a smaller one.
             for difficulty in [Difficulty::Hard, Difficulty::VeryHard] {
                 assert!(difficulty.rival_skill(skill, Machines::Hover) <= asked(difficulty));
             }
         }
-        for on in every {
+        // (Hovering, about all it gives: the pack rides into each other with
+        // more.)
+        for on in [Machines::Road, Machines::Motocross] {
             assert!(Difficulty::VeryHard.rival_skill(0.95, on) > 1.0);
         }
+        assert!(Difficulty::VeryHard.rival_skill(0.95, Machines::Hover) > 0.99);
         assert_eq!(DIFFICULTIES.last(), Some(&Difficulty::VeryHard));
         assert_eq!(Difficulty::VeryHard.name(Language::Spanish), "Muy difícil");
     }

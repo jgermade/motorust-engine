@@ -2,7 +2,7 @@
 //! la bordea y el decorado de la pista elegida ([`crate::circuits`]), bajo
 //! un cielo de verano. Al cambiar de pista se vuelve a construir.
 
-mod afloat;
+pub(crate) mod afloat;
 mod aurora;
 mod boosters;
 pub mod cavern;
@@ -37,6 +37,7 @@ mod shadow_fade;
 pub mod shoulders;
 pub mod sky;
 pub mod sprites;
+mod steady_shadows;
 pub mod structures;
 pub mod terrain;
 pub mod textures;
@@ -125,6 +126,7 @@ impl Plugin for WorldPlugin {
             lamps::LampsPlugin,
             detail::DetailPlugin,
             shadow_fade::ShadowFadePlugin,
+            steady_shadows::SteadyShadowsPlugin,
             realm::RealmPlugin,
             relief::ReliefPlugin,
             lawn::LawnPlugin,

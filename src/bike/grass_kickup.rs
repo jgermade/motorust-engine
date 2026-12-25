@@ -42,6 +42,8 @@ pub enum Puff {
     Sparks,
     /// Wisps off a sea of clouds.
     Wisp,
+    /// Smoke off what burns in lava: it goes up.
+    Smoke,
 }
 
 /// A puff of dust raised by a wheel: it swells and thins out as it hangs
@@ -135,6 +137,8 @@ const SPARKS_GLOW: f32 = 6.0;
 const SPARKS_SIZE: f32 = 0.3;
 /// And off a sea of clouds, wisps, this many times as wide as the drops.
 const WISP_SIZE: f32 = 3.4;
+/// How fast smoke picks up speed upwards (m/s²).
+const SMOKE_RISES: f32 = 3.0;
 /// How much of the bike's speed the spray goes along with it at first, at
 /// least, and how much more at most: at these speeds, what is left behind is
 /// gone past the camera before it is seen.
@@ -159,10 +163,11 @@ fn puff_color(puff: Puff) -> Color {
         Puff::Spray => Color::srgb(0.86, 0.94, 1.0),
         Puff::Sparks => Color::srgb(1.0, 0.5, 0.12),
         Puff::Wisp => Color::srgb(0.97, 0.95, 0.96),
+        Puff::Smoke => Color::srgb(0.13, 0.12, 0.12),
     }
 }
 
-const PUFFS: [Puff; 9] = [
+const PUFFS: [Puff; 10] = [
     Puff::Dust(Dust::Sand),
     Puff::Dust(Dust::Earth),
     Puff::Dust(Dust::Desert),
@@ -172,6 +177,7 @@ const PUFFS: [Puff; 9] = [
     Puff::Spray,
     Puff::Sparks,
     Puff::Wisp,
+    Puff::Smoke,
 ];
 
 /// The shared mesh of the puffs and their materials: one per kind of puff
@@ -183,6 +189,14 @@ pub struct DustAssets {
 }
 
 impl DustAssets {
+    /// The most transparent step of a puff: how each begins.
+    pub(super) const THINNEST: usize = DUST_LEVELS - 1;
+
+    /// The material a `puff` begins with.
+    pub(super) fn thinnest(&self, puff: Puff) -> Handle<StandardMaterial> {
+        self.material(puff, Self::THINNEST)
+    }
+
     /// The material of `puff` at transparency step `level` (0 the
     /// thickest).
     pub fn material(&self, puff: Puff, level: usize) -> Handle<StandardMaterial> {
@@ -207,7 +221,7 @@ impl FromWorld for DustAssets {
                         let alpha = DUST_OPACITY * dust_alpha(level);
                         let color = puff_color(puff);
                         let glow = match puff {
-                            Puff::Dust(Dust::Mud) => 0.0,
+                            Puff::Dust(Dust::Mud) | Puff::Smoke => 0.0,
                             Puff::Dust(_) => 0.25,
                             Puff::Spray => SPRAY_GLOW,
                             Puff::Sparks => SPARKS_GLOW,
@@ -844,6 +858,7 @@ pub fn update_dust_puffs(
                 Puff::Dust(_) => 0.4,
                 Puff::Spray | Puff::Sparks => SPRAY_FALL,
                 Puff::Wisp => 0.0,
+                Puff::Smoke => -SMOKE_RISES,
             };
 
         let progress = puff.lifetime / puff.max_lifetime;
