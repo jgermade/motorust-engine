@@ -804,9 +804,56 @@ pub struct CloudQuad {
 pub struct Sunlight;
 
 /// Marks the sunlight of the Earth, where it has a sky of its own; the other
-/// is then the Moon's.
+/// is then the Moon's. It is in the world only on such a circuit: hidden on
+/// the others, once it had been seen, Bevy kept the views of its shadow maps
+/// on the graphics side.
 #[derive(Component)]
 pub struct EarthSunlight;
+
+/// The light of a sun toward `sun`.
+pub fn sunlight(sun: Vec3) -> impl Bundle {
+    (
+        Sunlight,
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::default().looking_to(-sun, Vec3::Y),
+        // Shadows are only needed near the camera, which gives them more
+        // resolution (with the screen split, nearer still: see
+        // [`super::detail`]).
+        super::detail::Detail::default().cascades(),
+    )
+}
+
+/// The light of the sun of `palette`.
+fn shine(light: &mut DirectionalLight, palette: &Palette) {
+    light.color = palette.sunlight;
+    light.illuminance = DirectionalLight::default().illuminance * palette.sunlight_strength;
+}
+
+/// The Earth's own sun there where it has a sky of its own (`earth`), and
+/// gone where it has not; `suns` are those there are.
+fn raise_the_earths_sun(commands: &mut Commands, suns: &[Entity], earth: Option<&Palette>) {
+    match earth {
+        Some(earth) if suns.is_empty() => {
+            let mut light = DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            };
+            shine(&mut light, earth);
+            commands
+                .spawn((sunlight(earth.sun_direction()), EarthSunlight))
+                .insert((light, Realm::Earth.layers()));
+        }
+        Some(_) => {}
+        None => {
+            for &sun in suns {
+                commands.entity(sun).despawn();
+            }
+        }
+    }
+}
 
 /// How many clouds there are, how far from the camera (m: inside the dome),
 /// how high above the horizon (rad), how wide (m), and how fast they all
@@ -1338,18 +1385,16 @@ pub fn light_the_sky(
             None => RenderLayers::default(),
         });
     }
+    // (With one sky there is one sun.)
+    let earths: Vec<Entity> = sunlight
+        .iter()
+        .filter_map(|(entity, _, on_earth)| on_earth.then_some(entity))
+        .collect();
+    raise_the_earths_sun(&mut commands, &earths, earth.as_ref());
     for (entity, mut light, on_earth) in &mut sunlight {
-        // (With one sky there is one sun.)
-        if on_earth && let Ok(mut visibility) = visibilities.get_mut(entity) {
-            *visibility = match earth {
-                Some(_) => Visibility::Inherited,
-                None => Visibility::Hidden,
-            };
-        }
         let palette = if on_earth { below } else { palette };
         let sun = palette.sun_direction();
-        light.color = palette.sunlight;
-        light.illuminance = DirectionalLight::default().illuminance * palette.sunlight_strength;
+        shine(&mut light, &palette);
         if let Ok(mut transform) = transforms.get_mut(entity) {
             *transform = Transform::default().looking_to(-sun, Vec3::Y);
         }
@@ -2506,6 +2551,36 @@ mod tests {
         let sun = Palette::of(SkyStyle::Day).sun_direction();
         assert!(sun.x > 0.0 && sun.z > 0.0, "sureste: +X y +Z");
         assert!(sun.y > 0.6);
+    }
+
+    #[test]
+    fn the_earth_has_a_sun_of_its_own_only_under_a_sky_of_its_own() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.spawn(sunlight(Vec3::Y));
+        // To a circuit of two skies, on it, away from it and back.
+        for (two_skies, suns) in [
+            (false, 1),
+            (true, 2),
+            (true, 2),
+            (false, 1),
+            (false, 1),
+            (true, 2),
+        ] {
+            let system =
+                move |mut commands: Commands, earths: Query<Entity, With<EarthSunlight>>| {
+                    let earth = two_skies.then(|| Palette::of(SkyStyle::Daybreak));
+                    let earths: Vec<Entity> = earths.iter().collect();
+                    raise_the_earths_sun(&mut commands, &earths, earth.as_ref());
+                };
+            world.run_system_once(system).unwrap();
+            let lights = world
+                .query_filtered::<&DirectionalLight, With<Sunlight>>()
+                .iter(&world)
+                .filter(|light| light.shadow_maps_enabled)
+                .count();
+            assert_eq!(lights, suns);
+        }
     }
 
     #[test]

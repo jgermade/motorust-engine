@@ -601,9 +601,11 @@ fn shadows_for_detail(
     detail: Res<Detail>,
     shadow_map: Option<ResMut<DirectionalLightShadowMap>>,
     mut sunlight: Query<&mut CascadeShadowConfig, With<Sunlight>>,
+    raised: Query<(), Added<Sunlight>>,
     mut done: Local<Option<Detail>>,
 ) {
-    if *done == Some(*detail) || sunlight.is_empty() {
+    // (A sun new in the sky has them too.)
+    if (*done == Some(*detail) && raised.is_empty()) || sunlight.is_empty() {
         return;
     }
     *done = Some(*detail);
