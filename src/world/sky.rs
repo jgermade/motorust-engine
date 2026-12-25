@@ -597,6 +597,36 @@ impl Palette {
                 glint: GLINT,
                 deep_water: Some(Color::srgb(0.02, 0.33, 0.66)),
             },
+            // A great city late at night: a deep blue overhead, and all its
+            // lamps in the haze low down, mauve into a dull amber, far enough
+            // off for the towers across the water to stand against it; a
+            // cool light from high up and a lot of it in the shade, as its
+            // streets are lit from all sides; the picture lifted a little.
+            SkyStyle::CityNight => Self {
+                zenith: Color::srgb(0.015, 0.03, 0.09),
+                above_horizon: Color::srgb(0.07, 0.08, 0.17),
+                horizon: Color::srgb(0.25, 0.18, 0.24),
+                glow: 0.0,
+                glow_color: Color::srgb(0.9, 0.55, 0.3),
+                sun_azimuth: 0.3 * std::f32::consts::PI,
+                sun_elevation: 1.0,
+                sun_disc: Color::BLACK,
+                sunlight: Color::srgb(0.86, 0.88, 1.0),
+                sunlight_strength: 0.16,
+                ambient: Color::srgb(0.86, 0.82, 0.98),
+                ambient_brightness: 470.0,
+                clouds: Color::srgba(0.4, 0.3, 0.3, 0.0),
+                fog: (500.0, 4400.0),
+                grade: Grade {
+                    saturation: 1.06,
+                    contrast: 1.1,
+                    exposure: 0.3,
+                    highlight_saturation: 0.95,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: Some(Color::srgb(0.01, 0.05, 0.14)),
+            },
             // Indoors, under the lamps of a shop's ceiling: no sky to see
             // (the room's walls and ceiling hide it; what is left of it is
             // the colour of the far walls, as the fog is), no sun, no
@@ -1230,7 +1260,11 @@ pub fn light_the_sky(
     let retro = style == SkyStyle::Synthwave;
     let sun_size = if matches!(
         style,
-        SkyStyle::Night | SkyStyle::Smog | SkyStyle::Polar | SkyStyle::Volcano
+        SkyStyle::Night
+            | SkyStyle::Smog
+            | SkyStyle::CityNight
+            | SkyStyle::Polar
+            | SkyStyle::Volcano
     ) {
         // The light is the Moon's, which is drawn as itself.
         0.0
@@ -2598,6 +2632,20 @@ mod tests {
             let sky = sky.to_srgba();
             assert!(sky.blue > sky.red && sky.blue > sky.green);
         }
+    }
+
+    #[test]
+    fn a_city_late_at_night_glows_low_down_and_is_light_enough_to_race() {
+        let city = Palette::of(SkyStyle::CityNight);
+        let light = |color: Color| color.to_linear().to_vec3().element_sum();
+        assert!(light(city.zenith) < light(city.above_horizon));
+        assert!(2.0 * light(city.above_horizon) < light(city.horizon));
+        let (overhead, low) = (city.zenith.to_srgba(), city.horizon.to_srgba());
+        assert!(overhead.blue > 2.0 * overhead.red && low.red > low.green);
+        let night = Palette::of(SkyStyle::Night);
+        let seen = |sky: &Palette| sky.ambient_brightness * sky.grade.exposure.exp2();
+        assert!(seen(&city) > 0.65 * seen(&night));
+        assert!(city.fog.1 < super::super::sea::SEA_EXTENT);
     }
 
     #[test]

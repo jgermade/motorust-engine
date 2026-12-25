@@ -167,7 +167,7 @@ pub fn structure_pieces(
                 perceptual_roughness: 0.9,
                 ..default()
             },
-            Soil::Granite | Soil::Isles | Soil::Seabed => StandardMaterial {
+            Soil::Granite | Soil::Isles | Soil::Seabed | Soil::City => StandardMaterial {
                 base_color: Color::srgb(0.78, 0.78, 0.8),
                 base_color_texture: Some(textures.granite.clone()),
                 perceptual_roughness: 0.9,
@@ -216,6 +216,7 @@ pub fn structure_pieces(
             | Soil::Granite
             | Soil::Isles
             | Soil::Seabed
+            | Soil::City
             | Soil::Ice
             | Soil::Basalt
             | Soil::Floor

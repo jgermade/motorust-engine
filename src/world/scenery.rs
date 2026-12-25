@@ -275,6 +275,10 @@ pub enum Soil {
     /// ripples, and on the steep faces rock grown over with coral and weed;
     /// out of the water, dry sand and cream rock.
     Seabed,
+    /// A great city's ground, paved wherever there would be grass or sand:
+    /// slabs of concrete and patches of asphalt, no two blocks of one grey,
+    /// down to a quay's walls along its water. Nothing grows on it.
+    City,
     /// The floor of a room, indoors: flat boards, with no rock, sand nor
     /// grass; its tunnels are what stands over the road (a table, another
     /// stretch of the road), which draw nothing of their own (the toy
@@ -342,6 +346,12 @@ pub enum SkyStyle {
     /// swallowing what is far; a cool light and blue shade, enough of it for
     /// the walls to be seen, and the water blue.
     Smog,
+    /// A great city late at night: no stars, a deep blue overhead, and low
+    /// down the glow of all its lamps in the haze, amber into mauve, against
+    /// which its towers stand; a cool light, and the shade filled from all
+    /// round, as its streets do, so that the road and the walls are seen;
+    /// its water dark and blue.
+    CityNight,
     /// The blue twilight of the polar winter: the sun just under the horizon,
     /// a band of rose along it, deep blue overhead with the first stars and
     /// an aurora over them (see `super::aurora`), and light enough on the

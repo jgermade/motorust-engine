@@ -914,6 +914,7 @@ impl Terrain {
         match (self.soil, ground) {
             (Soil::Floor, _) => floor_vertex_color(p),
             (Soil::Arena, _) => arena_vertex_color(p, normal),
+            (Soil::City, _) => city_vertex_color(ground, p),
             (Soil::Mine, _) => canyon_vertex_color(ground, p, normal),
             (Soil::Ice, _) => ice_vertex_color(ground, p, normal),
             (Soil::Basalt, _) => basalt_vertex_color(ground, p, normal, self.lava_shore(p)),
@@ -1099,6 +1100,7 @@ impl Terrain {
                                 let color = match (self.soil, ground_type, flowers) {
                                     (Soil::Floor, ..) => floor_vertex_color(p),
                                     (Soil::Arena, ..) => arena_vertex_color(p, normal),
+                                    (Soil::City, ..) => city_vertex_color(ground_type, p),
                                     (_, _, Some(kind)) => self.meadow_color(p, normal, kind),
                                     (Soil::Checkered, Ground::Rock, _) => {
                                         soil_vertex_color(p, normal)
@@ -1389,6 +1391,7 @@ impl Terrain {
         let color = match (self.soil, ground, flowers) {
             (Soil::Floor, ..) => floor_vertex_color(p),
             (Soil::Arena, ..) => arena_vertex_color(p, slope),
+            (Soil::City, ..) => city_vertex_color(ground, p),
             (_, _, Some(kind)) => self.meadow_color(p, slope, kind),
             (_, Ground::Grass, _) => {
                 let at = Vec2::new(p.x, p.z);
@@ -1672,6 +1675,7 @@ pub fn spawn_terrain(
 fn tile_of(ground: Ground, soil: Soil) -> f32 {
     match (ground, soil) {
         (Ground::Grass, Soil::Floor) => FLOOR_TILE,
+        (_, Soil::City) => PAVED_TILE,
         (Ground::Grass | Ground::Snow, _) => GRASS_TILE,
         (Ground::Sand, _) => SAND_TILE,
         (Ground::Rock, Soil::Checkered) => SOIL_TILE,
@@ -1687,6 +1691,8 @@ pub fn ground_look(
     textures: &WorldTextures,
 ) -> (Option<&Handle<Image>>, f32, f32) {
     match (ground, soil) {
+        // In a city, slabs of concrete, up its quays' walls too.
+        (_, Soil::City) => (Some(&textures.panels), 0.8, 0.3),
         // In a desert canyon the flat ground is dry dust.
         (Ground::Grass, Soil::Mine) => (Some(&textures.sand), 0.95, 0.15),
         // Indoors, varnished floorboards.
@@ -1979,6 +1985,12 @@ struct Shaper<'a> {
 impl<'a> Shaper<'a> {
     fn new(track: &'a Track, scenery: &'a Scenery) -> Self {
         let lap = track.lap_length();
+        // (A city stands on its own ground, whatever goes over it: its
+        // motorways are up on their bridges, not on hills.)
+        let over_a_city = |along: f32| {
+            scenery.soil == Soil::City
+                && (scenery.bridges.iter()).any(|bridge| bridge.span.contains(along, lap))
+        };
         let road_field = std::iter::once(track)
             .chain(track.side_roads())
             .flat_map(|road| {
@@ -1987,7 +1999,10 @@ impl<'a> Shaper<'a> {
                     .zip(road.ground_elevations())
                     .enumerate()
                     .step_by(4)
-                    .filter(|(index, _)| !aloft(scenery.bridges, road.lap_along_at(*index), lap))
+                    .filter(|(index, _)| {
+                        let along = road.lap_along_at(*index);
+                        !aloft(scenery.bridges, along, lap) && !over_a_city(along)
+                    })
                     .map(|(index, (&point, height))| {
                         let under = under_rampart(scenery, lap, road.lap_along_at(index));
                         (point, height - under)
@@ -3218,6 +3233,13 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
             false => Ground::Sand,
         });
     }
+    if soil == Soil::City {
+        // (Sand, on which nothing grows, but drawn as what it is paved of.)
+        return Some(match up < ICE_FACE {
+            true => Ground::Rock,
+            false => Ground::Sand,
+        });
+    }
     if soil == Soil::Isles {
         return Some(match up < ICE_FACE {
             true => Ground::Rock,
@@ -3225,6 +3247,25 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
         });
     }
     desert(soil, waters, p, mountain, up)
+}
+
+/// How many metres of a city's ground its slabs' texture covers, and how wide
+/// a block of one grey is.
+const PAVED_TILE: f32 = 8.0;
+const BLOCK: f32 = 46.0;
+
+/// The greys of a city's ground: a block's of concrete, another's of asphalt,
+/// stained; and its quays' walls, darker down by the water.
+fn city_vertex_color(ground: Ground, p: Vec3) -> [f32; 4] {
+    let at = Vec2::new(p.x, p.z);
+    let block = (at / BLOCK).floor();
+    let grey = 0.42 + 0.34 * value_noise(block * 0.73 + Vec2::splat(11.3));
+    let stained = 0.86 + 0.22 * fbm(at / 17.0, 3);
+    let shade = match ground {
+        Ground::Rock => 0.5 + 0.25 * smoothstep(SEA_LEVEL, SEA_LEVEL + 3.0, p.y),
+        _ => grey * stained,
+    };
+    [shade, shade, 1.04 * shade, 1.0]
 }
 
 /// How little a glacier's ground faces up where the snow does not lie on it,
@@ -4303,6 +4344,49 @@ pub mod tests {
             snowed(&fields, p, 0.4).is_none()
         });
         assert!(bare);
+    }
+
+    #[test]
+    fn a_city_s_ground_is_paved_down_to_its_quays() {
+        let laid_as = |up: f32| laid(Soil::City, None, Vec3::new(10.0, 3.0, 5.0), 0.0, up);
+        assert_eq!(laid_as(1.0), Some(Ground::Sand));
+        assert_eq!(laid_as(0.3), Some(Ground::Rock));
+        let block = |x: f32| city_vertex_color(Ground::Sand, Vec3::new(x, 5.0, 9.0));
+        // A grey, not much bluer than red, and not one for every block.
+        for color in (0..9).map(|k| block(BLOCK * (k as f32 + 0.5))) {
+            assert!(color[2] < 1.1 * color[0] && (0.3..0.95).contains(&color[0]));
+        }
+        assert_ne!(block(5.0), block(5.0 + 3.0 * BLOCK));
+    }
+
+    #[test]
+    fn a_city_s_ground_stays_low_beside_its_elevated_motorway() {
+        let beside = |soil: &str| {
+            let text = format!(
+                "(coast: Inland(), hills: 0.0, greens: Lawn, grass_shade: 0.5,
+                  curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)],
+                  bridges: [(span: Span(120.0, 700.0), style: Viaduct)],
+                  houses: (max: 0, paints: [], style: Cottage),
+                  soil: {soil}, sky: Day, water: Sea)"
+            );
+            let scenery = crate::circuits::data::parse::<Scenery>("city.ron", String::leak(text))
+                .expect("it is a scenery");
+            let mut layout = crate::testing::motocross_oval(&[]);
+            layout.elevation = &[
+                (0.0, 2.0),
+                (120.0, 2.0),
+                (260.0, 22.0),
+                (560.0, 22.0),
+                (700.0, 2.0),
+            ];
+            let track = Track::new(&layout);
+            let terrain = Terrain::new(&track, Box::leak(Box::new(scenery)));
+            let at = track.offset_point(track.index_at(400.0), 60.0);
+            let away = track.offset_point(track.index_at(400.0), -90.0);
+            terrain.height(at).max(terrain.height(away))
+        };
+        let (city, hills) = (beside("City"), beside("Rock"));
+        assert!(city < 6.0 && hills > city + 4.0, "{city} and {hills}");
     }
 
     #[test]

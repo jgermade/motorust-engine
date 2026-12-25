@@ -110,6 +110,8 @@ fn terrain_surface(ground: Ground, soil: Soil) -> Surface {
     match (soil, ground) {
         // Indoors, the floor: as firm as the road.
         (Soil::Floor, _) => Surface::Paved,
+        // And in a city, its pavements.
+        (Soil::City, _) => Surface::Paved,
         // In a desert canyon the flat ground is dry, red-brown earth, and
         // by the river damp sand.
         (Soil::Mine, Ground::Grass | Ground::Rock) => Surface::Dirt(Dust::Desert),
@@ -127,8 +129,8 @@ fn terrain_surface(ground: Ground, soil: Soil) -> Surface {
             Surface::Dirt(Dust::Sand)
         }
         (Soil::Checkered, Ground::Rock) => Surface::Dirt(Dust::Earth),
-        // Only on the tallest mountains, never by a road.
-        (_, Ground::Snow) => Surface::Grass,
+        // On the tallest mountains, and at the top of a pass.
+        (_, Ground::Snow) => Surface::Dirt(Dust::Snow),
     }
 }
 

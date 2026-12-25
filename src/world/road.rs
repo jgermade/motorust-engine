@@ -1513,6 +1513,16 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             {
                 Some(WallStyle::Parapet)
             }
+            // A deck's may be a railing, for the view.
+            BridgeStyle::Deck
+                if scenery.walls.iter().any(|run| {
+                    run.side == side
+                        && run.style == WallStyle::Railing
+                        && run.span.contains(along, lap)
+                }) =>
+            {
+                Some(WallStyle::Railing)
+            }
             BridgeStyle::RedArches
             | BridgeStyle::Truss
             | BridgeStyle::Dam
@@ -2789,6 +2799,23 @@ pub mod tests {
     use crate::track::WALL_DISTANCE;
 
     #[test]
+    fn a_deck_s_walls_are_of_concrete_but_where_a_railing_is_asked_for() {
+        let text = "(coast: Inland(), hills: 0.0, greens: Lawn, grass_shade: 0.5,
+              curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)],
+              walls: [(span: Span(150.0, 250.0), side: Left, style: Railing),
+                      (span: Span(150.0, 250.0), side: Right, style: Stone)],
+              bridges: [(span: Span(100.0, 300.0), style: Deck)],
+              houses: (max: 0, paints: [], style: Cottage),
+              soil: Rock, sky: Day, water: Sea)";
+        let scenery =
+            crate::circuits::data::parse::<Scenery>("deck.ron", text).expect("it is a scenery");
+        let at = |along, side| wall_style(&scenery, 800.0, along, side);
+        assert_eq!(at(200.0, Side::Left), Some(WallStyle::Railing));
+        assert_eq!(at(200.0, Side::Right), Some(WallStyle::Concrete));
+        assert_eq!(at(120.0, Side::Left), Some(WallStyle::Concrete));
+    }
+
+    #[test]
     fn a_hedge_is_as_dull_as_the_grass_round_it() {
         let painted = hedge_color(1.0).to_srgba();
         let hedge = HEDGE.to_srgba();
@@ -3098,11 +3125,21 @@ pub mod tests {
                 let middle = span.from + span.length(lap) / 2.0;
                 let wall = wall_style(scenery, lap, middle, Side::Left);
                 match bridge.style {
-                    BridgeStyle::RedArches
-                    | BridgeStyle::Truss
-                    | BridgeStyle::Deck
-                    | BridgeStyle::Viaduct => {
+                    BridgeStyle::RedArches | BridgeStyle::Truss | BridgeStyle::Viaduct => {
                         assert_eq!(wall, Some(WallStyle::Concrete))
+                    }
+                    // Of concrete, or a railing where one is asked for.
+                    BridgeStyle::Deck => {
+                        let railing = scenery.walls.iter().any(|run| {
+                            run.side == Side::Left
+                                && run.style == WallStyle::Railing
+                                && run.span.contains(middle, lap)
+                        });
+                        let style = match railing {
+                            true => WallStyle::Railing,
+                            false => WallStyle::Concrete,
+                        };
+                        assert_eq!(wall, Some(style), "{}", circuit.name);
                     }
                     BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
                         // Of marble, where the lap's walls are of it.
