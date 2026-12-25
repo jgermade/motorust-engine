@@ -1900,15 +1900,16 @@ pub mod tests {
     }
 
     pub fn jumps_on_the_track_are_short_on(circuits: &'static crate::circuits::Circuits) {
-        jumps_are_short_but_down_stepped_streets_on(circuits, "");
+        jumps_are_short_but_down_stepped_streets_on(circuits, &[]);
     }
 
-    /// As [`jumps_on_the_track_are_short_on`], where the road circuit
-    /// `stepped` runs down the streets of a hilly city, level at each
-    /// crossing, that throw the bikes higher and further than any other road.
+    /// As [`jumps_on_the_track_are_short_on`], where the road circuits
+    /// `stepped` run down in steps (the streets of a hilly city, level at each
+    /// crossing; a mountain road, from brow to brow) that throw the bikes
+    /// higher and further than any other road.
     pub fn jumps_are_short_but_down_stepped_streets_on(
         circuits: &'static crate::circuits::Circuits,
-        stepped: &str,
+        stepped: &[&str],
     ) {
         for circuit in circuits.iter() {
             let track = Track::new(&circuit.layout);
@@ -1935,7 +1936,7 @@ pub mod tests {
                 (true, _) if ledge > 6.0 => (ledge, 2.1),
                 (true, _) => (ledge, 1.7),
                 (_, true) => (21.0, 2.9),
-                _ if name == stepped => (3.5, 1.35),
+                _ if stepped.contains(&name) => (3.5, 1.35),
                 _ => (1.4, 0.75),
             };
             // Long enough for a jump on two laps of the longest track, whose

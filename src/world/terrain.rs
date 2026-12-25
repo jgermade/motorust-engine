@@ -3688,7 +3688,7 @@ pub mod tests {
             };
             let no_rock = circuit.scenery.cuttings.is_empty()
                 && !circuit.scenery.massifs.iter().any(by_the_road)
-                || track.wall() < track.half_width() + 1.0 && track.wall() < WALL_DISTANCE
+                || track.wall() < WALL_DISTANCE - 2.0
                 // (Nor where they stand farther off than most, the rock is
                 // past them: see `Shaper::past_walls`.)
                 || track.wall() > WALL_DISTANCE;
