@@ -319,6 +319,11 @@ pub enum SkyStyle {
     /// another, graded as a film is: the light of New Zealand.
     HighCountry,
     Space,
+    /// Daybreak over a coast, at a launch site: the sun just up, low and
+    /// golden, long shadows, a blue still deep overhead over a band of peach,
+    /// and mist lying between the hills. Of a split circuit's Earth (see
+    /// [`Scenery::earth_sky`]).
+    Daybreak,
     /// Indoors, under a ceiling: no sky, no sun and no clouds, but the
     /// light of the lamps from overhead, white and warm, softly filling the
     /// shade, as in a shop.
@@ -837,6 +842,11 @@ pub struct Scenery {
     pub storms: &'static [Storm],
     /// The light: day or dusk.
     pub sky: SkyStyle,
+    /// The light of the Earth on a circuit split between it and the Moon (see
+    /// [`super::realm`]), whose own is then `sky`; without it, both are under
+    /// the same one.
+    #[serde(default)]
+    pub earth_sky: Option<SkyStyle>,
     /// The colour of the sea, the lakes and the rivers.
     pub water: Water,
     /// Whether the sea is always drawn as a cartoon, flat cartoon
@@ -966,6 +976,16 @@ impl Look {
 }
 
 impl Scenery {
+    /// The light over the sea: the Earth's, on a split circuit.
+    pub fn sky_over_the_sea(&self) -> SkyStyle {
+        self.earth_sky.unwrap_or(self.sky)
+    }
+
+    /// The light of the Earth, if it has one of its own.
+    pub fn split_sky(&self) -> Option<SkyStyle> {
+        self.earth_sky.filter(|_| super::realm::splits(self))
+    }
+
     /// Whether its water mirrors what stands round it: not a cartoon's, nor
     /// what is no water (see [`Water::mirrors`]).
     pub fn mirrors(&self) -> bool {

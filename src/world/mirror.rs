@@ -453,7 +453,7 @@ pub fn prepare_mirror(
     deep: Color,
     threads: usize,
 ) -> PreparedMirror {
-    let palette = Palette::of(scenery.sky);
+    let palette = Palette::of(scenery.sky_over_the_sea());
     let sun = palette.sun_direction();
     let grass_average = textures.grass_color.to_linear();
     let (corner, size, highest, surroundings) = surroundings_map(
@@ -481,7 +481,7 @@ pub fn prepare_mirror(
 /// thread ([`prepare_mirror`]), and put in its material when it is (as a
 /// circuit is shown before all of it is ready).
 pub fn sky_mirror(scenery: &Scenery, reach: &Reach, deep: Color) -> PreparedMirror {
-    let palette = Palette::of(scenery.sky);
+    let palette = Palette::of(scenery.sky_over_the_sea());
     let size = reach.max - reach.min;
     PreparedMirror {
         area: reach.min.extend(size.x).extend(size.y),

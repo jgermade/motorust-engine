@@ -3406,7 +3406,7 @@ fn canyon_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
 }
 
 /// The colours of the Moon's surface (`Soil::Lunar`), over the sand and rock
-/// textures: pale ash-grey regolith, dark slate-blue basalt maria, bright
+/// textures, whose own warm colour it takes away: pale ash-grey regolith, dark slate-blue basalt maria, bright
 /// impact ejecta rays, and dark anorthosite crater walls.
 fn lunar_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
     let color = match ground {
@@ -3433,7 +3433,13 @@ fn lunar_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
         }
         Ground::Snow => snow_color(p, normal),
     };
-    color.to_linear().to_f32_array()
+    let [red, green, blue, alpha] = color.to_linear().to_f32_array();
+    let [r, g, b] = match ground {
+        Ground::Grass | Ground::Sand => [0.77, 0.97, 1.38],
+        Ground::Rock => [0.86, 1.0, 1.2],
+        Ground::Snow => [1.0; 3],
+    };
+    [red * r, green * g, blue * b, alpha]
 }
 
 /// Checkerboard earth only needs light and shade: its colours are in the

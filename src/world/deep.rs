@@ -67,6 +67,11 @@ struct Whirlpool {
 }
 
 impl Surface {
+    /// How high it is where nothing draws it down (m).
+    pub fn level(&self) -> f32 {
+        self.level
+    }
+
     pub fn over(track: &Track, scenery: &Scenery) -> Option<Self> {
         let sunken = scenery.sunken?;
         Some(Self {

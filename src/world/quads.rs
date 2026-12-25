@@ -109,6 +109,52 @@ impl MeshBuilder {
         self.indices.extend([base, base + 1, base + 2]);
     }
 
+    /// Adds a sheet of `across` by `up` quads that share their corners, each
+    /// where `corner` says: where it is, which way the surface faces there,
+    /// its position on the texture and its colour. Its quads are turned to
+    /// face as their corners do.
+    pub fn sheet(
+        &mut self,
+        (across, up): (usize, usize),
+        corner: impl Fn(usize, usize) -> (Vec3, Vec3, Vec2, Color),
+    ) {
+        let base = self.positions.len();
+        for row in 0..=up {
+            for column in 0..=across {
+                let (position, normal, uv, color) = corner(column, row);
+                self.positions.push(position.to_array());
+                self.normals.push(normal.to_array());
+                self.uvs.push(uv.to_array());
+                self.colors.push(color.to_linear().to_f32_array());
+            }
+        }
+        let point = |list: &[[f32; 3]], index: usize| Vec3::from(list[index]);
+        for row in 0..up {
+            for column in 0..across {
+                let first = base + row * (across + 1) + column;
+                let corners = [first, first + 1, first + across + 2, first + across + 1];
+                for [a, b, c] in [[0, 1, 2], [0, 2, 3]].map(|half| half.map(|k| corners[k])) {
+                    let [p, q, r] = [a, b, c].map(|index| point(&self.positions, index));
+                    let face = (q - p).cross(r - p);
+                    // (Where its corners meet, as at a pole, there is none.)
+                    if face.length_squared() < 1e-12 {
+                        continue;
+                    }
+                    let facing: Vec3 = [a, b, c]
+                        .map(|index| point(&self.normals, index))
+                        .iter()
+                        .sum();
+                    let half = if face.dot(facing) >= 0.0 {
+                        [a, b, c]
+                    } else {
+                        [a, c, b]
+                    };
+                    self.indices.extend(half.map(|index| index as u32));
+                }
+            }
+        }
+    }
+
     /// Añade una viga: un prisma de sección rectangular de `a` a `b`, de
     /// `width` de ancho y `height` de alto (de canto, hacia arriba si la viga
     /// no es vertical), con sus dos extremos cerrados.
@@ -195,6 +241,23 @@ mod tests {
                 (corner - center).dot(normal) > 0.0,
                 "la cara {face} mira hacia dentro"
             );
+        }
+    }
+
+    #[test]
+    fn a_sheet_shares_its_corners_and_faces_as_they_do() {
+        for up in [1.0, -1.0] {
+            let mut builder = MeshBuilder::default();
+            builder.sheet((3, 2), |column, row| {
+                let at = Vec3::new(column as f32, 0.0, row as f32);
+                (at, up * Vec3::Y, Vec2::ZERO, Color::WHITE)
+            });
+            assert_eq!(builder.positions.len(), 12);
+            assert_eq!(builder.indices.len(), 3 * 2 * 6);
+            for half in builder.indices.chunks(3) {
+                let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(builder.positions[half[k] as usize]));
+                assert!((b - a).cross(c - a).y * up > 0.0);
+            }
         }
     }
 

@@ -36,6 +36,9 @@ pub struct WorldTextures {
     /// a deck laid of the same stone (see [`MASONRY`] and [`SLABS`]).
     pub masonry: Handle<Image>,
     pub slabs: Handle<Image>,
+    /// The flags of a street under the sea, two across and three along a
+    /// repetition: all but white, to be tinted (see [`flags`]).
+    pub flags: Handle<Image>,
     pub roof: Handle<Image>,
     pub plaster: Handle<Image>,
     /// Tablero de ajedrez blanco y negro de 2 × 2 casillas.
@@ -156,6 +159,7 @@ impl FromWorld for WorldTextures {
         let checker = images.add(checker());
         let masonry = images.add(masonry());
         let slabs = images.add(slabs());
+        let flags = images.add(flags());
         let panels = images.add(panels());
         let crowd = images.add(crowd());
         let soil = images.add(soil());
@@ -219,6 +223,7 @@ impl FromWorld for WorldTextures {
             wall,
             masonry,
             slabs,
+            flags,
             roof,
             plaster,
             checker,
@@ -781,6 +786,36 @@ fn slabs() -> Image {
         worn: 0.16,
     };
     coursed(UVec2::splat(768), &laid, &tones)
+}
+
+/// The flags of a street under the sea: in a grid, for the joints between
+/// them to fall where their colours change, each of its own shade, its edges
+/// worn round and lit along two of them, veined.
+fn flags() -> Image {
+    const SIZE: u32 = 512;
+    const FLAGS: Vec2 = Vec2::new(2.0, 3.0);
+    // How wide a joint is, and its worn edge past it (pixels).
+    const JOINT: f32 = 2.6;
+    const EDGE: f32 = 9.0;
+    let cell = Vec2::splat(SIZE as f32) / FLAGS;
+    tiling(SIZE, SIZE, |x, y| {
+        let at = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+        let on = (at / cell).floor();
+        let own = (on.x + on.y * FLAGS.x) as u32;
+        let from = at - on * cell;
+        let to = cell - from;
+        let near = from.min_element().min(to.min_element());
+        // (Of each flag's own, for no seam to be seen where it repeats.)
+        let grain = at + Vec2::splat(own as f32 * 71.0);
+        let vein = 1.0 - (fbm(grain / 60.0, 3) - 0.5).abs() * 16.0;
+        let worn = 1.0 - ((near - JOINT) / EDGE).clamp(0.0, 1.0);
+        let lit = from.min_element() < to.min_element();
+        let light = 0.86 + 0.1 * random01(own * 7 + 3) + 0.2 * (fbm(grain / 24.0, 3) - 0.5)
+            - 0.07 * vein.max(0.0)
+            + worn * worn * if lit { 0.1 } else { -0.16 };
+        let light = 0.42_f32.lerp(light, smoothstep(0.5 * JOINT, 1.5 * JOINT, near));
+        Color::srgb(0.99 * light, light, 0.985 * light)
+    })
 }
 
 /// How blocks of stone are laid: in how many courses, of about how many

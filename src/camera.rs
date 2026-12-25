@@ -10,7 +10,9 @@
 //! come in ([`Watching`]), and then the shots of them riding on, cutting
 //! from one to the next, over the whole screen in split screen too.
 
+pub mod dapple;
 pub mod ink;
+mod picture_pass;
 pub mod speed_blur;
 pub mod warm_up;
 
@@ -117,6 +119,7 @@ impl Plugin for ChaseCameraPlugin {
         }
         app.add_plugins((
             speed_blur::SpeedBlurPlugin,
+            dapple::DapplePlugin,
             ink::InkPlugin,
             warm_up::WarmUpPlugin,
         ));
@@ -153,7 +156,7 @@ fn road_up(forward: Vec3) -> Vec3 {
 pub struct CameraPlayer(pub usize);
 
 #[derive(Component, Default)]
-#[require(speed_blur::SpeedBlur, ink::Ink)]
+#[require(speed_blur::SpeedBlur, ink::Ink, dapple::Dapple)]
 struct ChaseCamera {
     /// Orientación actual de la cámara; `None` hasta el primer fotograma.
     yaw: Option<f32>,

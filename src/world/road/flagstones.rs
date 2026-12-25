@@ -5,6 +5,7 @@
 //!
 //! [`Paving::Flagstones`]: super::Paving::Flagstones
 
+use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 
 use super::{CARBON, PAINT_LIFT, Road, ribbon};
@@ -28,6 +29,8 @@ const PEARL: [Color; 4] = [
     Color::srgb(0.66, 0.73, 0.71),
     Color::srgb(0.56, 0.62, 0.68),
 ];
+/// What recharges, under the sea: dark, for its bars of light.
+const DEEP: Color = Color::srgb(0.12, 0.24, 0.27);
 /// The border's blocks, past the road's edges.
 const BORDER: [Color; 2] = [
     Color::srgb(0.5, 0.465, 0.41),
@@ -47,6 +50,19 @@ const GLAZED: f32 = 0.05;
 const PATH: f32 = 0.5;
 /// The courses across it: every how many points.
 const COURSE_EVERY: usize = 42;
+
+/// Sets a column of slabs' texture, laid in squares as wide as they are, a
+/// point of the lap so many of them long, to begin where its slabs do and
+/// be repeated a whole number of times along each.
+fn fit_flags(laid: &mut Mesh, point: f32, column: usize) {
+    let times = (LONG as f32 * point).round().max(1.0);
+    let begun = (column % 2) as f32;
+    if let Some(VertexAttributeValues::Float32x2(on)) = laid.attribute_mut(Mesh::ATTRIBUTE_UV_0) {
+        for at in on {
+            at[1] = (at[1] / point + begun) / LONG as f32 * times;
+        }
+    }
+}
 
 /// How far either side of the middle the stone goes at point `index` (m):
 /// the whole width, but where the road is curled up into a tube of glass,
@@ -71,11 +87,11 @@ fn shade(row: usize, column: usize, count: usize) -> usize {
 pub fn lay(
     spawn: &mut impl FnMut(Mesh, StandardMaterial),
     road: Road,
-    sunken: bool,
+    sunken: Option<&Handle<Image>>,
     at: impl Fn(usize) -> (bool, bool),
 ) {
     let line = road.line();
-    let slabs = if sunken { PEARL } else { CREAM };
+    let slabs = if sunken.is_some() { PEARL } else { CREAM };
     let (half, wall) = (line.half_width(), line.wall() + 0.3);
     let stone = || StandardMaterial {
         perceptual_roughness: 0.82,
@@ -88,6 +104,7 @@ pub fn lay(
         let paved = |index: usize| match at(index) {
             (false, _) => None,
             _ if (from + 0.5 * slab).abs() > glazed_from(line, index) => None,
+            (true, true) if sunken.is_some() => Some(DEEP),
             (true, true) => Some(CARBON),
             // (Each row of them begun half a slab from the one beside it.)
             (true, false) => {
@@ -99,7 +116,16 @@ pub fn lay(
                 })
             }
         };
-        spawn(ribbon(road, from, from + slab, 0.0, 1.0, paved), stone());
+        let mut laid = ribbon(road, from, from + slab, 0.0, slab, paved);
+        let flags = StandardMaterial {
+            base_color_texture: sunken.cloned(),
+            perceptual_roughness: if sunken.is_some() { 0.6 } else { 0.82 },
+            ..stone()
+        };
+        if sunken.is_some() {
+            fit_flags(&mut laid, line.step_length() / slab, column);
+        }
+        spawn(laid, flags);
     }
     for (side, (from, to)) in [(half, wall), (-wall, -half)].into_iter().enumerate() {
         let blocks = |index: usize| {
@@ -108,7 +134,9 @@ pub fn lay(
         };
         spawn(ribbon(road, from, to, 0.0, 1.0, blocks), stone());
     }
-    for strip in 0..STRIPS {
+    // (None under the sea: its flags are enough to tell one's speed by.)
+    let strips = if sunken.is_some() { 0 } else { STRIPS };
+    for strip in 0..strips {
         let across = |k: usize| half * CHEVRON * k as f32 / STRIPS as f32;
         let (inner, outer) = (across(strip), across(strip + 1));
         for (from, to) in [(inner, outer), (-outer, -inner)] {

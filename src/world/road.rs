@@ -916,7 +916,7 @@ fn spawn_surface(
             shown(index) && design(index) == wanted && (!flagged || wanted == PlateDesign::Bars)
         };
         if flagged {
-            let sunken = scenery.sunken.is_some();
+            let sunken = scenery.sunken.map(|_| &textures.flags);
             flagstones::lay(spawn, road, sunken, |index| {
                 (shown(index), recharges(index))
             });
