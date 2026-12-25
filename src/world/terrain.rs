@@ -18,7 +18,7 @@ use super::flowers::{FlowerMap, phlox_color};
 use super::realm::Realm;
 use super::road::rampart;
 use super::scenery::{
-    Bridge, BridgeStyle, Coast, Desert, FlowerKind, Greens, Pit, RockTint, Scenery, Side,
+    Bridge, BridgeStyle, Coast, Desert, FlowerKind, Greens, Pit, RockTint, Scenery, Side, SnowLine,
     Snowfield, Soil, Turf, Water, over_some, span,
 };
 use super::sky::MEDITERRANEAN_SUN;
@@ -152,6 +152,8 @@ pub struct Terrain {
     deserts: &'static [Desert],
     /// Where snow lies in patches (see [`snowed`]).
     snowfields: &'static [Snowfield],
+    /// And the height it lies from everywhere, if the circuit has its own.
+    snow: Option<SnowLine>,
     /// How high the sea's surface is over a circuit under it (m).
     surface: Option<f32>,
     /// Where the granite is of another colour.
@@ -566,7 +568,7 @@ impl Terrain {
         };
         let turf = scenery.turf;
         let deserts = scenery.deserts;
-        let snowfields = scenery.snowfields;
+        let (snow, snowfields) = (scenery.snow, scenery.snowfields);
         let surface = scenery.sunken.map(|sunken| sunken.surface);
         let sculpt = scenery.sculpt;
         let painted =
@@ -585,7 +587,8 @@ impl Terrain {
                         painted(p)
                             .or_else(|| laid(soil, waters, p, mountain, up))
                             .or_else(|| dry(deserts, p, up))
-                            .or_else(|| snowed(snowfields, p, up)),
+                            .or_else(|| snowed(snowfields, p, up))
+                            .or_else(|| snowed_over(snow, p, mountain, up)),
                     )
                 })
                 .collect::<Vec<_>>()
@@ -601,6 +604,7 @@ impl Terrain {
             turf,
             deserts,
             snowfields,
+            snow,
             surface,
             rock_tints: scenery.rock_tints,
             fine,
@@ -726,6 +730,7 @@ impl Terrain {
         if let Some(ground) = made
             .or_else(|| dry(self.deserts, p, up))
             .or_else(|| snowed(self.snowfields, p, up))
+            .or_else(|| snowed_over(self.snow, p, mountain, up))
         {
             return ground;
         }
@@ -798,6 +803,7 @@ impl Terrain {
                     laid(self.soil, self.waters, p, mountain, up)
                         .or_else(|| dry(self.deserts, p, up))
                         .or_else(|| snowed(self.snowfields, p, up))
+                        .or_else(|| snowed_over(self.snow, p, mountain, up))
                 }),
         )
     }
@@ -812,6 +818,23 @@ impl Terrain {
     fn cut(&self, corners: [Vec3; 3], looks: [Look; 3], style: Option<Realm>) -> Pieces {
         const ONE: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
         let mut pieces = Pieces::default();
+        // Where the road is cut into the rock under a circuit's own snow line,
+        // the foot of the wall is a triangle's: the snow of its verge does
+        // not run up it in teeth, as it would, white on grey, to wherever
+        // the ground's smoothed slope says.
+        let [a, b, c] = corners;
+        let steep = (b - a).cross(c - a).normalize_or_zero().y.abs() < SNOW_NORMAL_Y;
+        if self.snow.is_some() && steep {
+            let rock = (looks.iter()).find(|(ground, _)| *ground == Ground::Rock);
+            if let Some(&rock) = rock
+                && looks
+                    .iter()
+                    .all(|(g, _)| matches!(g, Ground::Rock | Ground::Snow))
+            {
+                pieces[0] = Some((rock, ONE));
+                return pieces;
+            }
+        }
         if looks[0] == looks[1] && looks[1] == looks[2] {
             pieces[0] = Some((looks[0], ONE));
             return pieces;
@@ -2274,15 +2297,21 @@ impl<'a> Shaper<'a> {
             // else, so that cliffs may rise beside a long bridge over a
             // river (as statues either side of a causeway).
             let near = 1.0 - smoothstep(BRIDGE_REACH.0, BRIDGE_REACH.1, distance);
+            // Nor does a mountain made for the road have any beside the
+            // viaduct over its gorge.
+            let gorge = self.scenery.massifs.iter().any(|massif| massif.climbed)
+                && over_some(self.scenery.bridges, along, self.lap, 15.0, |style| {
+                    style == BridgeStyle::Viaduct
+                }) > 0.0;
             height = match self.scenery.sunken {
                 // Under the sea, its floor all the way: a road that climbs
                 // through the water has no hill beside it.
-                Some(_) => {
+                sunken if sunken.is_some() || gorge => {
                     let free = smoothstep(FLAT, FLAT + 8.0, distance);
                     let floor = self.terraced(point, wild, free);
                     height.lerp(floor.lerp(floor.min(road - 2.5), near), bridge)
                 }
-                None => height.lerp(wild.min(road - 2.5), bridge * near),
+                _ => height.lerp(wild.min(road - 2.5), bridge * near),
             };
         }
         // A dam's river, the gorge round it and its lake: past the walls,
@@ -3191,6 +3220,22 @@ fn snowed(fields: &[Snowfield], p: Vec3, up: f32) -> Option<Ground> {
             && fbm(point / 34.0 + Vec2::splat(41.0), 3) > 1.0 - field.cover + 0.6 * out * out * out
     });
     (inside && up > CLIFF_NORMAL_Y).then_some(Ground::Snow)
+}
+
+/// What the ground is at `p`, facing `up` this much, over the circuit's own
+/// snow line, if it has one: snow, but for on its steep faces. On the
+/// mountains across the sea (`mountain` over a half), only sheer ones, as
+/// under any snow line (see [`MOUNTAIN_CLIFF_NORMAL_Y`]).
+fn snowed_over(line: Option<SnowLine>, p: Vec3, mountain: f32, up: f32) -> Option<Ground> {
+    let line = line?;
+    let steepest = if mountain > 0.5 {
+        MOUNTAIN_CLIFF_NORMAL_Y
+    } else {
+        // (Not along a contour: a little more or less here and there.)
+        let point = Vec2::new(p.x, p.z);
+        line.steepest + 0.12 * (fbm(point / 13.0 + Vec2::splat(5.0), 2) - 0.5)
+    };
+    (up > steepest && line.over(p) > 0.0).then_some(Ground::Snow)
 }
 
 /// The colour of dry land's sand, over a beach's: ochre.
@@ -4318,6 +4363,35 @@ pub mod tests {
     }
 
     #[test]
+    fn over_a_circuit_s_snow_line_all_is_snow_but_its_steep_faces() {
+        use crate::world::scenery::Species;
+        let line = SnowLine {
+            from: 190.0,
+            reach: 25.0,
+            steepest: 0.62,
+        };
+        let ground = |y: f32, mountain: f32, up: f32| {
+            let at = |k: usize| Vec3::new(k as f32 * 9.0, y, k as f32 * -4.0);
+            let under =
+                (0..200).filter(|&k| snowed_over(Some(line), at(k), mountain, up).is_some());
+            under.count()
+        };
+        assert_eq!((ground(216.0, 0.0, 1.0), ground(164.0, 0.0, 1.0)), (200, 0));
+        // It wanders up and down between.
+        assert!((20..180).contains(&ground(190.0, 0.0, 1.0)));
+        // Steep faces are bare, but for on the mountains round it.
+        assert_eq!((ground(260.0, 0.0, 0.5), ground(260.0, 1.0, 0.5)), (0, 200));
+        assert!(snowed_over(None, Vec3::Y * 500.0, 0.0, 1.0).is_none());
+        // Firs up to it and a way over it, laden with snow; nothing else.
+        let tree = |kind, y| line.tree(kind, Vec3::Y * y, 0.5);
+        assert_eq!(tree(Species::Fir, 100.0), Some(Species::Fir));
+        assert_eq!(tree(Species::Fir, 200.0), Some(Species::SnowyFir));
+        assert_eq!(tree(Species::Fir, 320.0), None);
+        assert_eq!(tree(Species::Poplar, 100.0), Some(Species::Poplar));
+        assert_eq!(tree(Species::Poplar, 230.0), None);
+    }
+
+    #[test]
     fn snow_lies_in_patches_in_the_middle_of_its_field_and_not_past_its_edge() {
         let fields = [Snowfield {
             center: Vec2::new(300.0, 60.0),
@@ -4360,13 +4434,13 @@ pub mod tests {
     }
 
     #[test]
-    fn a_city_s_ground_stays_low_beside_its_elevated_motorway() {
-        let beside = |soil: &str| {
+    fn the_ground_stays_low_beside_a_city_s_motorway_and_a_gorge_s_viaduct() {
+        let beside = |soil: &str, massifs: &str| {
             let text = format!(
                 "(coast: Inland(), hills: 0.0, greens: Lawn, grass_shade: 0.5,
                   curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)],
                   bridges: [(span: Span(120.0, 700.0), style: Viaduct)],
-                  houses: (max: 0, paints: [], style: Cottage),
+                  houses: (max: 0, paints: [], style: Cottage), massifs: [{massifs}],
                   soil: {soil}, sky: Day, water: Sea)"
             );
             let scenery = crate::circuits::data::parse::<Scenery>("city.ron", String::leak(text))
@@ -4385,8 +4459,12 @@ pub mod tests {
             let away = track.offset_point(track.index_at(400.0), -90.0);
             terrain.height(at).max(terrain.height(away))
         };
-        let (city, hills) = (beside("City"), beside("Rock"));
+        let (city, hills) = (beside("City", ""), beside("Rock", ""));
         assert!(city < 6.0 && hills > city + 4.0, "{city} and {hills}");
+        // On a mountain made for the road, wherever that is.
+        let mountain = "(center: (4000.0, 0.0), radius: 200.0, height: 90.0, climbed: true)";
+        let gorge = beside("Rock", mountain);
+        assert!(gorge < 6.0, "{gorge}");
     }
 
     #[test]

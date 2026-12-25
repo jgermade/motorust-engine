@@ -10,7 +10,7 @@ pub use super::mountains::Mountains;
 pub use super::themes::Themes;
 pub use super::waters::Waters;
 
-use crate::geometry::smoothstep;
+use crate::geometry::{fbm, smoothstep};
 
 /// Un tramo de la vuelta, en metros desde la meta. Puede pasar por la meta:
 /// de 2400 a 300, por ejemplo.
@@ -684,6 +684,12 @@ pub enum Species {
     WildApricot,
     /// Mongolian oak in autumn, orange, red and yellow.
     AutumnOak,
+    /// A fir, its branches in tiers down to the ground: the forests of the
+    /// Alps.
+    Fir,
+    /// The same, laden with snow: what a fir is up by the snow line (see
+    /// [`SnowLine`]).
+    SnowyFir,
 }
 
 /// A forest: a stretch with trees close together on both sides of the road,
@@ -900,6 +906,10 @@ pub struct Scenery {
     /// Where the land is dry, and nothing grows (see [`Desert`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub deserts: &'static [Desert],
+    /// The height the snow lies from, if lower than on the tallest
+    /// mountains of anywhere (see [`SnowLine`]).
+    #[serde(default)]
+    pub snow: Option<SnowLine>,
     /// Where snow lies under the snow line, in patches (see [`Snowfield`]).
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub snowfields: &'static [Snowfield],
@@ -1207,6 +1217,53 @@ pub struct Turf {
 pub struct Desert {
     pub center: Vec2,
     pub radius: f32,
+}
+
+/// A circuit's own snow line: over it all the land is under snow but its
+/// steep faces, the mountains round the circuit too; its firs are laden with
+/// it from a little lower, and none grows far over it.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnowLine {
+    /// How high it is (m), and how far it wanders up and down.
+    pub from: f32,
+    #[serde(default = "snow_reach")]
+    pub reach: f32,
+    /// How steep the ground may be under snow: the least its normal faces up.
+    #[serde(default = "snow_steepest")]
+    pub steepest: f32,
+}
+
+fn snow_reach() -> f32 {
+    25.0
+}
+
+fn snow_steepest() -> f32 {
+    0.62
+}
+
+/// How far under the snow line the firs are laden with snow, and how far
+/// over it the last of them grow (m).
+const LADEN_UNDER: f32 = 22.0;
+const LAST_FIRS: f32 = 85.0;
+
+impl SnowLine {
+    /// How far over the snow line `p` is (m; below 0, under it).
+    pub fn over(&self, p: Vec3) -> f32 {
+        let wander = fbm(Vec2::new(p.x, p.z) / 60.0 + Vec2::splat(23.0), 3) - 0.5;
+        p.y - self.from - 2.0 * self.reach * wander
+    }
+
+    /// The tree of `kind` that grows at `p`, if any does, by `chance` (0 to
+    /// 1): on the snow only firs, laden with it, fewer and fewer further up.
+    pub fn tree(&self, kind: Species, p: Vec3, chance: f32) -> Option<Species> {
+        let over = self.over(p);
+        match kind {
+            Species::Fir if over < -LADEN_UNDER => Some(Species::Fir),
+            Species::Fir => (chance > over / LAST_FIRS).then_some(Species::SnowyFir),
+            _ => (over < 0.0).then_some(kind),
+        }
+    }
 }
 
 /// A round stretch of land where snow still lies in patches, however low it

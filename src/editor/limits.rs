@@ -18,8 +18,9 @@ use crate::track::{BASE_ELEVATION, SAMPLE_SPACING, Track, closed_curve, profile_
 /// Under this many times as far as the walls stand from the middle, a bend's
 /// inside wall would fold over itself, and no one could take it.
 pub const MIN_RADIUS_IN_WALLS: f32 = 2.5;
-/// The steepest grade a road may have, up or down (rise over run).
-pub const MAX_GRADE: f32 = 0.13;
+/// The steepest grade a road may have, up or down (rise over run): as steep
+/// as the steepest of the real mountain passes' ramps.
+pub const MAX_GRADE: f32 = 0.2;
 /// The steepest a jump's ramps may be at their steepest (rise over run, see
 /// [`crate::track::Jump::steepest`]): some 29 degrees.
 pub const MAX_RAMP: f32 = 0.55;
@@ -258,10 +259,10 @@ mod tests {
 
     #[test]
     fn a_steep_climb_and_drop_are_marked_where_they_are() {
-        // Round a circle 628 m long: up 40 m over 200 m (20 %) and back.
+        // Round a circle 628 m long: up 50 m over 200 m (25 %) and back.
         let preview = Preview::new(
             &circle(100.0, 24),
-            &[(0.0, 0.0), (100.0, 0.0), (300.0, 40.0), (400.0, 40.0)],
+            &[(0.0, 0.0), (100.0, 0.0), (300.0, 50.0), (400.0, 50.0)],
             7.5,
         );
         assert!(preview.steep.contains(&true));
@@ -299,7 +300,7 @@ mod tests {
     fn the_limits_are_those_of_the_tests() {
         assert_eq!(min_radius(7.5), 18.75);
         assert!(too_tight(1.0 / 18.0, 7.5) && !too_tight(1.0 / 19.0, 7.5));
-        assert!(too_steep(-0.13) && !too_steep(0.129));
+        assert!(too_steep(-0.2) && !too_steep(0.199));
     }
 
     #[test]
