@@ -28,6 +28,8 @@ use bevy::prelude::*;
 
 use crate::bike::crash::CrashState;
 use crate::bike::curves::KeyboardMode;
+use crate::bike::hands::StickMode;
+use crate::bike::live_controls::LiveControls;
 use crate::bike::{
     Autopilot, BikeInput, BikeState, BikeTuning, CollisionImpact, Hands, LocalPlayer, Player, Race,
     Retired, Rider,
@@ -48,6 +50,8 @@ const MARK_KEY: KeyCode = KeyCode::KeyB;
 const MARK_BUTTON: GamepadButton = GamepadButton::RightThumb;
 /// How long the word that it was noted stays on screen (s).
 const NOTED_FOR: f32 = 1.2;
+/// Riding through the same bike again after this long (s) is another touch.
+const TOUCH_AGAIN: f32 = 0.5;
 
 /// How often where the bike is is written (s).
 const SAMPLE_EVERY: f32 = 0.1;
@@ -751,6 +755,9 @@ struct Logged {
     /// felt of one lasts as long.
     since: f32,
     hitting: bool,
+    /// The bikes ridden through lately (see [`LiveControls::touches`]), and
+    /// for how long not (s).
+    touching: Vec<(Entity, f32)>,
     marks: u32,
     /// Since what the hands do was last written (s), and whether the bike
     /// was being steered then.
@@ -813,15 +820,23 @@ fn controls_on(settings: &Settings, options: &DebugOptions) -> String {
         options.keyboard_rate,
         options.keyboard_return,
         options.keyboard_reverse,
-        settings.stick_mode,
+        settings.stick_handling,
         options.stick_limit,
         options.stick_curve,
     );
-    for (name, mode, shapes) in [
-        ("keys", settings.keyboard_mode, &settings.keyboard_shapes),
-        ("stick", settings.stick_mode, &settings.stick_shapes),
+    for (name, by_curves, shapes) in [
+        (
+            "keys",
+            settings.keyboard_mode == KeyboardMode::Bezier,
+            &settings.keyboard_shapes,
+        ),
+        (
+            "stick",
+            settings.stick_handling == StickMode::Bezier,
+            &settings.stick_shapes,
+        ),
     ] {
-        if mode == KeyboardMode::Bezier {
+        if by_curves {
             // (In quotes, as one value.)
             said += &format!(" {name}_shapes={:?}", format!("{shapes:?}"));
         }
@@ -892,7 +907,7 @@ impl RideLog {
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn log_rides(
     time: Res<Time>,
-    (settings, options): (Res<Settings>, Res<DebugOptions>),
+    (settings, options, live): (Res<Settings>, Res<DebugOptions>, Res<LiveControls>),
     race: Res<Race>,
     rules: Res<Rules>,
     track: Res<Track>,
@@ -956,6 +971,7 @@ fn log_rides(
                     number,
                     since: SAMPLE_EVERY,
                     hitting: false,
+                    touching: Vec::new(),
                     marks: 0,
                     hand: HAND_EVERY,
                     steered: false,
@@ -982,8 +998,44 @@ fn log_rides(
         for event in events {
             log.write(format_args!("{event} t={t:.2} p={p}"), system);
         }
-        if logged.ride.clock <= dt || settings.is_changed() || options.is_changed() {
-            let controls = controls_on(&settings, &options);
+        for (_, since) in &mut logged.touching {
+            *since += dt;
+        }
+        logged.touching.retain(|(_, since)| *since < TOUCH_AGAIN);
+        for touch in live.touches.iter().filter(|touch| touch.player == bike) {
+            let known = logged.touching.iter_mut();
+            if let Some((_, since)) = known.into_iter().find(|(other, _)| *other == touch.other) {
+                *since = 0.0;
+                continue;
+            }
+            logged.touching.push((touch.other, 0.0));
+            log.write(
+                format_args!(
+                    "touch along={:.0} speed={:.1} strength={:.2} falls={} t={t:.2} p={p}",
+                    now.along, now.speed, touch.strength, touch.falls,
+                ),
+                system,
+            );
+        }
+        // (The way of steering being tried is looked at each time: what
+        // holds it changes with every frame.)
+        let live = live.trial();
+        if logged.ride.clock <= dt
+            || settings.is_changed()
+            || options.is_changed()
+            || live.is_some()
+        {
+            let mut controls = controls_on(&settings, &options);
+            if let Some(trial) = live {
+                // (Before the rest it takes the place of.)
+                controls = format!(
+                    "live={:?} live_bikes={} live_keys={:?} live_stick={:?} {controls}",
+                    trial.name,
+                    if trial.through { "through" } else { "solid" },
+                    format!("{:?}", trial.keys),
+                    format!("{:?}", trial.stick),
+                );
+            }
             if controls != logged.controls {
                 log.write(format_args!("controls t={t:.2} p={p} {controls}"), system);
                 logged.controls = controls;
@@ -1089,6 +1141,14 @@ fn note_frames(time: Res<Time<Real>>, system: Option<Res<SystemInfo>>, mut log: 
 #[derive(Component)]
 struct Noted(f32);
 
+/// Whether a moment is being marked now.
+pub fn marked(keyboard: &ButtonInput<KeyCode>, gamepads: &Query<&Gamepad>) -> bool {
+    keyboard.just_pressed(MARK_KEY)
+        || gamepads
+            .iter()
+            .any(|gamepad| gamepad.just_pressed(MARK_BUTTON) && !gamepad.pressed(SHORTCUT_HELD))
+}
+
 /// The player marks this moment: something feels wrong, or is worth a look.
 fn mark(
     keyboard: Res<ButtonInput<KeyCode>>,
@@ -1098,11 +1158,7 @@ fn mark(
     mut log: ResMut<RideLog>,
     mut commands: Commands,
 ) {
-    let marked = keyboard.just_pressed(MARK_KEY)
-        || gamepads
-            .iter()
-            .any(|gamepad| gamepad.just_pressed(MARK_BUTTON) && !gamepad.pressed(SHORTCUT_HELD));
-    if !marked {
+    if !marked(&keyboard, &gamepads) {
         return;
     }
     let mut lines = Vec::new();

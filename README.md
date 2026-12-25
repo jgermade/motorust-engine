@@ -157,6 +157,14 @@ the right stick pressed in, marks a moment that feels wrong**: a number shows
 on screen, and the report tells what was going on in the seconds before it.
 Nothing leaves the computer.
 
+The controls can be tuned while the game is played: with `MOTORUST_CONTROLS`
+naming a file, how the keys and the stick steer is read from it, and again
+each time it changes, and said on screen (its format is at the top of
+`src/bike/live_controls.rs`). `bikes=through` in it has the players ride
+through the others, the hits there would have been written down as `touch`.
+Each moment marked then also leaves two pictures, in `pictures/` beside the
+file.
+
 A new track can be measured before anybody rides it: a rival rides each
 circuit alone and its lap is told in the same terms by
 `every_track_is_ridden_fast_on` (`cargo test ridden_fast -- --nocapture`).

@@ -171,9 +171,9 @@ pub struct Settings {
     /// How many frames may wait to go to the GPU (`desired_maximum_frame_latency`):
     /// fewer, less lag; more, steadier frames. Applied when the game starts.
     pub frame_latency: u32,
-    /// How the keyboard and the d-pad steer (Options > Control > Advanced):
-    /// as always, or by the curves of Options > Control > Keyboard
-    /// behaviour, leaning the bike over and turning it with the lean (see
+    /// How the keyboard and the d-pad steer (Options > Control >
+    /// Keyboard behaviour): as always, the same but quicker, or by the
+    /// curves of its page, leaning the bike over and turning it with the lean (see
     /// [`crate::bike::curves`]).
     pub keyboard_mode: crate::bike::curves::KeyboardMode,
     /// Whether the bikes change gears, automatically: none while changing
@@ -187,9 +187,11 @@ pub struct Settings {
     /// The curves' shapes and numbers (saved under a name of their own: the
     /// first ones, saved as a single set of curves, are not read).
     pub keyboard_shapes: crate::bike::curves::KeyboardShapes,
-    /// The same for the stick (Options > Control > Advanced and Stick
-    /// behaviour), with its response.
-    pub stick_mode: crate::bike::curves::KeyboardMode,
+    /// How the stick steers (Options > Control > Stick behaviour), and its
+    /// curves, with its response.
+    /// (Under a name of its own: before there was a natural one, `stick_mode`
+    /// was saved as classic for everyone who had not chosen.)
+    pub stick_handling: crate::bike::hands::StickMode,
     pub stick_shapes: crate::bike::curves::KeyboardShapes,
     /// The best of each track (see [`crate::race::Records`]).
     pub records: crate::race::Records,
@@ -506,7 +508,7 @@ impl Default for Settings {
             gears: false,
             show_keyboard_curves: false,
             keyboard_shapes: crate::bike::curves::KeyboardShapes::default(),
-            stick_mode: crate::bike::curves::KeyboardMode::Classic,
+            stick_handling: crate::bike::hands::StickMode::Natural,
             stick_shapes: crate::bike::curves::KeyboardShapes::classic(true),
             records: crate::race::Records::default(),
             transient: false,
@@ -1618,6 +1620,10 @@ impl Settings {
         if text.contains("keyboard_curves_on: true") && !text.contains("keyboard_mode") {
             settings.keyboard_mode = crate::bike::curves::KeyboardMode::Bezier;
         }
+        // The stick's curves chosen before it had a natural behaviour: kept.
+        if text.contains("stick_mode: Bezier") && !text.contains("stick_handling") {
+            settings.stick_handling = crate::bike::hands::StickMode::Bezier;
+        }
         settings
     }
 
@@ -2157,6 +2163,30 @@ mod tests {
             "Normales y parallax"
         );
         assert_eq!(Relief::Off.name(Language::English), "Off");
+    }
+
+    #[test]
+    fn the_stick_is_natural_at_first_and_for_who_had_not_chosen_its_curves() {
+        use crate::bike::hands::StickMode;
+        let read = |text: &str| {
+            ron::from_str::<Settings>(text)
+                .unwrap()
+                .brought_up_to_date(text)
+                .stick_handling
+        };
+        assert_eq!(Settings::default().stick_handling, StickMode::Natural);
+        assert_eq!(read("(fps: Unlimited)"), StickMode::Natural);
+        assert_eq!(read("(stick_mode: Classic)"), StickMode::Natural);
+        assert_eq!(read("(stick_mode: Bezier)"), StickMode::Bezier);
+        // Chosen since: as it was left.
+        for stick_handling in crate::bike::hands::STICK_MODES {
+            let settings = Settings {
+                stick_handling,
+                ..Settings::default()
+            };
+            let text = ron::ser::to_string(&settings).unwrap();
+            assert_eq!(read(&text), stick_handling);
+        }
     }
 
     #[test]

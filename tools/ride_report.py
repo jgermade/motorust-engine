@@ -240,6 +240,8 @@ def report(track, rides):
          + (", landing" if s["landing"] else "")
          + (", steering at its stop" if s["at_stop"] else "")) for s in of("fall")], lap)
     show_spots("hits", [(s["along"], f"{s['on']}") for s in of("hit")], lap)
+    show_spots("ridden through another bike", [
+        (s["along"], "it would have fallen" if s["falls"] else "") for s in of("touch")], lap)
     show_spots("off the road", [
         (s["from"], f"{s['secs']:.1f} s, {s['in'] * 3.6:.0f} to {s['out'] * 3.6:.0f} km/h")
         for s in of("off")], lap)

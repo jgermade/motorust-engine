@@ -45,6 +45,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
 
 use super::curves::{CurveKind, CurveProbe, KeyboardMode, KeyboardShapes, LearnLine, Phase};
+use super::hands::StickMode;
 use super::{BikeState, BikeTuning, CrashState, Player};
 use crate::menu::GameState;
 use crate::race::{Mode, Rules};
@@ -420,11 +421,19 @@ pub fn learning_line(
     if !free || mode != GameMode::SinglePlayer {
         return None;
     }
-    let learning = |mode: KeyboardMode, shapes: &KeyboardShapes| {
-        (mode == KeyboardMode::Bezier && shapes.learning()).then_some(shapes.learn)
+    let learning = |by_curves: bool, shapes: &KeyboardShapes| {
+        (by_curves && shapes.learning()).then_some(shapes.learn)
     };
-    learning(settings.keyboard_mode, &settings.keyboard_shapes)
-        .or_else(|| learning(settings.stick_mode, &settings.stick_shapes))
+    learning(
+        settings.keyboard_mode == KeyboardMode::Bezier,
+        &settings.keyboard_shapes,
+    )
+    .or_else(|| {
+        learning(
+            settings.stick_handling == StickMode::Bezier,
+            &settings.stick_shapes,
+        )
+    })
 }
 
 /// The curves the self-learning works on: the stick's while it leans the
@@ -995,7 +1004,7 @@ mod tests {
         let one = GameMode::SinglePlayer;
         assert_eq!(learning_line(&settings, Some(&free), one), None);
         // The stick's learning.
-        settings.stick_mode = KeyboardMode::Bezier;
+        settings.stick_handling = StickMode::Bezier;
         settings.stick_shapes.set_learn(LearnLine::Centre);
         assert_eq!(
             learning_line(&settings, Some(&free), one),

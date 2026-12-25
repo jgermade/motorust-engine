@@ -9,7 +9,9 @@ mod chassis;
 pub mod crash;
 pub mod curves;
 mod grass_kickup;
+pub mod hands;
 pub mod learning;
+pub mod live_controls;
 mod loop_ride;
 pub mod model;
 mod wake;
@@ -38,6 +40,8 @@ use chassis::{Chassis, Forces, Suspension};
 #[cfg(any(test, feature = "testing"))]
 use curves::KeyboardShapes;
 use curves::{CurveLean, CurveProbe, KeyboardCurves, KeyboardMode};
+use hands::{HandTurn, QUICKER, StickMode, StickTurns, steering_for};
+use live_controls::{LiveControls, Touch, Trial};
 use model::{
     BikeBlueprint, BikeModelPlugin, COVER, DIAGONAL, Design, FLECHA, Livery, ROSSO, TRICOLOR, VERDE,
 };
@@ -260,6 +264,7 @@ impl Plugin for BikePlugin {
             wake::WakePlugin,
             wheelie_halo::WheelieHaloPlugin,
             learning::LearningPlugin,
+            live_controls::LiveControlsPlugin,
         ))
         .init_resource::<BikeTuning>()
         .init_resource::<CurveProbe>()
@@ -909,6 +914,25 @@ impl BikeTuning {
         let v = speed.abs();
         (v / self.min_turn_radius).min(self.max_lateral_accel * grip / v)
     }
+
+    /// How much harder than usual the bike grips with the steering at
+    /// `steer` (-1 to 1), going at `speed` (m/s): more and more near its stop
+    /// (see [`CORNER_GRIP`]).
+    fn corner_grip(&self, steer: f32, speed: f32) -> f32 {
+        let extra_grip = CORNER_GRIP.start.lerp(
+            CORNER_GRIP.end,
+            smoothstep(25.0, 60.0, self.geared(speed.abs())),
+        );
+        1.0 + extra_grip * smoothstep(CORNER_GRIP_FROM, 1.0, steer.abs())
+    }
+
+    /// How much the bike turns with the steering at `steer` (0 to 1), as a
+    /// share of the most it does with its usual grip at `speed` (m/s).
+    fn turn_given(&self, steer: f32, speed: f32) -> f32 {
+        let speed = speed.abs().max(0.1);
+        steer * self.max_yaw_rate_with_grip(speed, self.corner_grip(steer, speed))
+            / self.max_yaw_rate(speed)
+    }
 }
 
 /// How a bike leans stopped (rad): on its rider's foot, or, one that
@@ -1125,13 +1149,9 @@ pub fn step(
     let steer = (spring + steer_rate * dt + steer_direct).clamp(-1.0, 1.0);
     // Al apurar con la dirección a tope, la moto agarra más y cierra la curva.
     // Más cuanto más deprisa: despacio manda el radio de giro.
-    let extra_grip = CORNER_GRIP.start.lerp(
-        CORNER_GRIP.end,
-        smoothstep(25.0, 60.0, tuning.geared(speed.abs())),
-    );
     // Braking, and a moment after, the front is loaded and grips more: the
     // bike turns tighter turning in off the brakes.
-    let corner_grip = (1.0 + extra_grip * smoothstep(CORNER_GRIP_FROM, 1.0, steer.abs()))
+    let corner_grip = tuning.corner_grip(steer, speed)
         * if input.plain_grip {
             1.0
         } else {
@@ -2071,7 +2091,7 @@ fn read_controller_binding(
             } else {
                 0.0
             };
-            let keys = digital.update(left - right, speed, dt, options, curves.keys());
+            let keys = digital.steer(left - right, speed, dt, options, curves);
             BikeInput {
                 throttle,
                 brake,
@@ -2126,7 +2146,7 @@ fn read_controller_binding(
             } else {
                 0.0
             };
-            let keys = digital.update(left - right, speed, dt, options, curves.keys());
+            let keys = digital.steer(left - right, speed, dt, options, curves);
             BikeInput {
                 throttle,
                 brake,
@@ -2168,7 +2188,7 @@ fn read_controller_binding(
                 let stick = gamepad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
                 let classic = -stick_steer(stick, options.stick_curve);
                 let pushed = -stick_travel(stick);
-                let stick = analog.update(classic, pushed, speed, dt, options, curves.stick());
+                let stick = analog.steer(classic, pushed, speed, dt, options, curves);
 
                 let dpad_left = if gamepad.pressed(GamepadButton::DPadLeft) {
                     1.0f32
@@ -2180,8 +2200,7 @@ fn read_controller_binding(
                 } else {
                     0.0f32
                 };
-                let keys =
-                    digital.update(dpad_left - dpad_right, speed, dt, options, curves.keys());
+                let keys = digital.steer(dpad_left - dpad_right, speed, dt, options, curves);
 
                 // X or B. Not the stick pulled back: steering, it is easy to
                 // pull it a little without meaning to.
@@ -2247,7 +2266,7 @@ fn read_player_input(
     mut analog: Local<[StickSteer; 2]>,
     mut arming: Local<PadArming>,
     names: Query<&Name, With<Gamepad>>,
-    (tuning, mut probe): (Res<BikeTuning>, ResMut<CurveProbe>),
+    (tuning, live, mut probe): (Res<BikeTuning>, Res<LiveControls>, ResMut<CurveProbe>),
 ) {
     let (input, state, autopilot) = player.into_inner();
     // The keyboard's and the stick's curves, when they are on, and the top
@@ -2258,8 +2277,13 @@ fn read_player_input(
     );
     let curves = SteerCurves {
         keys: (settings.keyboard_mode == KeyboardMode::Bezier).then_some(&keys_shaped),
-        stick: (settings.stick_mode == KeyboardMode::Bezier).then_some(&stick_shaped),
+        stick: (settings.stick_handling == StickMode::Bezier).then_some(&stick_shaped),
         top_speed: tuning.max_speed,
+        natural: settings.stick_handling.turns(),
+        quick_keys: settings.keyboard_mode == KeyboardMode::ClassicQuick,
+        quick_stick: settings.stick_handling == StickMode::ClassicQuick,
+        live: live.trial(),
+        tuning: &tuning,
     };
     // On autopilot the machine rides the bike: what the player presses is
     // read (to keep the steering's state) but not used.
@@ -2392,8 +2416,8 @@ fn read_player_input(
             }
         }
 
-        let stick = analog_p1.update(steer, travel, state.speed, dt, &options, curves.stick());
-        let keys = digital_p1.update(pressed, state.speed, dt, &options, curves.keys());
+        let stick = analog_p1.steer(steer, travel, state.speed, dt, &options, curves);
+        let keys = digital_p1.steer(pressed, state.speed, dt, &options, curves);
 
         *input = BikeInput {
             throttle,
@@ -2568,6 +2592,7 @@ impl DigitalSteer {
 struct KeySteer {
     digital: DigitalSteer,
     curves: CurveLean,
+    live: HandTurn,
 }
 
 /// What the keys ask of the bike: the turn, how much slower than usual the
@@ -2580,6 +2605,36 @@ struct KeyTurn {
 }
 
 impl KeySteer {
+    /// Goes on as the way of steering being tried says, if one is and it
+    /// has the keys; else as [`KeySteer::update`].
+    fn steer(
+        &mut self,
+        pressed: f32,
+        speed: f32,
+        dt: f32,
+        options: &DebugOptions,
+        curves: SteerCurves,
+    ) -> KeyTurn {
+        let Some(how) = curves.live.and_then(|trial| trial.keys.as_ref()) else {
+            self.live = HandTurn::default();
+            if curves.quick_keys {
+                let quick = options.quick_keys();
+                return self.update(pressed, speed, dt, &quick, curves.keys());
+            }
+            return self.update(pressed, speed, dt, options, curves.keys());
+        };
+        self.digital = DigitalSteer::default();
+        self.curves = CurveLean::default();
+        let turn = self.live.keys(pressed.clamp(-1.0, 1.0), how, dt);
+        let steer = steering_for(turn, speed, curves.tuning);
+        KeyTurn {
+            steer,
+            pivot_slowing: options.keyboard_reverse.slowing(steer),
+            lean: None,
+            look: curves::LeanLook::Real,
+        }
+    }
+
     /// Goes on `dt` seconds with `pressed` held (left less right) at `speed`
     /// (m/s): as Options > Control > Keyboard says, or by `curves` (with the
     /// bike's top speed) when they are on.
@@ -2631,6 +2686,16 @@ struct SteerCurves<'a> {
     keys: Option<&'a KeyboardCurves>,
     stick: Option<&'a KeyboardCurves>,
     top_speed: f32,
+    /// How the stick turns the bike in its natural behaviour, when it is on
+    /// (see [`hands`]).
+    natural: Option<StickTurns>,
+    /// Whether the keys and the stick are on their quick classic behaviour.
+    quick_keys: bool,
+    quick_stick: bool,
+    /// The way of steering being tried, if any (see [`live_controls`]):
+    /// before the curves and the options where it says how. And the bikes.
+    live: Option<&'a Trial>,
+    tuning: &'a BikeTuning,
 }
 
 impl<'a> SteerCurves<'a> {
@@ -2653,6 +2718,7 @@ struct StickSteer {
     analog: AnalogSteer,
     curves: CurveLean,
     travel: f32,
+    live: HandTurn,
 }
 
 /// What the stick asks of the bike: the turn through the steering's
@@ -2665,6 +2731,38 @@ struct StickTurn {
 }
 
 impl StickSteer {
+    /// Goes on by the turn asked for, straight in, without the steering's
+    /// spring: as the way of steering being tried says, if one is and it has
+    /// the stick, or in the stick's natural behaviour; else as
+    /// [`StickSteer::update`].
+    fn steer(
+        &mut self,
+        classic: f32,
+        travel: f32,
+        speed: f32,
+        dt: f32,
+        options: &DebugOptions,
+        curves: SteerCurves,
+    ) -> StickTurn {
+        let tried = curves.live.and_then(|trial| trial.stick);
+        let Some(how) = tried.or(curves.natural) else {
+            self.live = HandTurn::default();
+            // (Quicker: as if more time went by.)
+            let dt = if curves.quick_stick { QUICKER * dt } else { dt };
+            return self.update(classic, travel, speed, dt, options, curves.stick());
+        };
+        self.analog = AnalogSteer::default();
+        self.curves = CurveLean::default();
+        self.travel = travel.clamp(-1.0, 1.0);
+        let turn = self.live.stick(self.travel, &how, dt);
+        StickTurn {
+            steer: 0.0,
+            direct: steering_for(turn, speed, curves.tuning),
+            lean: None,
+            look: curves::LeanLook::Real,
+        }
+    }
+
     /// Goes on `dt` seconds with the stick giving `classic` (its response
     /// as Options > Control > Stick says, to the left) and pushed `travel`
     /// past its dead zone (to the left), at `speed` (m/s): as always, or by
@@ -2929,13 +3027,16 @@ fn fall_tolerance(settings: Option<&crate::settings::Settings>) -> f32 {
 
 /// Resolves the contacts between bikes (see [`crash`]): they push each other,
 /// and the riders that cannot ride the hit out go down. A bike pushed into a
-/// wall stays out of it.
+/// wall stays out of it. Where the players ride through the others (see
+/// [`live_controls`]), theirs are only noted.
 #[allow(clippy::type_complexity)]
 fn separate_bikes(
     time: Res<Time>,
     track: Res<Track>,
     settings: Option<Res<crate::settings::Settings>>,
+    mut live: Option<ResMut<LiveControls>>,
     mut bikes: Query<(
+        Entity,
         &mut BikeState,
         &mut Knock,
         &mut CrashState,
@@ -2943,6 +3044,10 @@ fn separate_bikes(
     )>,
 ) {
     let dt = time.delta_secs();
+    let through = live.as_ref().is_some_and(|live| live.through());
+    if let Some(live) = live.as_mut().filter(|live| !live.touches.is_empty()) {
+        live.touches.clear();
+    }
     for (.., impact) in &mut bikes {
         if let Some(mut impact) = impact {
             impact.timer = (impact.timer - dt).max(0.0);
@@ -2952,8 +3057,8 @@ fn separate_bikes(
     let mut pairs = bikes.iter_combinations_mut();
     while let Some(
         [
-            (mut state_a, mut knock_a, mut crash_a, impact_a),
-            (mut state_b, mut knock_b, mut crash_b, impact_b),
+            (bike_a, mut state_a, mut knock_a, mut crash_a, impact_a),
+            (bike_b, mut state_b, mut knock_b, mut crash_b, impact_b),
         ],
     ) = pairs.fetch_next()
     {
@@ -2969,6 +3074,41 @@ fn separate_bikes(
             true => fall_tolerance(settings.as_deref()),
             false => 1.0,
         };
+        if through && (impact_a.is_some() || impact_b.is_some()) {
+            // The hit there would have been, worked out on copies.
+            let (mut state_a, mut knock_a) = (*state_a, *knock_a);
+            let (mut state_b, mut knock_b) = (*state_b, *knock_b);
+            let contact = crash::collide(
+                crash::Body {
+                    state: &mut state_a,
+                    knock: &mut knock_a,
+                    down: down_a,
+                    tolerance: tolerance(impact_a.is_some()),
+                },
+                crash::Body {
+                    state: &mut state_b,
+                    knock: &mut knock_b,
+                    down: down_b,
+                    tolerance: tolerance(impact_b.is_some()),
+                },
+            );
+            if let (Some(contact), Some(live)) = (contact, live.as_mut()) {
+                for (player, other, is_player, falls) in [
+                    (bike_a, bike_b, impact_a.is_some(), contact.a.falls),
+                    (bike_b, bike_a, impact_b.is_some(), contact.b.falls),
+                ] {
+                    if is_player {
+                        live.touches.push(Touch {
+                            player,
+                            other,
+                            strength: contact.severity(),
+                            falls,
+                        });
+                    }
+                }
+            }
+            continue;
+        }
         let contact = crash::collide(
             crash::Body {
                 state: &mut state_a,
@@ -4085,6 +4225,50 @@ pub mod tests {
             assert!(value >= last, "crece sin saltos");
             last = value;
         }
+    }
+
+    #[test]
+    fn the_quick_classic_gets_there_and_back_sooner_and_no_further() {
+        let tuning = BikeTuning::default();
+        let options = DebugOptions::default();
+        let curves = |quick: bool| SteerCurves {
+            keys: None,
+            stick: None,
+            top_speed: tuning.max_speed,
+            natural: None,
+            quick_keys: quick,
+            quick_stick: quick,
+            live: None,
+            tuning: &tuning,
+        };
+        const STEP: f32 = 0.01;
+        // Held for a while, then let go: how far in after `held` s, all the
+        // way in, and what is left `after` s after letting go.
+        let keys = |quick: bool, held: usize, after: usize| {
+            let mut keys = KeySteer::default();
+            let mut go = |pressed: f32, steps: usize| {
+                (0..steps).fold(0.0, |_, _| {
+                    keys.steer(pressed, 30.0, STEP, &options, curves(quick))
+                        .steer
+                })
+            };
+            (go(1.0, held), go(1.0, 200), go(0.0, after))
+        };
+        let (slow, quick) = (keys(false, 15, 30), keys(true, 15, 30));
+        assert!(quick.0 > slow.0 && quick.1 == slow.1 && quick.2 < slow.2);
+        let stick = |quick: bool, held: usize, after: usize| {
+            let mut stick = StickSteer::default();
+            let mut go = |pushed: f32, steps: usize| {
+                (0..steps).fold(0.0, |_, _| {
+                    stick
+                        .steer(pushed, pushed, 30.0, STEP, &options, curves(quick))
+                        .steer
+                })
+            };
+            (go(1.0, held), go(1.0, 200), go(0.0, after))
+        };
+        let (slow, quick) = (stick(false, 10, 3), stick(true, 10, 3));
+        assert!(quick.0 > slow.0 && quick.1 == slow.1 && quick.2 < slow.2);
     }
 
     #[test]
@@ -5356,6 +5540,53 @@ pub mod tests {
         assert!(into_wall(&track, &against) < 1e-3, "{against:?}");
         assert!(against.position.distance(pusher.position) > 0.6);
         assert_eq!((ka, kb), (Knock::default(), Knock::default()));
+    }
+
+    #[test]
+    fn a_player_riding_through_the_others_is_not_moved_but_noted() {
+        let track = Track::default();
+        let (position, heading) = track.pose_at(50);
+        let ahead = BikeState {
+            position,
+            heading,
+            speed: 10.0,
+            elevation: track.road_height(position),
+            ..parked()
+        };
+        let behind = BikeState {
+            position: position - forward(heading) * 0.5,
+            speed: 40.0,
+            ..ahead
+        };
+        // Once ridden through, once as always.
+        for bikes in ["through", "solid"] {
+            let mut live = LiveControls::default();
+            live.take(Trial::read(&format!("name=a\nbikes={bikes}")).unwrap());
+            let mut world = World::new();
+            world.insert_resource(Time::<()>::default());
+            world.insert_resource(Track::default());
+            world.insert_resource(live);
+            let still = (Knock::default(), CrashState::default());
+            let player = world
+                .spawn((behind, still, CollisionImpact::default()))
+                .id();
+            let other = world.spawn((ahead, still)).id();
+            world.run_system_once(separate_bikes).unwrap();
+            let moved = *world.get::<Knock>(player).unwrap() != Knock::default()
+                || world.get::<BikeState>(player).unwrap().position != behind.position
+                || world.get::<BikeState>(other).unwrap().position != ahead.position;
+            let hit = world.get::<CollisionImpact>(player).unwrap().timer > 0.0;
+            let touches = &world.resource::<LiveControls>().touches;
+            if bikes == "through" {
+                assert!(!moved && !hit);
+                assert_eq!(touches.len(), 1);
+                assert_eq!((touches[0].player, touches[0].other), (player, other));
+                assert!(touches[0].falls, "30 m/s into its back");
+            } else {
+                assert!(moved && hit);
+                assert!(touches.is_empty());
+            }
+        }
     }
 
     #[test]

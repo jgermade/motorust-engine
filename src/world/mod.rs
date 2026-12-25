@@ -902,22 +902,9 @@ fn spawn_sun(mut commands: Commands) {
         ..default()
     });
     let sun = sky::Palette::of(scenery::SkyStyle::Day).sun_direction();
-    let light = || {
-        (
-            sky::Sunlight,
-            DirectionalLight {
-                shadow_maps_enabled: true,
-                ..default()
-            },
-            Transform::default().looking_to(-sun, Vec3::Y),
-            // Shadows are only needed near the camera, which gives them more
-            // resolution (with the screen split, nearer still: see [`detail`]).
-            detail::Detail::default().cascades(),
-        )
-    };
-    commands.spawn(light());
-    // And that of the Earth on a circuit where it has a sky of its own.
-    commands.spawn((light(), sky::EarthSunlight, Visibility::Hidden));
+    // (That of the Earth, where it has a sky of its own, comes with such a
+    // circuit: see [`sky::light_the_sky`].)
+    commands.spawn(sky::sunlight(sun));
 }
 
 #[cfg(any(test, feature = "testing"))]
