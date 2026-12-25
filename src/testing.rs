@@ -106,6 +106,7 @@ pub fn motocross_oval(jumps: &[crate::track::Jump]) -> crate::track::Layout {
         pads: &[],
         tubes: &[],
         jumps: Vec::leak(jumps.to_vec()),
+        mud: &[],
         wall: 6.0,
     }
 }

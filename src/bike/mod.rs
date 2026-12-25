@@ -31,7 +31,7 @@ use crate::locale::Language;
 use crate::menu::{Choice, GameState, SplitChoices};
 use crate::pause::{self, DebugOptions, StickCurve, TurnLimit};
 use crate::settings::{Action, Settings};
-use crate::track::{Nearest, SURFACE_Y, Surface, Track};
+use crate::track::{Dust, MUD_TOP_SPEED, Nearest, SURFACE_Y, Surface, Track};
 use crate::welcome::GameMode;
 use ai::Rival;
 use chassis::{Chassis, Forces, Suspension};
@@ -1024,6 +1024,12 @@ pub fn step(
         // A drift's boost, while it lasts.
         * if state.boost > 0.0 {
             1.0 + BOOST_TOP_SPEED
+        } else {
+            1.0
+        }
+        // Mud holds it back a little.
+        * if ground.surface == Surface::Trail(Dust::Mud) {
+            MUD_TOP_SPEED
         } else {
             1.0
         };
@@ -3112,7 +3118,7 @@ pub mod tests {
     use bevy::ecs::system::RunSystemOnce;
 
     use crate::pause::{ReturnRate, ReverseRate, SteerRate};
-    use crate::track::{Dust, WALL_DISTANCE};
+    use crate::track::WALL_DISTANCE;
 
     use super::*;
 

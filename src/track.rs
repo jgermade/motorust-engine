@@ -55,6 +55,10 @@ pub struct Layout {
     /// none if left out.
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub jumps: &'static [Jump],
+    /// Stretches of a motocross track that are mud, from and to so many
+    /// metres along the lap (see [`Dust::Mud`]): none if left out.
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub mud: &'static [(f32, f32)],
     /// How far the walls stand from the centre line where nothing closes
     /// them in (m): [`WALL_DISTANCE`] on most tracks, less on a narrow one,
     /// whose asphalt is as much narrower (half a metre short of them, as
@@ -345,6 +349,19 @@ fn one() -> f32 {
     1.0
 }
 
+/// How much of the earth `along` metres along a lap of `lap` is mud (0 to
+/// 1), with these stretches of it (see [`Layout::mud`]).
+fn mud_share(stretches: &[(f32, f32)], along: f32, lap: f32) -> f32 {
+    stretches
+        .iter()
+        .map(|&(from, to)| {
+            let length = (to - from).rem_euclid(lap);
+            let into = (along - from + MUD_EASE / 2.0).rem_euclid(lap);
+            smoothstep(0.0, MUD_EASE, into) * smoothstep(0.0, MUD_EASE, length + MUD_EASE - into)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Altura de la línea de meta sobre el nivel del mar: el resto del perfil va
 /// por encima, así ni el lado bajo de los peraltes toca el agua.
 pub const BASE_ELEVATION: f32 = 2.0;
@@ -466,7 +483,19 @@ pub enum Dust {
     Slate,
     /// Snow, packed down to blue ice where it is ridden.
     Snow,
+    /// Wet, dark mud, standing in puddles: it holds a bike's wheels less
+    /// than dry earth, slows it down a little, and flies off them in clods.
+    Mud,
 }
+
+/// How much less mud grips across than the earth beside it, and how much
+/// less of its top speed a bike reaches through it: enough to be felt, never
+/// a stretch to crawl along.
+const MUD_GRIP: f32 = 0.86;
+pub const MUD_TOP_SPEED: f32 = 0.95;
+/// Over how many metres dry earth turns into mud, half of them either side
+/// of where the mud is said to begin.
+const MUD_EASE: f32 = 24.0;
 
 /// Datos estáticos del circuito.
 #[derive(Resource)]
@@ -490,6 +519,9 @@ pub struct Track {
     /// How much harder than usual each point of the lap grips across (see
     /// [`Banking::grip`]). Empty: as usual all round.
     grip: Vec<f32>,
+    /// How much of the earth is mud at each point of the centre line (see
+    /// [`Layout::mud`]): empty if none of it is.
+    mud: Vec<f32>,
     /// Whether each point of the lap's centre line is set level (its
     /// banking's factor nought). Empty: none is.
     level: Vec<bool>,
@@ -879,6 +911,7 @@ impl Track {
             lift: Vec::new(),
             raised: Vec::new(),
             grip: Vec::new(),
+            mud: Vec::new(),
             level: Vec::new(),
             half_width: (TRACK_WIDTH / 2.0 * wideness(layout.wall))
                 .min(layout.wall - NARROW_MARGIN),
@@ -995,8 +1028,14 @@ impl Track {
                 .find(|banking| (banking.from..banking.to).contains(&along))
                 .map_or(1.0, |banking| banking.grip)
         };
-        if (0..n).any(|i| grip(i) != 1.0) {
-            track.grip = (0..n).map(grip).collect();
+        if !layout.mud.is_empty() {
+            track.mud = (0..n)
+                .map(|i| mud_share(layout.mud, i as f32 * step, lap))
+                .collect();
+        }
+        let held = |i: usize| grip(i) * 1.0.lerp(MUD_GRIP, track.mud_at(0, i));
+        if (0..n).any(|i| held(i) != 1.0) {
+            track.grip = (0..n).map(held).collect();
         }
         if (0..n).any(|i| raised_at(i) || steep(i) > 1.0) {
             // (Where it grips harder, it may bank as much more steeply.)
@@ -1180,6 +1219,7 @@ impl Track {
             lift: Vec::new(),
             raised: Vec::new(),
             grip: Vec::new(),
+            mud: Vec::new(),
             level: Vec::new(),
             half_width: match toward {
                 Some(_) => SIDE_HALF_WIDTH,
@@ -1694,6 +1734,15 @@ impl Track {
             return 1.0;
         }
         self.grip[self.wrap(index as isize)]
+    }
+
+    /// How much of the earth is mud at point `index` of road `road`'s centre
+    /// line (0 dry to 1, see [`Layout::mud`]): the lap's, dry off it.
+    pub fn mud_at(&self, road: usize, index: usize) -> f32 {
+        if road != 0 || self.mud.is_empty() {
+            return 0.0;
+        }
+        self.mud[index % self.mud.len()]
     }
 
     /// How much harder than usual the road grips across beside a point
@@ -2375,6 +2424,11 @@ impl Track {
             return Surface::Paved;
         }
         if nearest.distance <= self.half_width_beside(nearest) + CURB_WIDTH {
+            if matches!(self.road_surface, Surface::Trail(_))
+                && self.mud_at(nearest.road, nearest.index) > 0.5
+            {
+                return Surface::Trail(Dust::Mud);
+            }
             return self.road_surface;
         }
         // All round a tube is its road.
@@ -3622,6 +3676,26 @@ pub mod tests {
     }
 
     #[test]
+    fn a_stretch_of_a_motocross_track_is_mud_and_grips_less() {
+        let mut track = Track::new(&Layout {
+            mud: &[(60.0, 160.0)],
+            ..crate::testing::motocross_oval(&[])
+        });
+        track.set_road_surface(Surface::Trail(Dust::Earth));
+        let at = |along: f32| track.nearest(track.centerline()[track.index_at(along)]);
+        let under = |along: f32| track.surface_beside(&at(along));
+        assert_eq!(under(110.0), Surface::Trail(Dust::Mud));
+        assert_eq!(under(30.0), Surface::Trail(Dust::Earth));
+        assert_eq!(under(190.0), Surface::Trail(Dust::Earth));
+        assert!((track.grip_beside(&at(110.0)) - MUD_GRIP).abs() < 1e-3);
+        assert!((track.grip_beside(&at(30.0)) - 1.0).abs() < 1e-3);
+        // It comes in little by little, over the line too.
+        let share = |along: f32| mud_share(&[(980.0, 20.0)], along, 1000.0);
+        assert_eq!((share(0.0), share(500.0)), (1.0, 0.0));
+        assert!((share(980.0) - 0.5).abs() < 1e-3 && (share(20.0) - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
     fn a_jump_with_a_ledge_comes_down_ever_steeper_and_ends_in_the_air() {
         let brow = Jump {
             along: 80.0,
@@ -3929,6 +4003,7 @@ pub mod tests {
                 lateral: 3.0,
             }]),
             tubes: &[],
+            mud: &[],
             wall: demo.wall,
         };
         let track = Track::new(&layout);

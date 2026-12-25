@@ -1096,6 +1096,7 @@ fn lay_out_whole(time: Res<Time<Real>>, circuits: Res<Circuits>, mut editor: Res
         pads: original.pads,
         recharges: original.recharges,
         jumps: original.jumps,
+        mud: original.mud,
         tubes: original.tubes,
         wall: original.wall,
     };

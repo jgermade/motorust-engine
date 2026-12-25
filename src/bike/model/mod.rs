@@ -21,6 +21,7 @@ pub mod hover;
 pub mod imported;
 pub mod levels;
 mod livery;
+pub mod muck;
 pub mod pilot;
 mod rider;
 pub mod running_gear;
@@ -28,7 +29,10 @@ pub mod tyre;
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use bevy::{mesh::skinning::SkinnedMeshInverseBindposes, prelude::*};
+use bevy::{
+    mesh::{MeshTag, skinning::SkinnedMeshInverseBindposes},
+    prelude::*,
+};
 
 use super::crash::ThrownRider;
 use super::{BikeInput, BikeState, BikeTuning, CrashState, LeanPivot, PreviousBikeState};
@@ -114,7 +118,8 @@ pub struct BikeModelPlugin;
 
 impl Plugin for BikeModelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BikeBlueprint>()
+        app.add_plugins(muck::MuckPlugin)
+            .init_resource::<BikeBlueprint>()
             .init_resource::<levels::LighterBikes>()
             .add_systems(
                 PostUpdate,
@@ -286,6 +291,8 @@ struct Part {
     paint: Paint,
     /// Material propio, en vez del de la pintura (los modelos importados).
     material: Option<Handle<StandardMaterial>>,
+    /// The same with dirt over it, on what gets dirty (see [`muck`]).
+    mucky: Option<Handle<muck::MuckMaterial>>,
     mesh: Handle<Mesh>,
     /// Whether it is drawn lighter far away (see [`levels`]): the heavy
     /// pieces of the models made elsewhere.
@@ -375,6 +382,21 @@ impl FromWorld for BikeBlueprint {
                 design.model().map(|model| {
                     let body =
                         imported::material(model, &mut world.resource_mut::<Assets<Image>>());
+                    // What a motocross bike gathers, over its own materials.
+                    let gathers = tyre::Compound::of(design) == tyre::Compound::Knobby;
+                    let dress = |world: &mut World, clean: Handle<StandardMaterial>, wheels| {
+                        let mucky = gathers.then(|| {
+                            let plain = world
+                                .resource::<Assets<StandardMaterial>>()
+                                .get(&clean)
+                                .expect("just made")
+                                .clone();
+                            world
+                                .resource_mut::<Assets<muck::MuckMaterial>>()
+                                .add(muck::over(plain, &model.geometry, wheels))
+                        });
+                        imported::Dressed { clean, mucky }
+                    };
                     let body = world.resource_mut::<Assets<StandardMaterial>>().add(body);
                     let pads = model.hover.as_ref().map(|hover| {
                         world
@@ -391,15 +413,20 @@ impl FromWorld for BikeBlueprint {
                         }
                     };
                     let compound = tyre::Compound::of(design);
+                    let tyre = tyres[tyre::Compound::ALL
+                        .iter()
+                        .position(|&c| c == compound)
+                        .expect("every compound has its material")]
+                    .clone();
                     let materials = imported::Materials {
-                        body,
-                        gear: gear.clone(),
-                        exhaust: exhaust.clone(),
-                        tyres: tyres[tyre::Compound::ALL
-                            .iter()
-                            .position(|&c| c == compound)
-                            .expect("every compound has its material")]
-                        .clone(),
+                        body: dress(world, body, false),
+                        gear: dress(world, gear.clone(), true),
+                        // (Its mouths are black, and stay so.)
+                        exhaust: imported::Dressed {
+                            clean: exhaust.clone(),
+                            mucky: None,
+                        },
+                        tyres: dress(world, tyre, true),
                     };
                     (model, materials, pilot, pads)
                 })
@@ -478,6 +505,7 @@ impl Parts<'_> {
             mount,
             paint,
             material: None,
+            mucky: None,
             mesh,
             transform,
             lighter: false,
@@ -485,15 +513,11 @@ impl Parts<'_> {
     }
 
     /// Pieza de un modelo importado, con su propio material.
-    fn add_textured(
-        &mut self,
-        mount: Mount,
-        mesh: Handle<Mesh>,
-        material: Handle<StandardMaterial>,
-    ) {
+    fn add_textured(&mut self, mount: Mount, mesh: Handle<Mesh>, material: &imported::Dressed) {
         self.add(mount, Paint::Plastic, mesh, Transform::IDENTITY);
         if let Some(part) = self.list.last_mut() {
-            part.material = Some(material);
+            part.material = Some(material.clean.clone());
+            part.mucky = material.mucky.clone();
             part.lighter = true;
         }
     }
@@ -877,6 +901,9 @@ pub fn spawn(
             gear,
         },
     ));
+    if bodywork.parts.iter().any(|part| part.mucky.is_some()) {
+        commands.entity(bike).insert(muck::Muck::default());
+    }
     if let Some(pads) = &bodywork.hover {
         hover::spawn(commands, bike, &geometry, &blueprint.glow, pads);
     }
@@ -937,12 +964,18 @@ pub fn spawn(
                 None => continue,
             },
         };
-        let mut piece = commands.spawn((
-            Mesh3d(part.mesh.clone()),
-            MeshMaterial3d(part.material.clone().unwrap_or_else(|| paint(part.paint))),
-            part.transform,
-            ChildOf(parent),
-        ));
+        let mut piece =
+            commands.spawn((Mesh3d(part.mesh.clone()), part.transform, ChildOf(parent)));
+        match &part.mucky {
+            Some(mucky) => piece.insert((
+                MeshMaterial3d(mucky.clone()),
+                muck::Mucky { bike },
+                MeshTag::default(),
+            )),
+            None => piece.insert(MeshMaterial3d(
+                part.material.clone().unwrap_or_else(|| paint(part.paint)),
+            )),
+        };
         if part.lighter {
             piece.insert(levels::BikeLevels::new(part.mesh.clone()));
         }

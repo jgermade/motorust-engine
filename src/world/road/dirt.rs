@@ -84,6 +84,7 @@ pub fn earth_color(dust: Dust) -> Color {
         Dust::Desert => Color::srgb(0.7, 0.43, 0.28),
         Dust::Slate => Color::srgb(0.32, 0.31, 0.32),
         Dust::Snow => Color::srgb(0.66, 0.75, 0.84),
+        Dust::Mud => Color::srgb(0.3, 0.2, 0.125),
     }
 }
 
@@ -245,6 +246,112 @@ pub fn earth(road: Road, dust: Dust, texture: Color, shown: impl Fn(usize) -> bo
     sheet.build()
 }
 
+/// How many strips across, and how many rows to each piece of the road, mud
+/// is laid in: finer than dry earth, for its puddles.
+const MUD_STRIPS: usize = 64;
+const MUD_ROWS: usize = 3;
+/// How much deeper ruts are in mud (m), how high the ridges pushed up
+/// between them (m), and how deep the hollows are that hold the puddles (m).
+const MUD_RUT: f32 = 0.03;
+const MUD_RIDGES: f32 = 0.06;
+const HOLLOW: f32 = 0.03;
+/// How much higher mud lies than the dry earth it is beside (m): its ruts
+/// would go down into the ground under the road, and wheels sink in it.
+const SWOLLEN: f32 = 0.05;
+/// How far over the mud its water lies (m).
+const FILM: f32 = 0.012;
+
+/// How much of a hollow there is at a point of the ground (0 to 1): where
+/// puddles stand, longer along the road than across.
+fn hollow(along: f32, lateral: f32) -> f32 {
+    let spread = fbm(Vec2::new(along / 7.5, lateral / 2.6 + 300.0), 3);
+    smoothstep(0.52, 0.66, spread)
+}
+
+/// The mud of `road` (see [`crate::track::Layout::mud`]), in the colour of
+/// `dust` where it is still dry, over a texture whose mean colour is
+/// `texture`: churned earth, deeply rutted, and over it the film of water
+/// that makes it shine, thin on the ridges and standing in the ruts and the
+/// hollows, its corners as clear as there is little of it. `None` if it has
+/// none.
+pub fn mud(road: Road, dust: Dust, texture: Color) -> Option<(Mesh, Mesh)> {
+    let line = road.line();
+    let (count, step) = (line.sample_count(), line.step_length());
+    let wet = |index: usize| line.mud_at(road.number, index % count);
+    if (0..count).all(|index| wet(index) <= 0.0) {
+        return None;
+    }
+    let (dry, soaked) = (earth_color(dust), earth_color(Dust::Mud));
+    let water = Color::srgb(0.2, 0.145, 0.1).to_linear();
+    let mut ground = Sheet::new(MUD_STRIPS + 1);
+    let mut film = Sheet::new(MUD_STRIPS + 1);
+    for index in 0..line.segment_count() {
+        let next = (index + 1) % count;
+        if wet(index) <= 0.0 && wet(next) <= 0.0 {
+            continue;
+        }
+        for row in 0..=MUD_ROWS {
+            let t = row as f32 / MUD_ROWS as f32;
+            let share = wet(index).lerp(wet(next), t);
+            let along = (index as f32 + t) * step;
+            let half = line.half_width_at(index).lerp(line.half_width_at(next), t);
+            let edge = edge(line, index).lerp(edge(line, next), t);
+            let ramp = ramp_look(line, index).0.lerp(ramp_look(line, next).0, t);
+            for k in 0..=MUD_STRIPS {
+                let across = 2.0 * k as f32 / MUD_STRIPS as f32 - 1.0;
+                let lateral = edge * across;
+                let point = road
+                    .surface_point(index, lateral)
+                    .lerp(road.surface_point(next, lateral), t);
+                let place = Vec2::new(point.x, point.z);
+                let rut = rut(along, lateral, half);
+                let sunk = smoothstep(edge - 0.9, edge, lateral.abs());
+                // Churned: ridges, and hollows between them.
+                let ridges = fbm(Vec2::new(along / 1.9, lateral / 0.55), 3) - 0.5;
+                let hollow = hollow(along, lateral);
+                let level = SURFACE_Y + road.lift() - EDGE_SINK * sunk;
+                let deep = (RUT_DEPTH + MUD_RUT * share) * rut + share * HOLLOW * hollow;
+                let up = share * (SWOLLEN + MUD_RIDGES * ridges * (1.0 - hollow));
+                ground
+                    .positions
+                    .push(point + Vec3::Y * (level + (up - deep) * (1.0 - sunk)));
+                let mottled = 0.8 + 0.4 * fbm(place / 5.0, 3);
+                let loose = 0.12 * smoothstep(0.6, 1.0, lateral.abs() / half);
+                let shade = mottled + loose + ramp - RUT_SHADE * rut;
+                // (In clods and slicks, seen from a bike at speed.)
+                let clods = fbm(Vec2::new(along / 2.6, lateral / 1.5 + 50.0), 3) - 0.5;
+                let churned = mottled + 0.7 * ridges + 1.3 * clods + ramp - 0.2 * rut;
+                let bare = Vec4::from_array(tint(dry, texture, shade.max(0.15)));
+                let muddy = Vec4::from_array(tint(soaked, texture, churned.max(0.35)));
+                // Mud is thrown further in some places than in others.
+                let patchy = share + 0.7 * share * (1.0 - share) * (mottled - 1.0) * 5.0;
+                let soaked = smoothstep(0.1, 0.9, patchy);
+                ground.colors.push(bare.lerp(muddy, soaked).to_array());
+                // The water lies level across a hollow, whatever is under it.
+                // (In the ruts it stands here and there, not all along them.)
+                let pools = fbm(Vec2::new(along / 5.0, lateral / 1.6 + 700.0), 2);
+                let in_rut = smoothstep(0.5, 0.85, rut) * smoothstep(0.44, 0.6, pools);
+                let standing = hollow.max(0.8 * in_rut);
+                let clear = soaked * (1.0 - sunk);
+                let thick = clear * (0.14 + 0.72 * smoothstep(0.25, 0.8, standing));
+                let level_of_it = share * (SWOLLEN - 0.6 * HOLLOW);
+                let water_up = (up - deep).lerp(level_of_it, smoothstep(0.5, 1.0, hollow));
+                film.positions.push(
+                    point + Vec3::Y * (level + water_up.max(up - deep) * (1.0 - sunk) + FILM),
+                );
+                film.colors
+                    .push([water.red, water.green, water.blue, thick]);
+            }
+            if row < MUD_ROWS {
+                let first = ground.rows() - 1;
+                ground.joined.push(first);
+                film.joined.push(first);
+            }
+        }
+    }
+    Some((ground.build(), film.build()))
+}
+
 /// The flanks of the mounds of earth its jumps are, either side of `road`,
 /// from the edge of the earth on top down to the ground, where they are
 /// `shown` (by the points of its centre line): `None` if it has no jumps
@@ -312,6 +419,36 @@ mod tests {
             }
             _ => panic!("it has them"),
         }
+    }
+
+    #[test]
+    fn mud_is_laid_where_the_lap_has_it_with_water_standing_on_it() {
+        let dry = jumping();
+        let road = |track| Road { track, number: 0 };
+        let texture = Color::srgb(0.8, 0.7, 0.5);
+        assert!(mud(road(&dry), Dust::Earth, texture).is_none());
+        let wet = Track::new(&crate::track::Layout {
+            mud: &[(100.0, 180.0)],
+            ..crate::testing::motocross_oval(&[])
+        });
+        let (ground, film) = mud(road(&wet), Dust::Earth, texture).expect("mud");
+        let (under, over) = (
+            points(&ground, Mesh::ATTRIBUTE_POSITION),
+            points(&film, Mesh::ATTRIBUTE_POSITION),
+        );
+        assert!(under.iter().zip(&over).all(|(a, b)| b.y - a.y > 0.5 * FILM));
+        for point in &under {
+            let nearest = wet.nearest(Vec2::new(point.x, point.z));
+            let along = nearest.index as f32 * wet.step_length();
+            assert!((80.0..200.0).contains(&along), "mud at {along} m");
+        }
+        let Some(VertexAttributeValues::Float32x4(colors)) = film.attribute(Mesh::ATTRIBUTE_COLOR)
+        else {
+            panic!("the water has its colours");
+        };
+        let thick = |least: f32| colors.iter().filter(|c| c[3] > least).count() as f32;
+        let puddles = thick(0.6) / colors.len() as f32;
+        assert!((0.08..0.6).contains(&puddles), "{puddles} of it puddles");
     }
 
     #[test]

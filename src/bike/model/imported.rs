@@ -412,10 +412,17 @@ pub(super) fn exhaust_material(images: &mut Assets<Image>) -> StandardMaterial {
 /// escapes, que es el mismo para todas, that of its tyres' pattern and that
 /// of a motocross bike's running gear.
 pub(super) struct Materials {
-    pub body: Handle<StandardMaterial>,
-    pub gear: Handle<StandardMaterial>,
-    pub exhaust: Handle<StandardMaterial>,
-    pub tyres: Handle<StandardMaterial>,
+    pub body: Dressed,
+    pub gear: Dressed,
+    pub exhaust: Dressed,
+    pub tyres: Dressed,
+}
+
+/// A material, and the same with dirt over it if what is of it gets dirty
+/// (see [`super::muck`]).
+pub(super) struct Dressed {
+    pub clean: Handle<StandardMaterial>,
+    pub mucky: Option<Handle<super::muck::MuckMaterial>>,
 }
 
 /// Añade las piezas de una moto, cada una en su punto de montaje. The
@@ -444,7 +451,7 @@ pub(super) fn build(parts: &mut Parts, model: &Model, materials: &Materials) {
                 // Kept here too, to be made lighter (see [`super::levels`]).
                 round.asset_usage = RenderAssetUsages::default();
                 let round = parts.meshes.add(round);
-                parts.add_textured(mount, round, materials.tyres.clone());
+                parts.add_textured(mount, round, &materials.tyres);
                 rim
             }
             None => match (&model.running_gear, mount) {
@@ -454,12 +461,12 @@ pub(super) fn build(parts: &mut Parts, model: &Model, materials: &Materials) {
         };
         // Las bocas no llevan relieve: no les hacen falta tangentes.
         let (mesh, material) = if name == "exhaust" {
-            (mesh, materials.exhaust.clone())
+            (mesh, &materials.exhaust)
         } else {
             let mesh = mesh
                 .with_generated_tangents()
                 .expect("las piezas tienen normales y coordenadas de textura");
-            (mesh, materials.body.clone())
+            (mesh, &materials.body)
         };
         let mesh = parts.meshes.add(mesh);
         parts.add_textured(mount, mesh, material);
@@ -487,7 +494,7 @@ fn build_running_gear(parts: &mut Parts, model: &Model, gear: &RunningGear, mate
         (Mount::Swingarm, gear.on_the_swingarm(geometry)),
     ] {
         let mesh = parts.meshes.add(mesh);
-        parts.add_textured(mount, mesh, materials.gear.clone());
+        parts.add_textured(mount, mesh, &materials.gear);
     }
     let (front_width, rear_width) = running_gear::TYRES;
     for (mount, axle, radius, half_width) in [
@@ -497,7 +504,7 @@ fn build_running_gear(parts: &mut Parts, model: &Model, gear: &RunningGear, mate
         let mut round = tyre::mesh(radius, half_width, model.tyres).translated_by(axle);
         round.asset_usage = RenderAssetUsages::default();
         let round = parts.meshes.add(round);
-        parts.add_textured(mount, round, materials.tyres.clone());
+        parts.add_textured(mount, round, &materials.tyres);
     }
 }
 

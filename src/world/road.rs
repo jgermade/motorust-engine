@@ -8,6 +8,7 @@ use bevy::{
 
 pub mod bank;
 mod dirt;
+pub use dirt::earth_color;
 mod flagstones;
 pub mod rampart;
 
@@ -883,7 +884,28 @@ fn spawn_surface(
             ];
             (road.number == 0 || !covered(index, corners)) && !planked(index)
         };
-        spawn(dirt::earth(road, dust, sand, shown), ground());
+        // Where all of a piece is mud, only the mud is drawn.
+        let number = road.number;
+        let muddy = |index: usize| {
+            let wet = |index: usize| line.mud_at(number, index % line.sample_count());
+            wet(index) > 0.0 && wet(index + 1) > 0.0
+        };
+        spawn(
+            dirt::earth(road, dust, sand, |index| shown(index) && !muddy(index)),
+            ground(),
+        );
+        if let Some((mud, film)) = dirt::mud(road, dust, sand) {
+            spawn(mud, ground());
+            spawn(
+                film,
+                StandardMaterial {
+                    alpha_mode: AlphaMode::Blend,
+                    perceptual_roughness: 0.12,
+                    reflectance: 0.6,
+                    ..default()
+                },
+            );
+        }
         if let Some(flanks) = dirt::flanks(road, dust, sand, |index| !planked(index)) {
             spawn(flanks, ground());
         }
@@ -3263,6 +3285,7 @@ pub mod tests {
             narrows: &[],
             recharges: &[],
             jumps: &[],
+            mud: &[],
             pads: Vec::leak(vec![pad]),
             tubes: &[],
             wall: demo.wall,

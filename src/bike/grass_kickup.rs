@@ -1,7 +1,8 @@
 //! What the wheels of a bike throw up off the road: grass blades and clumps
 //! of soil on grass, a cloud of dust of the ground's colour on bare earth,
 //! sand or gravel, a motocross track's road too (see [`Surface`]), and, off
-//! the water a bike that hovers rides over, a wake of spray. On the concrete
+//! the water a bike that hovers rides over, a wake of spray; off mud, clods
+//! and drops of it. On the concrete
 //! of a tunnel or the deck of a bridge nothing flies.
 //!
 //! Higher bike speeds kick up more of it, backwards and upwards from the
@@ -139,6 +140,11 @@ const WISP_SIZE: f32 = 3.4;
 /// gone past the camera before it is seen.
 const SPRAY_CARRY: (f32, f32) = (0.72, 0.22);
 
+/// How many clods and drops of mud a bike throws up per second for each m/s
+/// of speed, and how hard they fall (m/s²).
+const CLODS_RATE: f32 = 1.5;
+const CLODS_FALL: f32 = 12.0;
+
 /// The colour of each kind of puff (sRGB): dust a little lighter than the
 /// ground it comes off, as dust in the air is; spray, white with a touch of
 /// the water's blue; sparks, orange.
@@ -149,18 +155,20 @@ fn puff_color(puff: Puff) -> Color {
         Puff::Dust(Dust::Desert) => Color::srgb(0.92, 0.7, 0.55),
         Puff::Dust(Dust::Slate) => Color::srgb(0.55, 0.54, 0.55),
         Puff::Dust(Dust::Snow) => Color::srgb(0.9, 0.95, 1.0),
+        Puff::Dust(Dust::Mud) => Color::srgb(0.2, 0.14, 0.09),
         Puff::Spray => Color::srgb(0.86, 0.94, 1.0),
         Puff::Sparks => Color::srgb(1.0, 0.5, 0.12),
         Puff::Wisp => Color::srgb(0.97, 0.95, 0.96),
     }
 }
 
-const PUFFS: [Puff; 8] = [
+const PUFFS: [Puff; 9] = [
     Puff::Dust(Dust::Sand),
     Puff::Dust(Dust::Earth),
     Puff::Dust(Dust::Desert),
     Puff::Dust(Dust::Slate),
     Puff::Dust(Dust::Snow),
+    Puff::Dust(Dust::Mud),
     Puff::Spray,
     Puff::Sparks,
     Puff::Wisp,
@@ -199,6 +207,7 @@ impl FromWorld for DustAssets {
                         let alpha = DUST_OPACITY * dust_alpha(level);
                         let color = puff_color(puff);
                         let glow = match puff {
+                            Puff::Dust(Dust::Mud) => 0.0,
                             Puff::Dust(_) => 0.25,
                             Puff::Spray => SPRAY_GLOW,
                             Puff::Sparks => SPARKS_GLOW,
@@ -507,6 +516,17 @@ pub fn kick_up_grass(
 
         let nearest = track.nearest_at(state.position, state.elevation);
         let surface = track.surface_beside(&nearest);
+        if surface == Surface::Trail(Dust::Mud) {
+            raise_clods(
+                state,
+                &mut kickup,
+                dt,
+                &mut random,
+                &dust_assets,
+                &mut commands,
+            );
+            continue;
+        }
         if let Surface::Dirt(dust) | Surface::Trail(dust) = surface {
             raise_dust(
                 state,
@@ -658,6 +678,63 @@ fn raise_dust(
     }
 }
 
+/// Throws up mud off a bike's wheels: drops and clods in an arc back from the
+/// rear one, a few off the front one to its sides, small and thick, falling
+/// back at once. Low, so as not to hide the way from whoever comes behind.
+fn raise_clods(
+    state: &BikeState,
+    kickup: &mut GrassKickup,
+    dt: f32,
+    random: &mut impl FnMut() -> f32,
+    assets: &DustAssets,
+    commands: &mut Commands,
+) {
+    kickup.accumulator += state.speed * CLODS_RATE * dt;
+    let ahead = forward(state.heading);
+    let ahead_3d = Vec3::new(ahead.x, 0.0, ahead.y);
+    let right_3d = Vec3::new(-ahead.y, 0.0, ahead.x);
+    while kickup.accumulator >= 1.0 {
+        kickup.accumulator -= 1.0;
+        let rear = random() < 0.7;
+        let back = if rear { -0.8 } else { 0.7 } - state.speed * dt * random();
+        let side = random() - 0.5;
+        let origin = state.position + ahead * back - ahead.perp() * side * 0.3;
+        let strength = (state.speed / 30.0).clamp(0.3, 1.4);
+        let (out, up) = match rear {
+            true => (2.4 * side, 1.6 + 2.6 * random()),
+            false => (5.0 * side, 0.8 + 1.2 * random()),
+        };
+        let velocity = ahead_3d * state.speed * (0.5 + 0.35 * random())
+            + right_3d * out * strength
+            + Vec3::Y * up * strength;
+        // Most are drops; one in six, a clod.
+        let size = match random() < 0.17 {
+            true => 0.16 + 0.1 * random(),
+            false => 0.05 + 0.07 * random(),
+        };
+        commands.spawn((
+            Mesh3d(assets.mesh.clone()),
+            MeshMaterial3d(assets.material(Puff::Dust(Dust::Mud), 0)),
+            Transform::from_translation(to_world(origin, state.elevation + 0.1))
+                .with_rotation(Quat::from_rotation_y(random() * TAU))
+                .with_scale(Vec3::splat(size)),
+            Visibility::default(),
+            NotShadowCaster,
+            DustPuff {
+                velocity,
+                spin: (random() - 0.5) * 8.0,
+                lifetime: 0.0,
+                max_lifetime: 0.35 + 0.3 * random(),
+                size: (size, size * 1.35),
+                thick: 1.6,
+                puff: Puff::Dust(Dust::Mud),
+                level: 0,
+            },
+            DespawnOnExit(GameState::Race),
+        ));
+    }
+}
+
 /// Throws up the wake of a bike that hovers over the water: a sheet of spray
 /// out and up either side of it, and a plume behind; over lava, of
 /// sparks, and over clouds of wisps.
@@ -763,6 +840,7 @@ pub fn update_dust_puffs(
         puff.velocity *= drag;
         puff.velocity.y -= dt
             * match puff.puff {
+                Puff::Dust(Dust::Mud) => CLODS_FALL,
                 Puff::Dust(_) => 0.4,
                 Puff::Spray | Puff::Sparks => SPRAY_FALL,
                 Puff::Wisp => 0.0,
@@ -770,7 +848,7 @@ pub fn update_dust_puffs(
 
         let progress = puff.lifetime / puff.max_lifetime;
         transform.scale = Vec3::splat(puff_size(progress, puff.size));
-        let level = dust_level(puff.thick * puff_opacity(progress));
+        let level = dust_level((puff.thick * puff_opacity(progress)).min(1.0));
         if level != puff.level {
             puff.level = level;
             material.0 = assets.material(puff.puff, level);
