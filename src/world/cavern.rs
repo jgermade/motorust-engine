@@ -1544,13 +1544,7 @@ pub mod tests {
     pub fn with_great_halls(
         circuits: &'static crate::circuits::Circuits,
     ) -> (Track, &'static crate::world::scenery::Scenery) {
-        let circuit = circuits
-            .iter()
-            .find(|circuit| {
-                circuit.scenery.soil != crate::world::scenery::Soil::Mine
-                    && circuit.scenery.excavation().is_some()
-            })
-            .expect("a circuit has halls dug as a mine's");
+        let circuit = circuits.named("Fellowship Road");
         (Track::new(&circuit.layout), &circuit.scenery)
     }
 

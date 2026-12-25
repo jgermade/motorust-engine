@@ -366,14 +366,7 @@ fn pour(mesh: &mut MeshBuilder, fall: &LavaFall) {
 
 /// The lights of a circuit's lava on what passes by it: along its streams,
 /// and at the foot of its falls.
-pub fn lights(
-    track: &Track,
-    terrain: &Terrain,
-    scenery: &Scenery,
-    within: Option<Span>,
-) -> Vec<Lamp> {
-    let lap = track.lap_length();
-    let wanted = |along: f32| within.is_none_or(|stretch| stretch.contains(along, lap));
+pub fn lights(track: &Track, terrain: &Terrain, scenery: &Scenery) -> Vec<Lamp> {
     let every = (LIGHT_EVERY / track.step_length()).round().max(1.0) as usize;
     let lamp = |at: Vec3| Lamp {
         at,
@@ -384,7 +377,6 @@ pub fn lights(
         course(track, terrain, scenery, stream)
             .into_iter()
             .step_by(every)
-            .filter(|(index, ..)| wanted(*index as f32 * track.step_length()))
             .map(|(index, _, height)| {
                 let at = track.offset_point(index, stream.side.sign() * stream.lateral);
                 lamp(Vec3::new(at.x, height + LIGHT_OVER, at.y))
@@ -497,7 +489,7 @@ mod tests {
     fn lava_lights_what_passes_by_it_and_mirrors_nothing() {
         let (track, scenery) = a_volcano();
         let terrain = Terrain::new(&track, &scenery);
-        let all = lights(&track, &terrain, &scenery, None);
+        let all = lights(&track, &terrain, &scenery);
         // Every few metres along the stream, and one for the fall.
         let streamed = (160.0 / LIGHT_EVERY) as usize;
         assert!(
@@ -505,11 +497,6 @@ mod tests {
             "{}",
             all.len()
         );
-        let far = Span {
-            from: 400.0,
-            to: 500.0,
-        };
-        assert_eq!(lights(&track, &terrain, &scenery, Some(far)).len(), 1);
         assert!(!scenery.mirrors());
         assert!(crate::testing::demo_circuit().scenery.mirrors());
     }

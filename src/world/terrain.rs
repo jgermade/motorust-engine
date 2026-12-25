@@ -484,32 +484,15 @@ impl Terrain {
         Self::on_threads(track, scenery, cores)
     }
 
-    /// The terrain of a circuit, worked out on at most `threads` threads.
+    /// The terrain of a circuit, worked out on at most `threads` threads:
+    /// fine and shaped by its roads round the whole of it ([`FINE_MARGIN`]
+    /// round its box), in cells growing coarser away from it.
     pub fn on_threads(track: &Track, scenery: &Scenery, threads: usize) -> Self {
         let (min, max) = track.bounds();
-        Self::shaped_within(track, scenery, threads, (min, max))
-    }
-
-    /// The terrain of a circuit, worked out on at most `threads` threads,
-    /// fine and shaped by its roads only round `near` (a box, its corners;
-    /// [`FINE_MARGIN`] round it): elsewhere it is the land as it would be
-    /// with no road, in cells growing coarser away from it. Round the whole
-    /// circuit, it is as [`Self::on_threads`] makes it; round a stretch of
-    /// it, it is a quick look at that stretch (see `super::preview`).
-    pub fn shaped_within(
-        track: &Track,
-        scenery: &Scenery,
-        threads: usize,
-        (near_min, near_max): (Vec2, Vec2),
-    ) -> Self {
-        let (min, max) = track.bounds();
         let center = (min + max) / 2.0;
-        let xs = axis(near_min.x - FINE_MARGIN, near_max.x + FINE_MARGIN, center.x);
-        let zs = axis(near_min.y - FINE_MARGIN, near_max.y + FINE_MARGIN, center.y);
-        // Shaped by the roads within it; its grass as the whole circuit's,
-        // wild past the box round the whole of it.
-        let shaped = (near_min - FINE_MARGIN, near_max + FINE_MARGIN);
         let fine = (min - FINE_MARGIN, max + FINE_MARGIN);
+        let xs = axis(fine.0.x, fine.1.x, center.x);
+        let zs = axis(fine.0.y, fine.1.y, center.y);
         let shaper = Shaper::new(track, scenery);
         let tunnels = Tunnels::new(track, scenery);
 
@@ -520,7 +503,7 @@ impl Terrain {
         let heights_of = |part: &[Vec2]| {
             part.iter()
                 .map(|&point| {
-                    let inside = point.cmpge(shaped.0).all() && point.cmple(shaped.1).all();
+                    let inside = point.cmpge(fine.0).all() && point.cmple(fine.1).all();
                     if !inside {
                         return shaper.height_at(point, None);
                     }
@@ -902,7 +885,10 @@ impl Terrain {
         if kind == FlowerKind::Phlox {
             return phlox_color(Vec2::new(p.x, p.z));
         }
-        if matches!(kind, FlowerKind::BareEarth | FlowerKind::FallenLeaves) {
+        if matches!(
+            kind,
+            FlowerKind::BareEarth | FlowerKind::FallenLeaves | FlowerKind::WoodFloor
+        ) {
             let mottle = 0.85 + 0.3 * fbm(Vec2::new(p.x, p.z) / 23.0 + Vec2::splat(13.0), 2);
             let light = mottle * (1.0 + self.grass_shade) / 2.0;
             return [light, light, light, 1.0];
@@ -2130,6 +2116,19 @@ impl<'a> Shaper<'a> {
             .fold(0.0, f32::max)
     }
 
+    /// Those slopes, `slopes` metres high at `point`, carved (see
+    /// [`super::scenery::Ravines`]): the more the higher, and as far as they
+    /// are `free` of the road (0 to 1).
+    fn carved(&self, point: Vec2, slopes: f32, free: f32) -> f32 {
+        match self.scenery.ravines {
+            Some(ravines) if slopes > 0.0 => {
+                let much = free * smoothstep(2.0, 34.0, slopes);
+                (slopes + much * ravines.height(point)).max(0.0)
+            }
+            _ => slopes,
+        }
+    }
+
     /// The ground at `point`, otherwise at `height`, levelled by the terraces
     /// there, as far as it is `free` of the road (0 to 1).
     fn terraced(&self, point: Vec2, height: f32, free: f32) -> f32 {
@@ -2205,7 +2204,8 @@ impl<'a> Shaper<'a> {
         }
         let mountains = self.scenery.mountains.height(point);
         let Some(nearest) = nearest else {
-            let wild = self.natural(point) + self.slopes(point) + self.rocks(point) + mountains;
+            let slopes = self.carved(point, self.slopes(point), 1.0);
+            let wild = self.natural(point) + slopes + self.rocks(point) + mountains;
             let wild = self.terraced(point, wild, 1.0);
             let wild = self.pit(point, wild);
             let height = self
@@ -2266,7 +2266,10 @@ impl<'a> Shaper<'a> {
         // On a mountain the road climbs, the ground beside it is cut into
         // the mountainside or built up to the road a little way past the
         // walls; round a tunnel through it, as steeply as the rock.
-        let slopes = self.slopes(point);
+        // (Its ravines begin well away from it: a crest between two ways of
+        // a split would be a spike.)
+        let free = smoothstep(FLAT + 12.0, FLAT + 70.0, distance);
+        let slopes = self.carved(point, self.slopes(point), free);
         if slopes > 0.0 {
             // Along a city's street, only past the buildings beside it.
             let street = STREET_SHELF
@@ -3833,7 +3836,7 @@ pub mod tests {
     }
 
     pub fn an_island_has_a_river_under_its_bridge_on(circuits: &'static crate::circuits::Circuits) {
-        let circuit = &circuits[1];
+        let circuit = circuits.named("Turbo Bay");
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
         // Sea beyond the beach of the seafront, and land inside both loops
@@ -3862,7 +3865,7 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
         lighthouse: Vec2,
     ) {
-        let circuit = &circuits[1];
+        let circuit = circuits.named("Turbo Bay");
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
         let elevation = |along: f32| track.elevations()[track.index_at(along)];
@@ -3904,7 +3907,7 @@ pub mod tests {
     }
 
     pub fn a_road_passes_over_its_own_tunnel_on(circuits: &'static crate::circuits::Circuits) {
-        let circuit = &circuits[1];
+        let circuit = circuits.named("Turbo Bay");
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
         let tunnels = Tunnels::new(&track, &circuit.scenery);
@@ -3942,7 +3945,7 @@ pub mod tests {
     pub fn a_road_over_a_mine_climbs_its_mountain_and_passes_over_its_galleries_on(
         circuits: &'static crate::circuits::Circuits,
     ) {
-        let circuit = &circuits[3];
+        let circuit = circuits.named("Mina Dorada");
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
         let tunnels = Tunnels::new(&track, &circuit.scenery);
@@ -4056,7 +4059,7 @@ pub mod tests {
     pub fn a_mine_s_lake_is_the_bottom_of_an_open_pit_on(
         circuits: &'static crate::circuits::Circuits,
     ) {
-        let circuit = &circuits[3];
+        let circuit = circuits.named("Mina Dorada");
         let (Some(pit), Coast::Sea(waters)) = (&circuit.scenery.pit, &circuit.scenery.coast) else {
             panic!("{} has an open pit round its lake", circuit.name);
         };
@@ -4110,7 +4113,7 @@ pub mod tests {
     pub fn a_checkered_island_has_checkerboard_cliffs_on(
         circuits: &'static crate::circuits::Circuits,
     ) {
-        let circuit = &circuits[2];
+        let circuit = circuits.named("Loop Island");
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
         assert_eq!(terrain.soil, Soil::Checkered);

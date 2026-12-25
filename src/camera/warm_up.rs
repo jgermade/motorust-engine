@@ -26,6 +26,10 @@ const FEWEST_FRAMES: u32 = 8;
 /// How long (s) no pipeline may have been waiting, nor a new one come, for
 /// the warm-up to be over: textures still loading hold some back a moment.
 const SETTLED: f32 = 0.3;
+/// How long, and the longest it lasts, behind the veil of the tracks menu
+/// (see [`WarmUp::of_a_look`]).
+const LOOK_SETTLED: f32 = 0.1;
+const LOOK_LONGEST: f32 = 1.5;
 /// The longest (s) the warm-up lasts, however many are still waiting.
 pub const LONGEST: f32 = 6.0;
 /// The longest step (s) one frame counts for: the frame the circuit is
@@ -55,10 +59,10 @@ impl Plugin for WarmUpPlugin {
 /// How many pipelines the render world has, and how many of them are still
 /// waiting to be compiled, as it last counted them: shared by both worlds.
 #[derive(Resource, Clone, Default)]
-struct Pipelines(Arc<[AtomicUsize; 2]>);
+pub struct Pipelines(Arc<[AtomicUsize; 2]>);
 
 impl Pipelines {
-    fn read(&self) -> Count {
+    pub fn read(&self) -> Count {
         Count {
             all: self.0[0].load(Ordering::Relaxed),
             waiting: self.0[1].load(Ordering::Relaxed),
@@ -67,7 +71,7 @@ impl Pipelines {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-struct Count {
+pub struct Count {
     all: usize,
     waiting: usize,
 }
@@ -87,6 +91,9 @@ pub struct WarmUp {
     settled: f32,
     last: Count,
     done: bool,
+    /// How long it has to be settled, and the longest it lasts (s).
+    enough: f32,
+    longest: f32,
 }
 
 impl Default for WarmUp {
@@ -98,6 +105,8 @@ impl Default for WarmUp {
             settled: 0.0,
             last: Count::default(),
             done: true,
+            enough: SETTLED,
+            longest: LONGEST,
         }
     }
 }
@@ -110,6 +119,16 @@ impl WarmUp {
         }
     }
 
+    /// That of a circuit about to be looked at in the tracks menu: a
+    /// shorter one, as the menu waits.
+    pub fn of_a_look() -> Self {
+        Self {
+            enough: LOOK_SETTLED,
+            longest: LOOK_LONGEST,
+            ..Self::new()
+        }
+    }
+
     /// Whether it is over: the pipelines ready, or it has waited long
     /// enough for them.
     pub fn done(&self) -> bool {
@@ -118,7 +137,7 @@ impl WarmUp {
 
     /// A frame of `dt` s later, the render world having counted `count`:
     /// whether it is over now.
-    fn step(&mut self, dt: f32, count: Count) -> bool {
+    pub fn step(&mut self, dt: f32, count: Count) -> bool {
         if self.done {
             return false;
         }
@@ -131,8 +150,8 @@ impl WarmUp {
             self.settled += dt;
         }
         self.last = count;
-        self.done =
-            self.elapsed >= LONGEST || (self.frames >= FEWEST_FRAMES && self.settled >= SETTLED);
+        self.done = self.elapsed >= self.longest
+            || (self.frames >= FEWEST_FRAMES && self.settled >= self.enough);
         self.done
     }
 }

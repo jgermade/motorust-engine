@@ -625,6 +625,17 @@ pub fn fading_out(reach: f32, fade: f32, use_aabb: bool) -> VisibilityRange {
     fading_out_on(WEB, reach, fade, use_aabb)
 }
 
+/// Drawn from `reach` m on, in place of what is [`fading_out`] there, coming in
+/// over the same `fade` m: a lighter mesh of the same thing.
+pub fn taking_over(reach: f32, fade: f32, use_aabb: bool) -> VisibilityRange {
+    VisibilityRange {
+        start_margin: fading_out(reach, fade, use_aabb).end_margin,
+        // (As far as anything is seen.)
+        end_margin: 1.0e6..1.0e6,
+        use_aabb,
+    }
+}
+
 /// [`fading_out`], with no fade on the `web`: on WebGL2, Bevy (0.19) binds
 /// the table of ranges the dithering reads (64 of them, 1024 bytes in its
 /// shader) as if it held only one (16 bytes), so the pipeline of every mesh

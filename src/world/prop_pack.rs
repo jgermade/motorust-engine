@@ -8,7 +8,7 @@
 //! ([`PropLevels`]). The engine's: the themes of a game place their own
 //! props with it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bevy::prelude::*;
 
@@ -256,62 +256,138 @@ impl PropPack {
             .find(|(piece, _)| piece == name)
             .map(|(_, piece)| piece)
     }
+}
 
+/// A pack of props read, on whatever thread, but not yet the game's: its
+/// pieces' meshes, each with its lighter ones, and its pictures.
+pub struct ReadPack {
+    pieces: Vec<ReadPiece>,
+    color: Image,
+    glow: Option<Image>,
+}
+
+/// A piece of a [`ReadPack`] (see [`Piece`]).
+struct ReadPiece {
+    name: String,
+    mesh: Mesh,
+    lighter: [Option<Mesh>; LEVELS - 1],
+    from: [f32; LEVELS - 1],
+    low: Vec3,
+    high: Vec3,
+    surface: Vec<MirrorPoint>,
+}
+
+impl ReadPack {
     /// The pack in `bin` (as an importer writes it), its colours in
-    /// `color` and what shines of it in `glow`, if it has that.
-    pub fn load(
-        meshes: &mut Assets<Mesh>,
-        images: &mut Assets<Image>,
-        materials: &mut Assets<StandardMaterial>,
-        bin: &[u8],
-        color: &[u8],
-        glow: Option<&[u8]>,
-    ) -> Self {
+    /// `color` and what shines of it in `glow`, if it has that, on at most
+    /// `threads` threads.
+    pub fn read(bin: &[u8], color: &[u8], glow: Option<&[u8]>, threads: usize) -> Self {
+        let color = texture(color, true);
         let pack = read(bin);
-        let atlas = texture(color, true);
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let lighter = super::terrain::on_cores(&pack.meshes, threads, |part| {
-            part.iter().map(|piece| lighter(&piece.mesh)).collect()
+        let worked_out = super::terrain::on_cores(&pack.meshes, threads, |part| {
+            part.iter()
+                .map(|piece| {
+                    let mesh = &piece.mesh;
+                    (lighter(mesh), bounds(mesh), surface(mesh, &color))
+                })
+                .collect()
         });
         let pieces = pack
             .meshes
             .into_iter()
-            .zip(lighter)
-            .map(|(piece, lighter)| {
-                let (low, high) = bounds(&piece.mesh);
-                let surface = surface(&piece.mesh, &atlas);
-                let mesh = meshes.add(piece.mesh);
+            .zip(worked_out)
+            .map(|(piece, (lighter, (low, high), surface))| {
                 let from = drawn_from((high - low).max_element(), lighter.each_ref().map(|l| l.1));
-                let lighter = lighter.map(|(light, _)| {
-                    light.map_or_else(|| mesh.clone(), |light| meshes.add(light))
-                });
+                ReadPiece {
+                    name: piece.name,
+                    mesh: piece.mesh,
+                    lighter: lighter.map(|(light, _)| light),
+                    from,
+                    low,
+                    high,
+                    surface,
+                }
+            })
+            .collect();
+        Self {
+            pieces,
+            color,
+            glow: glow.map(|glow| texture(glow, true)),
+        }
+    }
+
+    /// The pack, its meshes, pictures and material the game's.
+    pub fn put(
+        self,
+        meshes: &mut Assets<Mesh>,
+        images: &mut Assets<Image>,
+        materials: &mut Assets<StandardMaterial>,
+    ) -> PropPack {
+        let pieces = (self.pieces.into_iter())
+            .map(|piece| {
+                let mesh = meshes.add(piece.mesh);
+                let lighter = (piece.lighter)
+                    .map(|light| light.map_or_else(|| mesh.clone(), |light| meshes.add(light)));
                 (
                     piece.name,
                     Piece {
                         mesh,
-                        low,
-                        high,
-                        surface,
+                        low: piece.low,
+                        high: piece.high,
+                        surface: piece.surface,
                         lighter,
-                        from,
+                        from: piece.from,
                     },
                 )
             })
             .collect();
-        let atlas = images.add(atlas);
         let material = materials.add(StandardMaterial {
-            base_color_texture: Some(atlas),
+            base_color_texture: Some(images.add(self.color)),
             perceptual_roughness: 0.85,
             reflectance: 0.3,
             ..default()
         });
-        let glow = glow.map(|glow| images.add(texture(glow, true)));
-        Self {
+        PropPack {
             pieces,
             material,
-            glow,
+            glow: self.glow.map(|glow| images.add(glow)),
         }
     }
+}
+
+/// The packs the themes `themes` place that are not `loaded` yet, read, each
+/// with its folder.
+pub(super) fn read_for(
+    themes: &super::themes::Themes,
+    loaded: &HashSet<&'static str>,
+    pace: &super::Pace,
+) -> Vec<(&'static str, ReadPack)> {
+    let mut packs: Vec<(&'static str, ReadPack)> = Vec::new();
+    for (name, _) in themes.iter() {
+        for &folder in super::themes::packs_of(name) {
+            if loaded.contains(folder) || packs.iter().any(|(read, _)| *read == folder) {
+                continue;
+            }
+            if pace.wanted().is_none() {
+                return packs;
+            }
+            let start = bevy::platform::time::Instant::now();
+            let file = |name: &str| format!("models/{folder}/{name}");
+            let pack = ReadPack::read(
+                crate::content::file(&file("props.bin")),
+                crate::content::file(&file("color.jpg")),
+                crate::content::try_file(&file("glow.jpg")).ok(),
+                pace.threads(),
+            );
+            info!(
+                "Props of models/{folder}: {} pieces, with their lighter meshes, in {:.0} ms",
+                pack.pieces.len(),
+                start.elapsed().as_secs_f64() * 1000.0
+            );
+            packs.push((folder, pack));
+        }
+    }
+    packs
 }
 
 /// The corners of the box round a mesh.
@@ -330,41 +406,28 @@ pub fn bounds(mesh: &Mesh) -> (Vec3, Vec3) {
 /// The packs of props the registered themes name (see
 /// [`super::themes::Theme::packs`]), by their folders in `assets/models/`,
 /// each loaded once: those of a circuit's themes as it is first built
-/// ([`PropPacks::load_for`]), not all of them as the game starts (they took
+/// ([`read_for`]), not all of them as the game starts (they took
 /// seconds of it, on the web most of all, for circuits maybe never raced).
 #[derive(Resource, Default)]
 pub struct PropPacks(HashMap<&'static str, PropPack>);
 
 impl PropPacks {
-    /// Loads, if they are not yet, the packs the themes `themes` place.
-    pub fn load_for(
+    /// The folders of those loaded.
+    pub fn loaded(&self) -> HashSet<&'static str> {
+        self.0.keys().copied().collect()
+    }
+
+    /// Makes the packs read on another thread the game's, but for those
+    /// loaded meanwhile.
+    pub(super) fn put(
         &mut self,
-        themes: &super::themes::Themes,
+        packs: Vec<(&'static str, ReadPack)>,
         meshes: &mut Assets<Mesh>,
         images: &mut Assets<Image>,
         materials: &mut Assets<StandardMaterial>,
     ) {
-        for (name, _) in themes.iter() {
-            for &folder in super::themes::packs_of(name) {
-                if self.0.contains_key(folder) {
-                    continue;
-                }
-                let start = bevy::platform::time::Instant::now();
-                let pack = PropPack::load(
-                    meshes,
-                    images,
-                    materials,
-                    crate::content::file(&format!("models/{folder}/props.bin")),
-                    crate::content::file(&format!("models/{folder}/color.jpg")),
-                    crate::content::try_file(&format!("models/{folder}/glow.jpg")).ok(),
-                );
-                info!(
-                    "Props of models/{folder}: {} pieces, with their lighter meshes, in {:.0} ms",
-                    pack.pieces.len(),
-                    start.elapsed().as_secs_f64() * 1000.0
-                );
-                self.0.insert(folder, pack);
-            }
+        for (folder, pack) in packs {
+            (self.0.entry(folder)).or_insert_with(|| pack.put(meshes, images, materials));
         }
     }
 

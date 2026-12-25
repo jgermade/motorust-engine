@@ -530,21 +530,18 @@ pub fn road_pieces(
     pieces
 }
 
-/// The arches over the road (those `within` a stretch of it, if given), but
-/// those a game's theme draws itself (see [`Gantry::drawn`]).
+/// The arches over the road, but those a game's theme draws itself (see
+/// [`Gantry::drawn`]).
 pub fn spawn_gantries(
     world: &mut ChildSpawnerCommands,
     track: &Track,
     scenery: &Scenery,
-    within: Option<Span>,
     assets: &mut Assets3d,
 ) {
-    let lap = track.lap_length();
     for gantry in scenery
         .gantries
         .iter()
         .filter(|gantry| gantry.drawn)
-        .filter(|gantry| within.is_none_or(|stretch| stretch.contains(gantry.along, lap)))
         // None inside a tube, where an arch over the road has nowhere to
         // stand: its checkpoint is there all the same.
         .filter(|gantry| track.roll_at(track.index_at(gantry.along)) < 1e-5)

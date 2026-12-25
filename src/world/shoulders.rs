@@ -91,9 +91,11 @@ fn road_shoulders(
                         stone_surface(stone_at(halls, lap, point, along))
                     } else {
                         match terrain.flowers_drawn(point) {
-                            Some(FlowerKind::BareEarth | FlowerKind::FallenLeaves) => {
-                                Surface::Dirt(Dust::Earth)
-                            }
+                            Some(
+                                FlowerKind::BareEarth
+                                | FlowerKind::FallenLeaves
+                                | FlowerKind::WoodFloor,
+                            ) => Surface::Dirt(Dust::Earth),
                             _ => terrain_surface(terrain.ground_drawn(point), terrain.soil()),
                         }
                     }

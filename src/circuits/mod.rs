@@ -269,6 +269,16 @@ impl Circuits {
     pub fn at(&self, index: usize) -> &'static Circuit {
         &self.0[index]
     }
+
+    /// The one called `name`, wherever it is in the menu: for the tests of
+    /// what a circuit is known for.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn named(&self, name: &str) -> &'static Circuit {
+        self.0
+            .iter()
+            .find(|circuit| circuit.name == name)
+            .unwrap_or_else(|| panic!("{name} is a circuit"))
+    }
 }
 
 impl Default for Circuits {
@@ -296,21 +306,33 @@ pub mod tests {
 
     pub fn circuits_have_checkpoints_on(circuits: &'static crate::circuits::Circuits) {
         assert_eq!(circuits[0].checkpoints(), vec![780.0]);
-        assert_eq!(circuits[1].checkpoints(), vec![960.0, 1980.0, 2980.0]);
-        assert_eq!(circuits[2].checkpoints(), vec![700.0, 1560.0]);
         assert_eq!(
-            circuits[3].checkpoints(),
+            circuits.named("Turbo Bay").checkpoints(),
+            vec![960.0, 1980.0, 2980.0]
+        );
+        assert_eq!(
+            circuits.named("Loop Island").checkpoints(),
+            vec![700.0, 1560.0]
+        );
+        assert_eq!(
+            circuits.named("Mina Dorada").checkpoints(),
             vec![1200.0, 2640.0, 3540.0, 4440.0, 5250.0]
         );
         assert_eq!(
-            circuits[4].checkpoints(),
+            circuits.named("Ghost Island").checkpoints(),
             vec![1000.0, 2200.0, 3150.0, 4230.0, 5100.0]
         );
-        assert_eq!(circuits[5].checkpoints(), vec![1090.0, 2240.0, 3450.0]);
         assert_eq!(
-            circuits[6].checkpoints(),
+            circuits.named("Space Station").checkpoints(),
+            vec![1090.0, 2240.0, 3450.0]
+        );
+        assert_eq!(
+            circuits.named("Fellowship Road").checkpoints(),
             vec![868.0, 1905.1, 2955.1, 3585.1, 4565.1]
         );
-        assert_eq!(circuits[7].checkpoints(), vec![635.0, 1381.0, 2303.0]);
+        assert_eq!(
+            circuits.named("Juguetería").checkpoints(),
+            vec![635.0, 1381.0, 2303.0]
+        );
     }
 }

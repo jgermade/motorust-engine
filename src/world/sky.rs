@@ -150,6 +150,15 @@ impl Grade {
 }
 
 impl Palette {
+    /// The colours of the sky overhead, over the horizon and at it, a little
+    /// darker than it is: for a sheet to be drawn over the view in.
+    pub fn veil(&self) -> [Color; 3] {
+        [self.zenith, self.above_horizon, self.horizon].map(|color| {
+            let color = color.to_linear() * 0.6;
+            color.with_alpha(1.0).into()
+        })
+    }
+
     pub fn of(style: SkyStyle) -> Self {
         match style {
             // The last hours of a clear autumn afternoon, as in Japan: the

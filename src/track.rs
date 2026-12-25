@@ -3923,7 +3923,7 @@ pub mod tests {
     }
 
     pub fn banked_spans_bank_more_on(circuits: &'static crate::circuits::Circuits) {
-        let layout = &circuits[1].layout;
+        let layout = &circuits.named("Turbo Bay").layout;
         let banked = Track::new(layout);
         let plain = Track::new(&Layout {
             banking: &[],

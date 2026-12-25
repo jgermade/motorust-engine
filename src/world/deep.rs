@@ -3,22 +3,26 @@
 //! down round, and the water's own haze and light for each camera under it.
 //!
 //! The whirlpool is as deep as the road down it is at each distance from its
-//! eye, so that the bikes ride on its wall.
+//! eye, so that the bikes ride on its wall. Where the road goes on from it
+//! into a tube of glass, the water is open round the way in, to be seen from
+//! afar.
 
 use std::f32::consts::TAU;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::light::NotShadowCaster;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use bevy::render::render_resource::AsBindGroup;
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat};
 use bevy::render::view::ColorGrading;
 use bevy::shader::ShaderRef;
 
 use super::scenery::{BridgeStyle, Scenery, SkyStyle, Span};
 use super::sky::Palette;
+use super::textures::generate_mipmaps;
 use crate::circuits::{Circuits, CurrentCircuit};
-use crate::geometry::smoothstep;
+use crate::geometry::{random01, smoothstep};
 use crate::track::Track;
 
 /// The sheet of its surface: how many slices it is cut in round its middle,
@@ -50,12 +54,53 @@ const SCATTERED: (Color, f32) = (Color::srgb(0.5, 0.86, 0.95), 2.4);
 /// How far under it a camera is wholly in the water (m).
 const SUNK: f32 = 0.6;
 
+/// The way in through the water, from the end of the road down a whirlpool to
+/// where the glass has closed round it: from how far past that end to how far
+/// (m); how high its middle is over the road, how far out it goes from there
+/// at its mouth (m), and how high over the road the water goes on under it.
+const OPEN: (f32, f32) = (2.0, 62.0);
+const MOUTH: (f32, f32) = (4.0, 17.0);
+const OVER_ROAD: f32 = 0.15;
+/// How long before that way in, and how long after it, what is under the
+/// water is drawn for one on it (m of the lap).
+const SEEN: (f32, f32) = (430.0, 80.0);
+/// How far under the surface something must be not to be seen from the air
+/// (m), out of its whirlpool and in it, where the water is drawn up and down
+/// beside the road.
+const HIDDEN: (f32, f32) = (0.5, 9.0);
+/// The picture of its ripples: how wide it is (px), of how many waves its
+/// largest are, and how much of their slope a whole step of colour tells.
+const RIPPLES: u32 = 256;
+const WAVES: u32 = 5;
+const STEEP: f32 = 0.055;
+
 /// The shape of a sea's surface over a circuit.
 #[derive(Clone, Debug)]
 pub struct Surface {
     level: f32,
     whirlpool: Option<Whirlpool>,
+    mouth: Option<Mouth>,
 }
+
+/// Where the road goes in through the water: the middle of the way in where
+/// it begins, which way it goes on, how long it is (m), and which way is up
+/// from the road there.
+#[derive(Clone, Copy, Debug)]
+struct Mouth {
+    /// How far along the lap it is (m).
+    along: f32,
+    at: Vec3,
+    way: Vec3,
+    long: f32,
+    up: Vec3,
+}
+
+/// What stands wholly under the surface of the sea over a circuit: not drawn
+/// while nobody can see it, with every camera out of the water and far from
+/// the way in (see [`Surface::hides`]).
+#[derive(Component, Default)]
+#[require(Visibility)]
+pub struct Drowned;
 
 #[derive(Clone, Debug)]
 struct Whirlpool {
@@ -77,7 +122,38 @@ impl Surface {
         Some(Self {
             level: sunken.surface,
             whirlpool: sunken.whirlpool.map(|span| Whirlpool::down(track, span)),
+            mouth: (sunken.whirlpool).and_then(|span| Mouth::after(track, scenery, span)),
         })
+    }
+
+    /// Whether the water hides `point` from whoever is over it.
+    pub fn hides(&self, point: Vec3) -> bool {
+        let far = point.xz().distance(self.eye());
+        match &self.whirlpool {
+            Some(whirlpool) if far < self.rim() => {
+                point.y < whirlpool.height(far, self.level) - HIDDEN.1
+            }
+            _ => point.y < self.level - HIDDEN.0,
+        }
+    }
+
+    /// Whether what is under the water can be seen from `at`: from in it, and
+    /// from the road to the way in.
+    fn shows_the_deep(&self, track: &Track, at: Vec3) -> bool {
+        if depth(Some(self), track, at) > -0.5 {
+            return true;
+        }
+        self.mouth.is_some_and(|mouth| {
+            let lap = track.lap_length();
+            let along = track.along(&track.nearest_at(at.xz(), at.y));
+            (along - mouth.along + SEEN.0).rem_euclid(lap) < SEEN.0 + SEEN.1
+        })
+    }
+
+    fn eye(&self) -> Vec2 {
+        self.whirlpool
+            .as_ref()
+            .map_or(Vec2::ZERO, |whirlpool| whirlpool.eye)
     }
 
     /// The point it is drawn round.
@@ -163,6 +239,101 @@ impl Whirlpool {
     }
 }
 
+impl Mouth {
+    /// Where the road goes in at the end of the way down a whirlpool along
+    /// `span`, if it does into a tube of glass.
+    fn after(track: &Track, scenery: &Scenery, span: Span) -> Option<Self> {
+        let lap = track.lap_length();
+        let glazed = scenery.bridges.iter().any(|bridge| {
+            bridge.style == BridgeStyle::Tube && bridge.span.contains(span.to + OPEN.1, lap)
+        });
+        if !glazed {
+            return None;
+        }
+        let along = span.to + OPEN.0;
+        let at = |along: f32, lateral: f32| track.surface_point(track.index_at(along), lateral);
+        let ahead = (at(along + 6.0, 0.0) - at(along - 6.0, 0.0)).normalize();
+        let left = (at(along, 6.0) - at(along, -6.0)).normalize();
+        let up = ahead.cross(left);
+        let up = if up.y < 0.0 { -up } else { up };
+        let middle = at(along, 0.0) + up * MOUTH.0;
+        let end = at(span.to + OPEN.1, 0.0) + Vec3::Y * MOUTH.0;
+        Some(Self {
+            along,
+            at: middle,
+            way: (end - middle).normalize(),
+            long: end.distance(middle),
+            up,
+        })
+    }
+}
+
+/// One tile of rippled water, that meets itself all round (see `deep.wgsl`):
+/// drawn once, so that no wave has to be worked out for each point of the
+/// picture; and far off its smaller copies are level, and do not glitter.
+fn ripples() -> Image {
+    // Waves over a grid of so many cells, over and over.
+    let waves = |at: Vec2, cells: u32, seed: u32| {
+        let point = at * cells as f32;
+        let (cell, share) = (point.floor(), point - point.floor());
+        let corner = |dx: i32, dy: i32| {
+            let x = (cell.x as i32 + dx).rem_euclid(cells as i32) as u32;
+            let y = (cell.y as i32 + dy).rem_euclid(cells as i32) as u32;
+            random01(seed + x + y * cells)
+        };
+        // (Its slope is smooth too.)
+        let s = share * share * share * (share * (share * 6.0 - 15.0) + 10.0);
+        corner(0, 0)
+            .lerp(corner(1, 0), s.x)
+            .lerp(corner(0, 1).lerp(corner(1, 1), s.x), s.y)
+    };
+    let layers = |at: Vec2, seed: u32, shares: [f32; 3]| -> f32 {
+        (0..3)
+            .map(|k| shares[k as usize] * waves(at, WAVES << k, seed + 5000 * k))
+            .sum()
+    };
+    let height = |at: Vec2| layers(at, 11, [0.62, 0.28, 0.1]);
+    let torn = |at: Vec2| layers(at, 90_001, [0.4, 0.36, 0.24]);
+    let step = 1.0 / RIPPLES as f32;
+    let byte = |share: f32| (255.0 * share.clamp(0.0, 1.0)).round() as u8;
+    let mut data = Vec::with_capacity((RIPPLES * RIPPLES * 4) as usize);
+    for y in 0..RIPPLES {
+        for x in 0..RIPPLES {
+            let at = (Vec2::new(x as f32, y as f32) + 0.5) * step;
+            let slope = |way: Vec2| (height(at + way * step) - height(at - way * step)) / STEEP;
+            data.extend([
+                byte(0.5 + 0.5 * slope(Vec2::X)),
+                byte(0.5 + 0.5 * slope(Vec2::Y)),
+                byte(height(at)),
+                byte(torn(at)),
+            ]);
+        }
+    }
+    let size = Extent3d {
+        width: RIPPLES,
+        height: RIPPLES,
+        depth_or_array_layers: 1,
+    };
+    let mut image = Image::new(
+        size,
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    generate_mipmaps(&mut image);
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 4,
+        ..default()
+    });
+    image
+}
+
 /// The middle of the circle through three points.
 fn middle_of(a: Vec2, b: Vec2, c: Vec2) -> Vec2 {
     let (u, v) = (b - a, c - a);
@@ -194,12 +365,38 @@ pub struct SurfaceMaterial {
     /// The water, seen into from the air.
     #[uniform(0)]
     pub water: Vec4,
+    /// The way in through it: xyz, its middle where it begins; w, how far out
+    /// it goes there (none: no way in).
+    #[uniform(0)]
+    pub mouth: Vec4,
+    /// xyz: which way it goes; w: how long it is.
+    #[uniform(0)]
+    pub way: Vec4,
+    /// xyz: which way is up from the road there; w: how far up from its
+    /// middle it begins, just over the road.
+    #[uniform(0)]
+    pub up: Vec4,
+    #[texture(1)]
+    #[sampler(2)]
+    pub ripples: Handle<Image>,
 }
 
 impl SurfaceMaterial {
-    pub fn new(surface: &Surface, track: &Track, sky: SkyStyle) -> Self {
+    pub fn new(
+        surface: &Surface,
+        track: &Track,
+        sky: SkyStyle,
+        images: &mut Assets<Image>,
+    ) -> Self {
         let palette = Palette::of(sky);
         let (zenith, horizon, sunlight) = palette.over_water();
+        let [mouth, way, up] = surface.mouth.map_or([Vec4::ZERO; 3], |mouth| {
+            [
+                mouth.at.extend(MOUTH.1),
+                mouth.way.extend(mouth.long),
+                mouth.up.extend(OVER_ROAD - MOUTH.0),
+            ]
+        });
         Self {
             eye: (surface.middle(track))
                 .extend(surface.rim())
@@ -208,7 +405,11 @@ impl SurfaceMaterial {
             zenith: zenith.extend(1.0),
             horizon: horizon.extend(1.0),
             sunlight: sunlight.extend(1.0),
-            water: Color::srgb(0.03, 0.27, 0.36).to_linear().to_vec4(),
+            water: Color::srgb(0.03, 0.31, 0.43).to_linear().to_vec4(),
+            mouth,
+            way,
+            up,
+            ripples: images.add(ripples()),
         }
     }
 }
@@ -291,6 +492,34 @@ pub fn sheet(
 /// where there is none over the circuit, nought or less.
 pub fn depth(surface: Option<&Surface>, track: &Track, at: Vec3) -> f32 {
     surface.map_or(-1.0, |surface| surface.height(track, at.xz()) - at.y)
+}
+
+/// Leaves out what is under the water while nobody sees it: the surface hides
+/// it, but it was drawn all the same, under it and into the sun's shadows.
+pub fn drown(
+    (current, circuits, track): (Res<CurrentCircuit>, Res<Circuits>, Res<Track>),
+    mut surface: Local<Option<Surface>>,
+    cameras: Query<(&GlobalTransform, &Camera), With<Camera3d>>,
+    mut drowned: Query<&mut Visibility, With<Drowned>>,
+) {
+    if track.is_changed() || current.is_changed() {
+        *surface = Surface::over(&track, &circuits.get(*current).scenery);
+    }
+    if drowned.is_empty() {
+        return;
+    }
+    let seen = surface.as_ref().is_none_or(|surface| {
+        (cameras.iter())
+            .filter(|(_, camera)| camera.is_active)
+            .any(|(at, _)| surface.shows_the_deep(&track, at.translation()))
+    });
+    let shown = match seen {
+        true => Visibility::Inherited,
+        false => Visibility::Hidden,
+    };
+    for mut visibility in &mut drowned {
+        visibility.set_if_neq(shown);
+    }
 }
 
 /// What a camera was before it went under: how far it saw and its grade.
@@ -497,6 +726,53 @@ mod tests {
         };
         let far = points.iter().map(|p| p[0].hypot(p[2])).fold(0.0, f32::max);
         assert!(far > REACH - 500.0, "{far}");
+    }
+
+    #[test]
+    fn its_ripples_meet_themselves_all_round_and_are_low() {
+        let image = ripples();
+        let data = image.data.as_ref().expect("its pixels");
+        let at = |x: u32, y: u32| {
+            let from = ((y * RIPPLES + x) * 4) as usize;
+            data[from..from + 4].iter().map(|&byte| f32::from(byte))
+        };
+        let last = RIPPLES - 1;
+        for k in 0..RIPPLES {
+            for (a, b) in [(at(0, k), at(last, k)), (at(k, 0), at(k, last))] {
+                assert!(a.zip(b).all(|(a, b)| (a - b).abs() < 30.0));
+            }
+        }
+        // (No slope is cut off at what a colour can tell, or hardly any.)
+        let cut = (data[..(4 * RIPPLES * RIPPLES) as usize].chunks(4))
+            .filter(|pixel| pixel[..2].iter().any(|&byte| byte == 0 || byte == 255))
+            .count();
+        assert!(cut < (RIPPLES * RIPPLES) as usize / 50, "{cut}");
+    }
+
+    #[test]
+    fn what_the_water_hides_is_left_out_but_near_the_way_in() {
+        let (track, mut scenery) = down_a_whirlpool();
+        let span = scenery.sunken.unwrap().whirlpool.unwrap();
+        assert!(Surface::over(&track, &scenery).unwrap().mouth.is_none());
+        let tube = super::super::scenery::Bridge {
+            span: Span {
+                from: span.to + 10.0,
+                to: span.to + 200.0,
+            },
+            style: BridgeStyle::Tube,
+            fence: 0.0,
+        };
+        let bridges = [scenery.bridges, &[tube]].concat();
+        scenery.bridges = Box::leak(bridges.into_boxed_slice());
+        let surface = Surface::over(&track, &scenery).unwrap();
+        let on_the_road =
+            |along: f32| track.surface_point(track.index_at(along), 0.0) + Vec3::Y * 3.0;
+        assert!(surface.shows_the_deep(&track, on_the_road(span.to - 50.0)));
+        assert!(!surface.shows_the_deep(&track, on_the_road(span.to - SEEN.0 - 60.0)));
+        assert!(surface.shows_the_deep(&track, Vec3::new(-900.0, 30.0, 40.0)));
+        assert!(surface.hides(Vec3::new(-900.0, 30.0, 40.0)));
+        assert!(!surface.hides(Vec3::new(-900.0, 59.8, 40.0)));
+        assert!(!surface.hides(on_the_road(span.to - 20.0)));
     }
 
     #[test]

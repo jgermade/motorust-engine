@@ -99,6 +99,32 @@ pub struct Massif {
     pub climbed: bool,
 }
 
+/// The ridges and ravines water has carved in the mountains the road climbs.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ravines {
+    /// How high a crest stands over the ravines beside it (m).
+    pub depth: f32,
+    /// How far one ravine is from the next (m), about.
+    pub apart: f32,
+}
+
+impl Ravines {
+    /// How much higher (or lower, if negative) than an even slope the ground
+    /// is at `point`: sharp at the crests, broader down the ravines, with
+    /// smaller ones running into them.
+    pub fn height(&self, point: Vec2) -> f32 {
+        let noise = |size: f32, salt: f32| fbm(point / size + Vec2::splat(salt), 3) - 0.5;
+        let wide = 1.2 * self.apart;
+        let bent = point + 0.8 * self.apart * Vec2::new(noise(wide, 3.7), noise(wide, 21.3));
+        let crest = |size: f32, salt: f32| {
+            1.0 - (5.0 * (fbm(bent / size + Vec2::splat(salt), 2) - 0.5).abs()).min(1.0)
+        };
+        let (large, small) = (crest(self.apart, 9.1), crest(0.42 * self.apart, 47.9));
+        self.depth * (0.78 * large + 0.22 * small * (0.35 + 0.65 * large) - 0.5)
+    }
+}
+
 /// Una pared de roca a un lado de la carretera, como si la hubieran abierto
 /// cortando la montaña.
 #[derive(Deserialize)]
@@ -762,6 +788,10 @@ pub struct Scenery {
     pub dunes: Option<super::dunes::Dunes>,
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub massifs: &'static [Massif],
+    /// How the mountains the road climbs are carved, if they are: smooth if
+    /// left out.
+    #[serde(default)]
+    pub ravines: Option<Ravines>,
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub cuttings: &'static [Cutting],
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
@@ -1088,6 +1118,10 @@ pub enum FlowerKind {
     /// Not flowers, but leaves fallen over the grass, brown, rust, ochre,
     /// gold and red, as under the trees in autumn.
     FallenLeaves,
+    /// Not flowers, but the ground under a wood: dark earth and moss, with
+    /// what leaves and twigs have fallen on it, and grass where the light
+    /// comes through.
+    WoodFloor,
 }
 
 /// Petals, or leaves, drifting down through the air over an area, falling
@@ -1568,5 +1602,25 @@ mod tests {
         }
         assert_eq!(over(350.0), 0.0);
         assert_eq!(over(450.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod ravine_tests {
+    use super::*;
+
+    #[test]
+    fn ravines_cut_a_slope_as_deep_as_they_say_and_no_deeper() {
+        let ravines = Ravines {
+            depth: 20.0,
+            apart: 120.0,
+        };
+        let heights: Vec<f32> = (0..10_000)
+            .map(|k| ravines.height(Vec2::new((k % 100) as f32, (k / 100) as f32) * 9.0))
+            .collect();
+        let low = heights.iter().copied().fold(f32::MAX, f32::min);
+        let high = heights.iter().copied().fold(f32::MIN, f32::max);
+        assert!((-10.01..-8.0).contains(&low), "{low}");
+        assert!((6.0..10.01).contains(&high), "{high}");
     }
 }

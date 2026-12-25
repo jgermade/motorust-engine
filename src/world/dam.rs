@@ -657,7 +657,7 @@ pub mod tests {
     pub fn with_a_dam(
         circuits: &'static crate::circuits::Circuits,
     ) -> (Track, Terrain, &'static Dam) {
-        let circuit = &circuits[1];
+        let circuit = circuits.named("Turbo Bay");
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
         (track, terrain, &circuit.scenery.dams[0])
@@ -823,7 +823,7 @@ pub mod tests {
     ) {
         let (track, terrain, dam) = with_a_dam(circuits);
         let grass = Color::srgb(0.4, 0.55, 0.2).to_linear();
-        let scenery = &circuits[1].scenery;
+        let scenery = &circuits.named("Turbo Bay").scenery;
         let (corner, size, highest, image) = surroundings_map(
             &track,
             &terrain,
@@ -909,7 +909,8 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
     ) {
         let (track, _, dam) = with_a_dam(circuits);
-        let sun = crate::world::sky::Palette::of(circuits[1].scenery.sky).sun_direction();
+        let sun =
+            crate::world::sky::Palette::of(circuits.named("Turbo Bay").scenery.sky).sun_direction();
         let sun = Vec2::new(sun.x, sun.z).normalize();
         let downstream = -dam.lake_side.sign();
         for i in indices(&track, dam.crest, track.lap_length()) {

@@ -100,15 +100,13 @@ pub fn structure_pieces(
     terrain: &Terrain,
     scenery: &Scenery,
     textures: &WorldTextures,
-    within: Option<Span>,
 ) -> (Vec<(Mesh, StandardMaterial)>, Vec<Lamp>, Vec<GroundMesh>) {
     let mut pieces = Vec::new();
     let mut lamps = Vec::new();
     let mut ground = Vec::new();
     let lap = track.lap_length();
-    let wanted = |span: &Span| within.is_none_or(|stretch| span.overlaps(&stretch, lap));
-    lamps.extend(super::lava::lights(track, terrain, scenery, within));
-    for tunnel in scenery.tunnels.iter().filter(|tunnel| wanted(tunnel)) {
+    lamps.extend(super::lava::lights(track, terrain, scenery));
+    for tunnel in scenery.tunnels {
         // Indoors, a tunnel is only a stretch under something else (a table,
         // another stretch of the road), which draws itself.
         if scenery.soil == Soil::Floor {
@@ -326,7 +324,7 @@ pub fn structure_pieces(
             pieces.push((mesh, material));
         }
     }
-    for street in scenery.paved.iter().filter(|street| wanted(street)) {
+    for street in scenery.paved {
         pieces.push((
             pavement(track, &indices(track, *street, lap)).build(),
             StandardMaterial {
@@ -337,10 +335,10 @@ pub fn structure_pieces(
             },
         ));
     }
-    if scenery.dams.iter().any(|dam| wanted(&dam.crest)) {
+    if !scenery.dams.is_empty() {
         pieces.extend(super::dam::dam_pieces(track, terrain, scenery, textures));
     }
-    for bridge in scenery.bridges.iter().filter(|bridge| wanted(&bridge.span)) {
+    for bridge in scenery.bridges {
         // A dam's crest is the dam (see `dam`), and a toy track's deck and
         // supports are a theme's (`Theme::pieces`).
         if matches!(
@@ -522,12 +520,6 @@ pub fn structure_pieces(
         for run in runs(&|i| {
             is_afloat(i) || is_afloat(i.saturating_sub(1)) || is_afloat((i + 1).min(last))
         }) {
-            if !wanted(&Span {
-                from: road.lap_along_at(run[0]),
-                to: road.lap_along_at(run[run.len() - 1]),
-            }) {
-                continue;
-            }
             let afloat = super::afloat::afloat(track, fork.road, &run, light);
             pieces.push((
                 afloat.bodies,
@@ -539,12 +531,6 @@ pub fn structure_pieces(
             pieces.push((afloat.lights, lit()));
         }
         for run in runs(&|i| road.apart_at(i) > 0.0 && skyway(road.lap_along_at(i))) {
-            if !wanted(&Span {
-                from: road.lap_along_at(run[0]),
-                to: road.lap_along_at(run[run.len() - 1]),
-            }) {
-                continue;
-            }
             let mut deck = fork_deck(track, fork.road, &run);
             let clear: Vec<usize> =
                 (run.into_iter().filter(|&i| road.apart_at(i) >= 1.0)).collect();
@@ -567,7 +553,7 @@ pub fn structure_pieces(
     }
     // What the circuit's themes build (see `super::themes`).
     for (_, theme) in scenery.themes.iter() {
-        pieces.extend(theme.pieces(track, scenery, within, textures));
+        pieces.extend(theme.pieces(track, scenery, textures));
     }
     (pieces, lamps, ground)
 }
@@ -2297,7 +2283,7 @@ pub mod tests {
     pub fn a_wooden_bridge_s_boards_show_their_ends_at_each_gap_on(
         circuits: &'static crate::circuits::Circuits,
     ) {
-        let circuit = &circuits[2];
+        let circuit = circuits.named("Loop Island");
         let bridge = circuit
             .scenery
             .bridges
