@@ -808,13 +808,42 @@ impl<'a> Cave<'a> {
         lanterns
     }
 
+    /// The spot at each `point` of a grid of `nx` by `nz` of them,
+    /// [`SPACING`] apart. Most are nowhere near the excavation: a square of
+    /// them all well outside it has the spot of its middle.
+    fn spots(&self, nx: usize, nz: usize, point: impl Fn(usize) -> Vec2) -> Vec<Spot> {
+        const SQUARE: usize = 16;
+        let wall = std::iter::once(self.track)
+            .chain(self.branches.iter().map(|&road| self.track.road(road)))
+            .flat_map(|road| (0..road.sample_count()).map(|index| road.wall_at(index)))
+            .fold(0.0, f32::max);
+        let hall = self.halls.iter().map(|hall| hall.width).fold(0.0, f32::max);
+        // (And clear of the squares beside it, whose edge crosses into it.)
+        let clear = wall + hall + (SQUARE as f32 + 3.0) * SPACING;
+        let far: Vec<Option<Spot>> = (0..nz.div_ceil(SQUARE) * nx.div_ceil(SQUARE))
+            .map(|square| {
+                let across = nx.div_ceil(SQUARE);
+                let (i, j) = (square % across, square / across);
+                let middle = |k: usize, n: usize| (k * SQUARE + SQUARE / 2).min(n - 1);
+                let at = point(middle(j, nz) * nx + middle(i, nx));
+                (self.nearest(at).distance > clear).then(|| self.spot(at))
+            })
+            .collect();
+        (0..nx * nz)
+            .map(|v| {
+                let square = (v / nx / SQUARE) * nx.div_ceil(SQUARE) + v % nx / SQUARE;
+                far[square].unwrap_or_else(|| self.spot(point(v)))
+            })
+            .collect()
+    }
+
     /// The walls, the roof and the floor, worked out on the grid.
     fn carve(&self, painter: &Painter, parts: &mut Parts) {
         let (min, max) = self.bounds();
         let nx = ((max.x - min.x) / SPACING).ceil() as usize + 1;
         let nz = ((max.y - min.y) / SPACING).ceil() as usize + 1;
         let point = |v: usize| min + Vec2::new((v % nx) as f32, (v / nx) as f32) * SPACING;
-        let spots: Vec<Spot> = (0..nx * nz).map(|v| self.spot(point(v))).collect();
+        let spots = self.spots(nx, nz, point);
         let roofs: Vec<f32> = (0..nx * nz)
             .map(|v| {
                 let spot = &spots[v];

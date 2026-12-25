@@ -578,8 +578,15 @@ pub fn spawn_signs(
 }
 
 /// The tunnels of a track, as runs of segments of its centre line: the
-/// first point and how many segments.
-pub struct Tunnels(Vec<(usize, usize)>);
+/// first point and how many segments, and the boxes round every few of them,
+/// for most places to be told at once to be far from all.
+pub struct Tunnels(Vec<(usize, usize, Vec<Boxed>)>);
+
+/// The corners of a box.
+type Boxed = (Vec2, Vec2);
+
+/// How many segments of a tunnel each box is round (see [`Tunnels`]).
+const BOXED: usize = 24;
 
 impl Tunnels {
     pub fn new(track: &Track, scenery: &Scenery) -> Self {
@@ -590,7 +597,19 @@ impl Tunnels {
                 .iter()
                 .map(|&span| {
                     let indices = indices(track, span, lap);
-                    (indices[0], indices.len() - 1)
+                    let line = track.centerline();
+                    // (Each to the first point of the next.)
+                    let boxes = (0..indices.len().max(2) - 1)
+                        .step_by(BOXED)
+                        .map(|first| {
+                            (indices.iter().skip(first).take(BOXED + 1))
+                                .map(|&index| line[index])
+                                .fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(min, max), at| {
+                                    (min.min(at), max.max(at))
+                                })
+                        })
+                        .collect();
+                    (indices[0], indices.len() - 1, boxes)
                 })
                 .collect(),
         )
@@ -603,7 +622,13 @@ impl Tunnels {
     /// the tunnel, and the rock carries the road above (see
     /// [`tunnel_meshes`]).
     pub fn beneath(&self, track: &Track, point: Vec2, reach: f32) -> Option<Nearest> {
-        self.0.iter().find_map(|&(from, count)| {
+        self.0.iter().find_map(|&(from, count, ref boxes)| {
+            let near = boxes
+                .iter()
+                .any(|&(min, max)| point.distance_squared(point.clamp(min, max)) < reach * reach);
+            if !near {
+                return None;
+            }
             let road = track.nearest_among(point, from, count);
             if road.distance >= reach {
                 return None;

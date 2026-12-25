@@ -6,6 +6,8 @@
 //! Se calcula una vez al arrancar sobre una rejilla: fina cerca del circuito
 //! y cada vez más gruesa hacia el horizonte.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use bevy::{
     asset::RenderAssetUsages, camera::visibility::RenderLayers, mesh::Indices, prelude::*,
     render::render_resource::PrimitiveTopology,
@@ -1879,7 +1881,11 @@ fn site(
     }
 }
 
-/// `work` done over `items` on at most `threads` threads, a share of them
+/// How many shares of the work each thread has, on the average (see
+/// [`on_cores`]).
+const SHARES: usize = 8;
+
+/// `work` done over `items` on at most `threads` threads, some shares of them
 /// each, its results in order. On the web there are no threads: all on
 /// one.
 pub(super) fn on_cores<T: Sync, R: Send>(
@@ -1890,16 +1896,31 @@ pub(super) fn on_cores<T: Sync, R: Send>(
     if cfg!(target_arch = "wasm32") || threads <= 1 {
         return work(items);
     }
-    let chunk = items.len().div_ceil(threads).max(1);
+    // In many more shares than threads, each thread taking the next as it is
+    // done with one: some cost far more than others (the ground by the road
+    // than that far off), and all would wait for whoever had the worst.
+    let parts: Vec<&[T]> = items
+        .chunks(items.len().div_ceil(threads * SHARES).max(1))
+        .collect();
+    let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
-        let workers: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| scope.spawn(|| work(part)))
+        let workers: Vec<_> = (0..threads.min(parts.len()))
+            .map(|_| {
+                scope.spawn(|| {
+                    std::iter::from_fn(|| {
+                        let index = next.fetch_add(1, Ordering::Relaxed);
+                        parts.get(index).map(|part| (index, work(part)))
+                    })
+                    .collect::<Vec<_>>()
+                })
+            })
             .collect();
-        workers
+        let mut done: Vec<_> = workers
             .into_iter()
             .flat_map(|worker| worker.join().expect("el cálculo del terreno no falla"))
-            .collect()
+            .collect();
+        done.sort_unstable_by_key(|&(index, _)| index);
+        done.into_iter().flat_map(|(_, part)| part).collect()
     })
 }
 
@@ -2074,8 +2095,9 @@ impl<'a> Shaper<'a> {
     }
 
     /// El terreno sin la carretera: playa, fondo del mar y colinas.
-    fn natural(&self, point: Vec2) -> f32 {
-        let land = self.coast(point);
+    /// (`land` is how far from the water it is, see [`Self::coast`]: it takes
+    /// long to work out, and is needed more than once.)
+    fn natural(&self, point: Vec2, land: f32) -> f32 {
         let shore = SEA_LEVEL - 4.0 + 5.6 * smoothstep(-30.0, 25.0, land);
         let hills = self.scenery.hills
             * (fbm(point / 160.0, 4) - 0.4).max(0.0)
@@ -2145,9 +2167,10 @@ impl<'a> Shaper<'a> {
 
     /// The ground at `point` of the open pit round the water, if there is
     /// one, where it would otherwise be at `ground` (see [`pit_ground`]).
-    fn pit(&self, point: Vec2, ground: f32) -> f32 {
+    /// (`land`, as in [`Self::natural`].)
+    fn pit(&self, land: f32, ground: f32) -> f32 {
         match &self.scenery.pit {
-            Some(pit) => pit_ground(pit, self.coast(point), ground),
+            Some(pit) => pit_ground(pit, land, ground),
             None => ground,
         }
     }
@@ -2203,11 +2226,13 @@ impl<'a> Shaper<'a> {
             return self.arena(nearest);
         }
         let mountains = self.scenery.mountains.height(point);
+        let shore = self.coast(point);
+        let natural = self.natural(point, shore);
         let Some(nearest) = nearest else {
             let slopes = self.carved(point, self.slopes(point), 1.0);
-            let wild = self.natural(point) + slopes + self.rocks(point) + mountains;
+            let wild = natural + slopes + self.rocks(point) + mountains;
             let wild = self.terraced(point, wild, 1.0);
-            let wild = self.pit(point, wild);
+            let wild = self.pit(shore, wild);
             let height = self
                 .dams
                 .iter()
@@ -2224,10 +2249,6 @@ impl<'a> Shaper<'a> {
         // Under a rampart, well under its deck: the crest of its ridge.
         let under = under_rampart(self.scenery, self.lap, along);
         let road = track.height_beside(nearest) - track.jump_beside(nearest) - UNDER_ROAD - under;
-        let around_road = road.lerp(
-            road_height_field(&self.road_field, point),
-            smoothstep(FLAT, FLAT + 25.0, distance),
-        );
         let mut blend = smoothstep(FLAT + 10.0, FLAT + 170.0, distance);
         if under > 0.0 {
             // Its ridge falls away steeply, from just past its foot.
@@ -2239,10 +2260,20 @@ impl<'a> Shaper<'a> {
             // En una isla la costa está cerca: el terreno baja hasta el mar
             // en cuanto se pasan los muros. Inland, so it does to the rivers
             // and lakes.
-            let to_sea = smoothstep(35.0, 0.0, self.coast(point));
+            let to_sea = smoothstep(35.0, 0.0, shore);
             blend = blend.max(to_sea * smoothstep(FLAT, FLAT + 6.0, distance));
         }
-        let mut land = around_road.lerp(self.natural(point), blend);
+        // (Where it is not all of it natural: that field takes long.)
+        let mut land = if blend < 1.0 {
+            let away = smoothstep(FLAT, FLAT + 25.0, distance);
+            let around_road = match away {
+                0.0 => road,
+                _ => road.lerp(road_height_field(&self.road_field, point), away),
+            };
+            around_road.lerp(natural, blend)
+        } else {
+            natural
+        };
         // La roca sube a pico justo detrás de los muros. En los túneles,
         // algo más lejos: la rejilla del terreno es más gruesa que el hueco
         // entre la pared y la roca, y sus triángulos asomarían dentro.
@@ -2278,7 +2309,7 @@ impl<'a> Shaper<'a> {
                     .fold(0.0, f32::max);
             let from = FLAT + street + (4.0 + wide) * tunnel;
             let to = (FLAT + street + SLOPE_REACH).lerp(FLAT + 8.0 + wide, tunnel);
-            let side = road.lerp(self.natural(point) + slopes, smoothstep(from, to, distance));
+            let side = road.lerp(natural + slopes, smoothstep(from, to, distance));
             land = land.lerp(side, smoothstep(0.0, 10.0, slopes));
         }
         let mut height = land + rock * rise + mountains;
@@ -2286,7 +2317,7 @@ impl<'a> Shaper<'a> {
         height = self.terraced(point, height, smoothstep(FLAT, FLAT + 8.0, distance));
         // An open pit round the water: its benches and the spoil round its
         // rim, cut away just past the road's verges.
-        let pitted = self.pit(point, height);
+        let pitted = self.pit(shore, height);
         height = height.lerp(pitted, smoothstep(FLAT, FLAT + 12.0, distance));
         // Bajo los puentes, el terreno sigue su forma natural (el mar de la
         // ría), siempre por debajo del tablero.
@@ -2294,8 +2325,8 @@ impl<'a> Shaper<'a> {
             !matches!(style, BridgeStyle::Rampart | BridgeStyle::Aloft)
         });
         if bridge > 0.0 {
-            let wild = self.natural(point) + self.slopes(point) + self.rocks(point) + mountains;
-            let wild = self.pit(point, wild);
+            let wild = natural + self.slopes(point) + self.rocks(point) + mountains;
+            let wild = self.pit(shore, wild);
             // Near the bridge, that is: further off, the ground as anywhere
             // else, so that cliffs may rise beside a long bridge over a
             // river (as statues either side of a causeway).

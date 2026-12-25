@@ -221,7 +221,7 @@ fn menu_distance(a: usize, b: usize, count: usize) -> usize {
 /// How far from the one chosen (in the tracks menu, either way) the
 /// circuits are prepared in the background, and how far they are kept: a
 /// little farther, so that going to and fro lets none go. Each takes from
-/// 50 to 400 MB.
+/// 25 to 250 MB of meshes.
 const PREPARED: usize = 3;
 const KEPT: usize = 4;
 
