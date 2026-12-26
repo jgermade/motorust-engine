@@ -326,6 +326,16 @@ impl Difficulty {
             Difficulty::VeryHard => 1.0,
         }
     }
+
+    /// How much a motocross rider is helped to land their tricks.
+    pub fn stunt_help(self) -> crate::bike::stunts::Help {
+        use crate::bike::stunts::Help;
+        match self {
+            Difficulty::Easy => Help::All,
+            Difficulty::Medium => Help::Some,
+            Difficulty::Hard | Difficulty::VeryHard => Help::None,
+        }
+    }
 }
 
 /// How much more a rival dares on very hard than on medium.

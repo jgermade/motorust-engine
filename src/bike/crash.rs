@@ -34,6 +34,7 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use bevy::prelude::*;
 
 use super::sinking::{self, Liquid, Sunk};
+use super::stunts::{Spin, Stunt};
 use super::{BikeState, GRAVITY, WallHit, footprint, move_toward, wall_contact};
 use crate::geometry::{approach, forward};
 use crate::track::{Surface, Track};
@@ -811,6 +812,7 @@ pub fn fall(state: &mut BikeState, knock: &mut Knock, hit: &Hit) -> CrashState {
     state.steer_direct = 0.0;
     state.accel = 0.0;
     state.chassis = Default::default();
+    drop_stunt(state);
     // A leaning bike goes down on the side it leans (a lowside); an upright
     // one, on the side it is pushed to.
     let pushed = hit.dv.dot(left);
@@ -876,6 +878,37 @@ pub fn fall(state: &mut BikeState, knock: &mut Knock, hit: &Hit) -> CrashState {
     }
 }
 
+/// The rider of a motocross bike falls landing half turned over, or off it
+/// in a trick (see [`stunts`]): the bike goes on as it was going, thrown up a
+/// little, and so do they.
+pub fn fall_landing(state: &mut BikeState, knock: &mut Knock) -> CrashState {
+    let before = forward(state.heading) * state.speed;
+    let hit = Hit {
+        before,
+        dv: -before.normalize_or_zero() * LANDING_JOLT,
+        dw: 0.0,
+        falls: true,
+    };
+    fall(state, knock, &hit)
+}
+
+/// The fallen bike is no longer in the air on purpose: as far as it was
+/// turned by what its rider did there, it is turned over or round.
+fn drop_stunt(state: &mut BikeState) {
+    let stunt = state.stunt;
+    match stunt.spin {
+        Some(Spin::Back) => state.pitch += stunt.turned,
+        Some(Spin::Front) => state.pitch -= stunt.turned,
+        Some(Spin::Round) => state.heading += stunt.side * stunt.turned,
+        None => {}
+    }
+    state.lean += stunt.lay;
+    state.stunt = Stunt {
+        last: stunt.last,
+        ..default()
+    };
+}
+
 /// The rider goes down off a loop: bike and rider leave the running surface
 /// with `velocity` (x, up, z) and fall to the road below. Upside down, the
 /// rider falls head first, facing the way they were going.
@@ -897,6 +930,7 @@ pub fn fall_off(
     state.steer_direct = 0.0;
     state.accel = 0.0;
     state.chassis = Default::default();
+    drop_stunt(state);
     state.pitch = crate::geometry::wrap_angle(state.pitch);
     state.grounded = false;
     state.climb = velocity.y;
@@ -928,6 +962,10 @@ pub fn fall_off(
         liquid: Liquid::default(),
     }
 }
+
+/// How hard landing badly stops the bike under its rider (m/s): enough to be
+/// thrown off it, not to flip it.
+const LANDING_JOLT: f32 = 4.0;
 
 /// Whether hitting a wall like this brings the rider down: only going into
 /// it faster than [`WALL_FALL`] (`tolerance` times it: see [`Body`]).

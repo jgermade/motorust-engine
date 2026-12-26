@@ -15,6 +15,7 @@ pub mod live_controls;
 mod loop_ride;
 pub mod model;
 pub mod sinking;
+pub mod stunts;
 mod wake;
 pub mod wheelie_halo;
 
@@ -231,6 +232,11 @@ const POWER_SLIDE_SPEEDS: (f32, f32) = (6.0, 14.0);
 /// the steering over, its rear swings out up to this angle (rad), and back
 /// in line as it is let go, or as it lands.
 pub const WHIP_ANGLE: f32 = 0.6;
+/// How much of that the steering alone whips it.
+const STYLE_WHIP: f32 = 0.3;
+/// What it turns over about in the air (see [`stunts`]): the middle of bike
+/// and rider, over the road under it (m).
+const STUNT_MIDDLE: Vec3 = Vec3::new(0.0, 0.95, 0.0);
 /// How fast it slides or whips, and comes back (1/s).
 const SLIDE_RATE: f32 = 6.0;
 /// Landing well drives a motocross bike on: after this long in the air (s),
@@ -485,6 +491,9 @@ pub struct BikeInput {
     /// How the lean shown follows `lean`, from the curves of the keys or
     /// the stick steering.
     pub look: curves::LeanLook,
+    /// How much its own control asks for a trick in the air, on a motocross
+    /// bike (0 to 1; the `nitro`'s, for a turn: see [`stunts`]).
+    pub trick: f32,
     /// What the player's hands do, before anything is made of it.
     pub hands: Hands,
 }
@@ -576,6 +585,8 @@ pub struct BikeState {
     /// How long the wheelie, or the drift, has been held (s); let go,
     /// how long since, below nought.
     pub pulled: f32,
+    /// What the rider of a motocross bike does in the air.
+    pub stunt: stunts::Stunt,
 }
 
 impl BikeState {
@@ -618,6 +629,7 @@ impl BikeState {
             nitro: 0.0,
             burning: false,
             pulled: 0.0,
+            stunt: stunts::Stunt::default(),
         }
     }
 
@@ -774,6 +786,9 @@ pub struct BikeTuning {
     pub fall_gravity: f32,
     /// How much of its turning a bike has in the air (0 to 1).
     pub air_steering: f32,
+    /// How much the riders are helped to land their tricks, as the race's
+    /// difficulty says (see [`stunts`]).
+    pub stunt_help: stunts::Help,
 }
 
 impl Default for BikeTuning {
@@ -801,6 +816,7 @@ impl Default for BikeTuning {
             rise_gravity: RISE_GRAVITY,
             fall_gravity: FALL_GRAVITY,
             air_steering: AIR_STEERING,
+            stunt_help: stunts::Help::None,
         }
     }
 }
@@ -967,6 +983,10 @@ fn follow_gears(settings: Res<Settings>, mut tuning: ResMut<BikeTuning>) {
     if tuning.gears != settings.gears {
         tuning.gears = settings.gears;
     }
+    let help = settings.difficulty.stunt_help();
+    if tuning.stunt_help != help {
+        tuning.stunt_help = help;
+    }
 }
 
 /// The bikes are what the circuit chosen says they are: they hover, are
@@ -983,6 +1003,7 @@ fn follow_circuit(
     if tuning.machines() != circuit.machines() {
         *tuning = BikeTuning {
             gears: tuning.gears,
+            stunt_help: tuning.stunt_help,
             ..BikeTuning::on(circuit)
         };
     }
@@ -1203,8 +1224,10 @@ pub fn step(
             * smoothstep(POWER_SLIDE_SPEEDS.0, POWER_SLIDE_SPEEDS.1, speed)
             * smoothstep(POWER_SLIDE_STEER.0, POWER_SLIDE_STEER.1, steer.abs()).copysign(steer)
     } else if tuning.motocross {
-        // ...and in the air it is whipped out.
-        WHIP_ANGLE * input.wheelie.clamp(0.0, 1.0) * steer
+        // ...and in the air it is whipped out: a little by the steering
+        // alone, all it can with a trick to that side.
+        let asked = STYLE_WHIP.max(input.trick.clamp(0.0, 1.0));
+        WHIP_ANGLE * asked * smoothstep(0.1, 0.8, steer.abs()).copysign(steer)
     } else {
         0.0
     };
@@ -1338,7 +1361,9 @@ pub fn step(
     let chassis = state.chassis.step(
         &Forces {
             // A hover bike has no wheel to lift: it drifts instead.
-            pull: if tuning.hover {
+            // Nor does a motocross one lift its nose in the air: what lifts
+            // it on the ground is a trick there (see [`stunts`]).
+            pull: if tuning.hover || (tuning.motocross && !state.grounded) {
                 0.0
             } else {
                 input.wheelie.clamp(0.0, 1.0)
@@ -1380,6 +1405,7 @@ pub fn step(
         } else {
             state.pulled.min(0.0) - dt
         },
+        stunt: state.stunt.step(state, input, tuning, dt),
         pitch: approach(state.pitch, target_pitch, PITCH_RESPONSE, dt),
         accel,
         chassis,
@@ -1448,9 +1474,18 @@ pub fn settle(
         state.elevation = ground_height;
         state.climb = road_climb;
         state.grounded = true;
-        // On the way down past a jump, it drives a motocross bike on.
-        if tuning.motocross && state.air > LANDING_AIR && ground.grade < LANDING_GRADE {
-            state.boost = state.boost.max(LANDING_BOOST);
+        let (landing, style) = state.stunt.land(tuning.stunt_help);
+        // On the way down past a jump, it drives a motocross bike on; and
+        // what its rider did in the air, for as long as it was worth.
+        if tuning.motocross && landing == stunts::Landing::Clean {
+            if state.air > LANDING_AIR && ground.grade < LANDING_GRADE {
+                state.boost = state.boost.max(LANDING_BOOST);
+            }
+            if style > 0.0 {
+                state.boost = state.boost.max(0.0) + style;
+            }
+        } else if landing == stunts::Landing::Bad {
+            state.speed *= stunts::BAD_LANDING;
         }
         state.air = 0.0;
     }
@@ -1504,6 +1539,10 @@ pub fn advance_hitting_walls(
     let wall = hit_walls(&mut next, track);
     let ground_height = track.road_height_at(next.position, next.elevation);
     settle(&mut next, &ground, ground_height, tuning, dt);
+    if tuning.motocross && state.grounded && !next.grounded {
+        let flight = stunts::foresee(&next, track, tuning);
+        next.stunt.take_off(flight);
+    }
     loop_ride::enter(&mut next, track);
     (next, wall)
 }
@@ -2101,6 +2140,7 @@ fn read_controller_binding(
                 steer_direct: keys.steer,
                 wheelie,
                 nitro,
+                trick: wheelie,
                 pivot_slowing: keys.pivot_slowing,
                 lean: keys.lean,
                 // The front's extra grip braking is the curves' handling's.
@@ -2156,6 +2196,7 @@ fn read_controller_binding(
                 steer_direct: keys.steer,
                 wheelie,
                 nitro,
+                trick: wheelie,
                 pivot_slowing: keys.pivot_slowing,
                 lean: keys.lean,
                 // The front's extra grip braking is the curves' handling's.
@@ -2220,6 +2261,7 @@ fn read_controller_binding(
                     steer_direct: (keys.steer + stick.direct).clamp(-1.0, 1.0),
                     wheelie,
                     nitro,
+                    trick: wheelie,
                     pivot_slowing: keys.pivot_slowing,
                     lean: keys.lean.or(stick.lean),
                     plain_grip: keys.lean.is_none() && stick.lean.is_none(),
@@ -2428,6 +2470,7 @@ fn read_player_input(
             steer_direct: (keys.steer + stick.direct).clamp(-1.0, 1.0),
             wheelie: pulled(wheelie, nitro, tuning.hover),
             nitro,
+            trick: wheelie,
             pivot_slowing: keys.pivot_slowing,
             lean: keys.lean.or(stick.lean),
             // The front's extra grip braking is the curves' handling's: in
@@ -2975,7 +3018,17 @@ fn simulate_bikes(
         }
         if !crash.is_down() {
             let wall;
+            let landed = state.stunt.last.count;
             (*state, wall) = advance_hitting_walls(&state, input, &track, &tuning, dt);
+            // Landed the wrong way up, or off the bike.
+            if state.stunt.last.count != landed && state.stunt.last.landing == stunts::Landing::Fall
+            {
+                *crash = crash::fall_landing(&mut state, &mut knock);
+                if let Some(mut impact) = impact {
+                    impact.record(1.0, true);
+                }
+                continue;
+            }
             if let Some(hit) = wall {
                 // A player (who feels the hits) rides more of it out on an
                 // easier race.
@@ -3263,8 +3316,10 @@ fn interpolate_bikes(
             let lean = lean * (1.0 - upright);
             // Drifting, a hover bike's nose is swung into the bend.
             let drift = previous.0.drift.lerp(state.drift, alpha);
-            transform.rotation = Quat::from_rotation_y(drift) * Quat::from_rotation_z(lean);
-            transform.translation = Vec3::ZERO;
+            // A motocross bike turns over in the air about its middle.
+            let stunt = previous.0.stunt.rotation_towards(&state.stunt, alpha);
+            transform.rotation = Quat::from_rotation_y(drift) * stunt * Quat::from_rotation_z(lean);
+            transform.translation = STUNT_MIDDLE - stunt * STUNT_MIDDLE;
             // Down over the water it sinks, tail first. (Its own transform
             // stays where it was: the camera goes with it.)
             if let Some(crash) = crash.filter(|crash| crash.is_down()) {
@@ -4713,9 +4768,9 @@ pub mod tests {
             grounded: false,
             ..parked()
         };
-        let ride = |mut state: BikeState, wheelie: f32, tuning: &BikeTuning| {
+        let ride = |mut state: BikeState, trick: f32, tuning: &BikeTuning| {
             let input = BikeInput {
-                wheelie,
+                trick,
                 steer: 1.0,
                 ..full_throttle()
             };
@@ -4726,7 +4781,9 @@ pub mod tests {
         };
         let whipped = ride(flying, 1.0, &tuning);
         assert!(whipped.drift > 0.8 * WHIP_ANGLE, "{}", whipped.drift);
-        assert!(ride(flying, 0.0, &tuning).drift.abs() < 1e-3);
+        // The steering alone whips it a little.
+        let steered = ride(flying, 0.0, &tuning).drift;
+        assert!((0.1 * WHIP_ANGLE..0.5 * WHIP_ANGLE).contains(&steered));
         assert_eq!(ride(flying, 1.0, &BikeTuning::default()).drift, 0.0);
         // Down again, it comes back in line, but for the slide of the bend.
         let landed = ride(

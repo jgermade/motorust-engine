@@ -30,6 +30,7 @@ use crate::bike::crash::CrashState;
 use crate::bike::curves::KeyboardMode;
 use crate::bike::hands::StickMode;
 use crate::bike::live_controls::LiveControls;
+use crate::bike::stunts::{Done, Landed};
 use crate::bike::{
     Autopilot, BikeInput, BikeState, BikeTuning, CollisionImpact, Hands, LocalPlayer, Player, Race,
     Retired, Rider,
@@ -131,6 +132,8 @@ pub struct Moment {
     pub down: bool,
     /// A hit just now, and how hard (0 to 1).
     pub hit: Option<f32>,
+    /// The last flight with a trick in it.
+    pub tricks: Landed,
 }
 
 /// What a bend is steered with.
@@ -225,6 +228,11 @@ pub enum Event {
         secs: f32,
         slowest: f32,
     },
+    /// A flight with a trick in it, landed.
+    Trick {
+        along: f32,
+        landed: Landed,
+    },
     Lap(Tally),
 }
 
@@ -309,6 +317,24 @@ impl fmt::Display for Event {
                 f,
                 "slow from={from:.0} to={to:.0} secs={secs:.2} min={slowest:.1}"
             ),
+            Self::Trick { along, landed } => {
+                let Done {
+                    back,
+                    front,
+                    round,
+                    stretch,
+                    heel_click,
+                    leg_over,
+                    whip,
+                } = landed.done;
+                write!(
+                    f,
+                    "trick along={along:.0} landing={:?} boost={:.2} back={back} front={front} \
+                     round={round} stretch={stretch} heel_click={heel_click} \
+                     leg_over={leg_over} whip={whip}",
+                    landed.landing, landed.boost
+                )
+            }
             Self::Lap(tally) => write!(f, "lap {tally}"),
         }
     }
@@ -606,6 +632,13 @@ impl Ride {
         }
         self.landed = if m.grounded { self.landed + dt } else { 0.0 };
 
+        if m.tricks.count != was.tricks.count {
+            events.push(Event::Trick {
+                along: m.along,
+                landed: m.tricks,
+            });
+        }
+
         // Going down ends whatever was going on, unwritten.
         if m.down {
             (self.bend, self.flight, self.off, self.slow) = (None, None, None, None);
@@ -743,6 +776,7 @@ fn moment(state: &BikeState, input: &BikeInput, track: &Track, tuning: &BikeTuni
         rough: track.surface_beside(&nearest).is_rough(),
         down: false,
         hit: None,
+        tricks: state.stunt.last,
     }
 }
 

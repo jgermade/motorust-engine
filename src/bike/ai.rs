@@ -636,6 +636,16 @@ pub fn decide(
         .iter()
         .any(|&point| !matches!(point, Waypoint::Road(0, _)));
 
+    // In the air off a big jump, a motocross bike's rider shows off.
+    if let Some(shown) = shows_off(rival, state, tuning) {
+        return BikeInput {
+            throttle: 1.0,
+            steer: shown.steer.unwrap_or(steer),
+            plain_grip: true,
+            ..shown.input
+        };
+    }
+
     BikeInput {
         throttle: ((gas_to - speed) / 2.0).clamp(0.0, 1.0),
         brake: ((speed - brake_to - 1.0) / 3.0).clamp(eases, 1.0),
@@ -654,6 +664,7 @@ pub fn decide(
         } else {
             0.0
         },
+        trick: 0.0,
         pivot_slowing: 0.0,
         lean: None,
         // Its steering does not reckon with the front's extra grip braking.
@@ -696,6 +707,70 @@ const WHEELIE_FADES: f32 = 3.0;
 /// How long it rides on both wheels between one and the next (s), and up to
 /// how much longer, each rival its own.
 const WHEELIE_RESTS: (f32, f32) = (4.0, 6.0);
+
+/// A rival's tricks (see [`super::stunts`]): how long a flight they do one
+/// in (s), and turn over in; what share of those flights; how long into it
+/// they begin, and how long before its end they are done with it (s).
+const TRICK_FLIGHT: f32 = 1.25;
+const SPIN_FLIGHT: f32 = 1.7;
+const TRICK_CHANCE: f32 = 0.6;
+const TRICK_BEGINS: f32 = 0.12;
+const TRICK_ENDS: f32 = 0.55;
+
+/// What a rival in a trick does with its controls.
+struct ShowsOff {
+    input: BikeInput,
+    /// Where it steers, if it is part of it.
+    steer: Option<f32>,
+}
+
+/// What a rival in the air does to show off, if it does: which trick, or
+/// which turn, is by its flight and its own ways, the same all along it.
+fn shows_off(rival: &Rival, state: &BikeState, tuning: &BikeTuning) -> Option<ShowsOff> {
+    use super::stunts::Spin;
+    let stunt = &state.stunt;
+    if !tuning.motocross || state.grounded || stunt.flight < TRICK_FLIGHT {
+        return None;
+    }
+    let dice = |salt: f32| {
+        let mixed = (stunt.flight * 91.7 + rival.lane * 3.1 + rival.skill * 57.0 + salt).sin();
+        (mixed * 43_758.547).rem_euclid(1.0)
+    };
+    if dice(0.0) > TRICK_CHANCE {
+        return None;
+    }
+    let (begun, left) = (state.air > TRICK_BEGINS, stunt.flight - state.air);
+    // As it begins, what says which one.
+    let choosing = state.air < TRICK_BEGINS + 0.05;
+    let side = if dice(1.0) < 0.5 { -0.6 } else { 0.6 };
+    let kind = dice(2.0);
+    let mut input = BikeInput::default();
+    let mut steer = None;
+    if stunt.flight > SPIN_FLIGHT && kind < 0.45 {
+        // Over, or round: once, let go on the way.
+        let spin = match kind {
+            _ if kind < 0.27 => Spin::Back,
+            _ if kind < 0.35 => Spin::Front,
+            _ => Spin::Round,
+        };
+        let going = begun && stunt.turned < 0.6 * std::f32::consts::TAU;
+        input.nitro = if going { 1.0 } else { 0.0 };
+        match spin {
+            Spin::Front if choosing => input.brake = 1.0,
+            Spin::Round if choosing => steer = Some(side),
+            _ => {}
+        }
+    } else {
+        let held = begun && left > TRICK_ENDS;
+        input.trick = if held { 1.0 } else { 0.0 };
+        if choosing && kind > 0.8 {
+            input.brake = 1.0;
+        } else if choosing && kind > 0.62 {
+            steer = Some(side);
+        }
+    }
+    Some(ShowsOff { input, steer })
+}
 
 /// How long a rival holds a wheelie (s).
 fn wheelie_time(rival: &Rival) -> f32 {
@@ -1930,17 +2005,16 @@ pub mod tests {
             let (mut flights, mut air) = (0, 0usize);
             let name = circuit.name;
             // On a motocross track they are what it is about: higher (m)
-            // and longer (s), though not for ever.
+            // and longer (s), the great ones for turning over in the air,
+            // though not for ever.
             // (And bikes that hover, three times as fast, over those of a
             // lap that has them, off the lip of a frozen fall into the sea.)
             let leaping = circuit.hover && !circuit.layout.jumps.is_empty();
             // (Off a ledge, its height and what they climb over it.)
             let ledges = circuit.layout.jumps.iter().filter(|jump| jump.ledge > 0.0);
-            let ledge = ledges.map(|jump| jump.height + 2.0).fold(5.5, f32::max);
+            let ledge = ledges.map(|jump| jump.height + 2.0).fold(9.0, f32::max);
             let (highest, longest) = match (circuit.motocross, leaping) {
-                // (Off one, a mountain's brink, longer too.)
-                (true, _) if ledge > 6.0 => (ledge, 2.1),
-                (true, _) => (ledge, 1.7),
+                (true, _) => (ledge, 2.7),
                 (_, true) => (21.0, 2.9),
                 _ if stepped.contains(&name) => (3.5, 1.35),
                 _ => (1.4, 0.75),

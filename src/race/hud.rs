@@ -7,6 +7,7 @@
 
 use bevy::prelude::*;
 
+use super::style::Style;
 use super::{Mode, Outcome, Progress, Rules, Standing, Watching};
 use crate::bike::{LocalPlayer, Player, Race, Retired, Rider, Roster};
 use crate::geometry::smoothstep;
@@ -57,6 +58,8 @@ const ORANGE: Color = Color::srgb(1.0, 0.5, 0.12);
 /// Where the line of the notices in the middle starts, down the player's
 /// half of the screen (or all of it), in percent.
 const NOTICE_TOP: f32 = 30.0;
+/// And of the tricks a motocross player has landed.
+const TRICKS_TOP: f32 = 20.0;
 /// Where the middle of the false start notice's letters goes instead, down
 /// the player's half (or all of it), in percent: between the start lights
 /// (their bottom about 22.6 % down the screen) and the top of the start's
@@ -435,6 +438,22 @@ fn spawn_race_info(
                         offset: Vec2::splat(3.0),
                         color: Color::srgba(0.0, 0.0, 0.0, 0.7),
                     },
+                ));
+                // Under them, the tricks landed.
+                let size = if players == 1 { 30.0 } else { 22.0 };
+                half.spawn(Node {
+                    position_type: PositionType::Absolute,
+                    top: percent(TRICKS_TOP),
+                    width: percent(100),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                })
+                .with_child((
+                    Style::of(player, size),
+                    Text::new(""),
+                    text(size),
+                    TextLayout::justify(Justify::Center),
+                    TextShadow::default(),
                 ));
             });
     }
