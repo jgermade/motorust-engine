@@ -3170,6 +3170,15 @@ pub mod tests {
                         };
                         assert_eq!(wall, Some(style), "{}", circuit.name);
                     }
+                    // Laid over part of another bridge, which goes on with
+                    // its walls: only the ground under it is left alone.
+                    BridgeStyle::Aloft
+                        if scenery.bridges.iter().any(|other| {
+                            other.style != BridgeStyle::Aloft && other.span.contains(middle, lap)
+                        }) =>
+                    {
+                        assert!(wall.is_some(), "{}", circuit.name)
+                    }
                     BridgeStyle::Tube
                     | BridgeStyle::Water
                     | BridgeStyle::Rampart
