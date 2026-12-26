@@ -70,6 +70,7 @@ const OVER_BLEND: f32 = 20.0;
 const OVER_REACH: f32 = 120.0;
 /// The floor beside the roads, above the ground (m): under the asphalt.
 const FLOOR_LIFT: f32 = 0.02;
+const UNDER_THE_ROAD: f32 = 0.12;
 /// The lanterns in the halls: on a post by a wall every this many points of
 /// each road's centre line, from one side to the other, hanging this high
 /// (m), with light that falls off over this far (m).
@@ -104,6 +105,10 @@ const PLANK_TILE: f32 = 4.0;
 /// The planks laid on the branches, above their asphalt (m), where it is
 /// clear of the lap's.
 const PLANK_LIFT: f32 = 0.035;
+/// The light that comes through the walls of a cave in a glacier.
+const ICE_GLOW: LinearRgba = LinearRgba::rgb(0.03, 0.11, 0.24);
+/// How much the lava running through a tube of basalt lights its rock.
+const LAVA_GLOW: LinearRgba = LinearRgba::rgb(0.015, 0.004, 0.0015);
 /// Masonry's blocks repeat every this many metres.
 const MASONRY_TILE: f32 = 5.0;
 /// Where a hall is wider than the road, the low walls either side of it:
@@ -149,9 +154,9 @@ pub fn cavern_pieces(
 #[derive(Default)]
 struct Parts {
     /// The walls and the roof, by stone (see [`Stone::index`]).
-    rock: [MeshBuilder; 6],
+    rock: [MeshBuilder; Stone::ALL.len()],
     /// The floor beside the roads, by stone.
-    floor: [MeshBuilder; 6],
+    floor: [MeshBuilder; Stone::ALL.len()],
     /// The outside of the rock.
     outside: MeshBuilder,
     /// Timber: sets, posts, frames, and the planks that line walls and
@@ -185,10 +190,24 @@ impl Parts {
                 self.outside,
                 // The rock of the land round it: a desert's red, or granite.
                 match soil {
-                    Soil::Granite => StandardMaterial {
+                    Soil::Granite | Soil::Isles | Soil::Seabed => StandardMaterial {
                         base_color: Color::srgb(0.8, 0.8, 0.82),
                         base_color_texture: Some(textures.granite.clone()),
                         perceptual_roughness: 0.9,
+                        ..default()
+                    },
+                    // A glacier's: ice, under the snow.
+                    Soil::Ice => StandardMaterial {
+                        base_color: Color::srgb(0.78, 0.88, 0.97),
+                        base_color_texture: Some(textures.granite.clone()),
+                        perceptual_roughness: 0.6,
+                        ..default()
+                    },
+                    // A volcano's: dark, under the ash.
+                    Soil::Basalt => StandardMaterial {
+                        base_color: Color::srgb(0.36, 0.34, 0.35),
+                        base_color_texture: Some(textures.granite.clone()),
+                        perceptual_roughness: 0.85,
                         ..default()
                     },
                     _ => StandardMaterial {
@@ -245,13 +264,15 @@ impl Parts {
 }
 
 impl Stone {
-    const ALL: [Stone; 6] = [
+    const ALL: [Stone; 8] = [
         Stone::Timbered,
         Stone::Sandstone,
         Stone::Slate,
         Stone::Clay,
         Stone::Masonry,
         Stone::Cave,
+        Stone::Ice,
+        Stone::Basalt,
     ];
 
     fn index(self) -> usize {
@@ -262,6 +283,8 @@ impl Stone {
             Stone::Clay => 3,
             Stone::Masonry => 4,
             Stone::Cave => 5,
+            Stone::Ice => 6,
+            Stone::Basalt => 7,
         }
     }
 
@@ -306,12 +329,22 @@ fn rock_material(stone: Stone, textures: &WorldTextures) -> StandardMaterial {
         // Dressed grey blocks; and grey granite, as the mountain's.
         Stone::Masonry => (Color::srgb(0.82, 0.82, 0.86), &textures.wall, 0.9),
         Stone::Cave => (Color::srgb(0.9, 0.9, 0.94), &textures.granite, 0.9),
+        Stone::Ice => (Color::srgb(0.66, 0.84, 1.0), &textures.granite, 0.38),
+        Stone::Basalt => (Color::srgb(0.46, 0.41, 0.41), &textures.granite, 0.7),
+    };
+    // Through a glacier's ice the daylight comes, dim and blue; on a lava
+    // tube's rock, the glow of the lava.
+    let through = match stone {
+        Stone::Ice => ICE_GLOW,
+        Stone::Basalt => LAVA_GLOW,
+        _ => LinearRgba::BLACK,
     };
     StandardMaterial {
         base_color: base,
         base_color_texture: Some(texture.clone()),
+        emissive: through,
         perceptual_roughness: roughness,
-        reflectance: 0.1,
+        reflectance: if stone == Stone::Ice { 0.45 } else { 0.1 },
         ..default()
     }
 }
@@ -353,6 +386,8 @@ fn floor_material(stone: Stone, textures: &WorldTextures) -> StandardMaterial {
         // Flagstones; and grey grit.
         Stone::Masonry => (Color::srgb(0.5, 0.5, 0.54), &textures.wall),
         Stone::Cave => (Color::srgb(0.42, 0.42, 0.45), &textures.granite),
+        Stone::Ice => (Color::srgb(0.7, 0.85, 0.96), &textures.granite),
+        Stone::Basalt => (Color::srgb(0.24, 0.22, 0.22), &textures.granite),
     };
     StandardMaterial {
         base_color: base,
@@ -683,7 +718,7 @@ impl<'a> Cave<'a> {
             let along = index as f32 * step;
             if matches!(
                 self.stone(track.centerline()[index], along),
-                Stone::Masonry | Stone::Cave
+                Stone::Masonry | Stone::Cave | Stone::Ice | Stone::Basalt
             ) {
                 continue;
             }
@@ -721,7 +756,10 @@ impl<'a> Cave<'a> {
                     continue;
                 }
                 // Dwarves' lamps stand on posts of iron.
-                let iron = matches!(self.stone(ground, along), Stone::Masonry | Stone::Cave);
+                let iron = matches!(
+                    self.stone(ground, along),
+                    Stone::Masonry | Stone::Cave | Stone::Ice | Stone::Basalt
+                );
                 let inward = -spot.out;
                 let at = |reach: f32, height: f32| {
                     let ground = foot + inward * reach;
@@ -770,13 +808,42 @@ impl<'a> Cave<'a> {
         lanterns
     }
 
+    /// The spot at each `point` of a grid of `nx` by `nz` of them,
+    /// [`SPACING`] apart. Most are nowhere near the excavation: a square of
+    /// them all well outside it has the spot of its middle.
+    fn spots(&self, nx: usize, nz: usize, point: impl Fn(usize) -> Vec2) -> Vec<Spot> {
+        const SQUARE: usize = 16;
+        let wall = std::iter::once(self.track)
+            .chain(self.branches.iter().map(|&road| self.track.road(road)))
+            .flat_map(|road| (0..road.sample_count()).map(|index| road.wall_at(index)))
+            .fold(0.0, f32::max);
+        let hall = self.halls.iter().map(|hall| hall.width).fold(0.0, f32::max);
+        // (And clear of the squares beside it, whose edge crosses into it.)
+        let clear = wall + hall + (SQUARE as f32 + 3.0) * SPACING;
+        let far: Vec<Option<Spot>> = (0..nz.div_ceil(SQUARE) * nx.div_ceil(SQUARE))
+            .map(|square| {
+                let across = nx.div_ceil(SQUARE);
+                let (i, j) = (square % across, square / across);
+                let middle = |k: usize, n: usize| (k * SQUARE + SQUARE / 2).min(n - 1);
+                let at = point(middle(j, nz) * nx + middle(i, nx));
+                (self.nearest(at).distance > clear).then(|| self.spot(at))
+            })
+            .collect();
+        (0..nx * nz)
+            .map(|v| {
+                let square = (v / nx / SQUARE) * nx.div_ceil(SQUARE) + v % nx / SQUARE;
+                far[square].unwrap_or_else(|| self.spot(point(v)))
+            })
+            .collect()
+    }
+
     /// The walls, the roof and the floor, worked out on the grid.
     fn carve(&self, painter: &Painter, parts: &mut Parts) {
         let (min, max) = self.bounds();
         let nx = ((max.x - min.x) / SPACING).ceil() as usize + 1;
         let nz = ((max.y - min.y) / SPACING).ceil() as usize + 1;
         let point = |v: usize| min + Vec2::new((v % nx) as f32, (v / nx) as f32) * SPACING;
-        let spots: Vec<Spot> = (0..nx * nz).map(|v| self.spot(point(v))).collect();
+        let spots = self.spots(nx, nz, point);
         let roofs: Vec<f32> = (0..nx * nz)
             .map(|v| {
                 let spot = &spots[v];
@@ -856,7 +923,13 @@ impl<'a> Cave<'a> {
                         Corner::Grid(v) => {
                             let p = point(*v);
                             let floor = spots[*v].floor;
-                            (Vec3::new(p.x, floor + FLOOR_LIFT, p.y), floor)
+                            // (Well under the road itself, which on beaten
+                            // earth has ruts.)
+                            let lift = match spots[*v].walls < -1.0 {
+                                true => -UNDER_THE_ROAD,
+                                false => FLOOR_LIFT,
+                            };
+                            (Vec3::new(p.x, floor + lift, p.y), floor)
                         }
                         Corner::Edge(c) => (
                             Vec3::new(c.at.x, c.spot.floor + FLOOR_LIFT, c.at.y),
@@ -969,7 +1042,7 @@ impl<'a> Cave<'a> {
     /// their walls.
     fn bounds(&self) -> (Vec2, Vec2) {
         let wide = self.halls.iter().map(|hall| hall.width).fold(0.0, f32::max);
-        let reach = WALL_DISTANCE + wide + LEAN + 2.0 * SPACING;
+        let reach = self.track.wall().max(WALL_DISTANCE) + wide + LEAN + 2.0 * SPACING;
         let mut points: Vec<Vec2> = (0..=self.count)
             .map(|k| self.track.centerline()[(self.first + k) % self.track.sample_count()])
             .collect();
@@ -1500,13 +1573,7 @@ pub mod tests {
     pub fn with_great_halls(
         circuits: &'static crate::circuits::Circuits,
     ) -> (Track, &'static crate::world::scenery::Scenery) {
-        let circuit = circuits
-            .iter()
-            .find(|circuit| {
-                circuit.scenery.soil != crate::world::scenery::Soil::Mine
-                    && circuit.scenery.excavation().is_some()
-            })
-            .expect("a circuit has halls dug as a mine's");
+        let circuit = circuits.named("Fellowship Road");
         (Track::new(&circuit.layout), &circuit.scenery)
     }
 

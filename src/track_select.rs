@@ -5,7 +5,10 @@
 //! la leyenda de abajo ([`crate::legend`]).
 //!
 //! The card also says what is being played ([`crate::race::Mode`]) and the
-//! best of the track for it; in a race, up and down choose its laps.
+//! best of the track for it; in a race, up and down choose its laps. While
+//! the circuit chosen comes, a veil covers the view (see [`veil`]).
+
+mod veil;
 
 use bevy::prelude::*;
 
@@ -47,11 +50,14 @@ pub struct TrackSelectPlugin;
 
 impl Plugin for TrackSelectPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(OnEnter(GameState::Tracks), spawn_screen)
+        app.add_systems(OnEnter(GameState::Tracks), (spawn_screen, veil::hang))
+            .add_systems(OnExit(GameState::Tracks), veil::take_away)
             .add_systems(
                 Update,
                 (
-                    choose_track,
+                    // The veil drawn in the very frame of the choice, before
+                    // the circuit left goes.
+                    (choose_track, veil::draw).chain(),
                     show_track,
                     show_rules,
                     show_legend,

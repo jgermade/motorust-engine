@@ -14,6 +14,7 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bevy::{
     asset::RenderAssetUsages,
+    camera::visibility::RenderLayers,
     image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
     light::NotShadowCaster,
     mesh::Indices,
@@ -22,8 +23,10 @@ use bevy::{
     render::view::ColorGrading,
 };
 
+use super::aurora::hang_aurora;
 use super::generate_mipmaps;
-use super::realm::Realm;
+use super::hours::EarthHour;
+use super::realm::{EARTH_LAYER, MOON_LAYER, Realm};
 use super::scenery::SkyStyle;
 use crate::camera::CameraPlayer;
 use crate::circuits::{Circuits, CurrentCircuit};
@@ -62,6 +65,8 @@ const HAZE: (f32, f32) = (320.0, 6800.0);
 /// The haze of a Mediterranean summer: it begins nearer than on most days
 /// and thickens slowly, so the island's far side is already veiled.
 const MEDITERRANEAN_FOG: (f32, f32) = (300.0, 4200.0);
+/// The haze of a summer day inland: a little nearer than on most days.
+const TEMPERATE_FOG: (f32, f32) = (380.0, 4000.0);
 /// Indoors, the colour of the far walls of the room, and a faint haze down
 /// it: the room is a few hundred metres long.
 const INDOOR_HAZE: Color = Color::srgb(0.84, 0.8, 0.74);
@@ -146,6 +151,21 @@ impl Grade {
 }
 
 impl Palette {
+    /// How much light falls under this sky, all of it together: only to
+    /// compare one with another.
+    pub fn brightness(&self) -> f32 {
+        self.sunlight_strength + self.ambient_brightness / 2000.0
+    }
+
+    /// The colours of the sky overhead, over the horizon and at it, a little
+    /// darker than it is: for a sheet to be drawn over the view in.
+    pub fn veil(&self) -> [Color; 3] {
+        [self.zenith, self.above_horizon, self.horizon].map(|color| {
+            let color = color.to_linear() * 0.6;
+            color.with_alpha(1.0).into()
+        })
+    }
+
     pub fn of(style: SkyStyle) -> Self {
         match style {
             // The last hours of a clear autumn afternoon, as in Japan: the
@@ -195,6 +215,38 @@ impl Palette {
                 clouds: Color::WHITE,
                 fog: FOG,
                 grade: Grade::NONE,
+                glint: GLINT,
+                deep_water: None,
+            },
+            // A summer day inland, in temperate country, as photographs of
+            // motocross tracks in green hills show it (Unadilla's, Spring
+            // Creek's: their greens leaning to yellow, their skies pale):
+            // the day's sun, so that nothing that was lit falls in the
+            // shade, but warmer; the sky a soft blue, milky down to the
+            // horizon; and the picture graded as film is, less saturated,
+            // with a little more contrast, its highlights paler.
+            SkyStyle::Temperate => Self {
+                zenith: Color::srgb(0.3, 0.5, 0.78),
+                above_horizon: Color::srgb(0.58, 0.73, 0.9),
+                horizon: Color::srgb(0.82, 0.88, 0.93),
+                glow: 0.15,
+                glow_color: Color::srgb(1.0, 0.98, 0.92),
+                sun_azimuth: SUN_AZIMUTH,
+                sun_elevation: SUN_ELEVATION,
+                sun_disc: Color::srgb(1.0, 0.98, 0.94),
+                sunlight: Color::srgb(1.0, 0.93, 0.81),
+                sunlight_strength: 1.08,
+                ambient: Color::srgb(0.74, 0.82, 1.0),
+                ambient_brightness: 610.0,
+                clouds: Color::srgb(1.0, 0.99, 0.97),
+                fog: TEMPERATE_FOG,
+                grade: Grade {
+                    saturation: 0.8,
+                    contrast: 1.09,
+                    exposure: 0.07,
+                    warmth: 0.012,
+                    highlight_saturation: 0.75,
+                },
                 glint: GLINT,
                 deep_water: None,
             },
@@ -273,6 +325,37 @@ impl Palette {
                 glint: GLINT,
                 deep_water: None,
             },
+            // A clear day as the cartoons drawn on cels and shot on film have
+            // it: a clean blue overhead, cyan above the horizon and nearly
+            // white at it; the light a cream; the shade light, for it was
+            // painted as a second colour, not as the lack of light, and
+            // leaning to lilac; and the picture as an old print of it: a
+            // little faded, a little warm, its blacks never black.
+            SkyStyle::Cel => Self {
+                zenith: Color::srgb(0.2, 0.5, 0.82),
+                above_horizon: Color::srgb(0.47, 0.75, 0.92),
+                horizon: Color::srgb(0.8, 0.93, 0.95),
+                glow: 0.0,
+                glow_color: Color::WHITE,
+                sun_azimuth: SUN_AZIMUTH,
+                sun_elevation: SUN_ELEVATION,
+                sun_disc: Color::srgb(1.0, 0.99, 0.94),
+                sunlight: Color::srgb(1.0, 0.95, 0.84),
+                sunlight_strength: 1.0,
+                ambient: Color::srgb(0.8, 0.8, 1.0),
+                ambient_brightness: 950.0,
+                clouds: Color::srgb(1.0, 1.0, 0.98),
+                fog: FOG,
+                grade: Grade {
+                    saturation: 0.88,
+                    contrast: 0.98,
+                    exposure: 0.22,
+                    warmth: 0.003,
+                    highlight_saturation: 0.9,
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
             // The sun low in the west-north-west, in front on the start
             // straight: violet overhead, rose above the horizon and orange
             // at it, glowing towards the sun; warm, slanting light and
@@ -325,6 +408,37 @@ impl Palette {
                 glint: GLINT,
                 deep_water: None,
             },
+            // Daybreak at a launch site by the sea: the sun not twenty degrees
+            // up in the east, golden, raking across the hills; overhead a blue
+            // still deep, down through a pale one to a band of peach; the
+            // shade filled by all that sky, cool; mist in the valleys, one
+            // hill behind another; and the picture graded as film is, soft in
+            // its highlights, so that the greens are not vivid.
+            SkyStyle::Daybreak => Self {
+                zenith: Color::srgb(0.19, 0.34, 0.6),
+                above_horizon: Color::srgb(0.56, 0.66, 0.8),
+                horizon: Color::srgb(0.9, 0.79, 0.7),
+                glow: 0.7,
+                glow_color: Color::srgb(1.0, 0.86, 0.66),
+                sun_azimuth: 0.4 * std::f32::consts::PI,
+                sun_elevation: 0.33,
+                sun_disc: Color::srgb(1.0, 0.92, 0.76),
+                sunlight: Color::srgb(1.0, 0.82, 0.62),
+                sunlight_strength: 1.1,
+                ambient: Color::srgb(0.68, 0.77, 1.0),
+                ambient_brightness: 1150.0,
+                clouds: Color::srgb(1.0, 0.86, 0.78),
+                fog: (260.0, 4600.0),
+                grade: Grade {
+                    saturation: 0.74,
+                    contrast: 1.06,
+                    exposure: 0.22,
+                    warmth: 0.004,
+                    highlight_saturation: 0.75,
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
             // A clear night on the Earth: the space sky's black and its
             // stars, the Moon up where the light comes from, cold and
             // faint, and the shade filled enough to race by; a far haze of
@@ -354,35 +468,180 @@ impl Palette {
                 glint: GLINT,
                 deep_water: Some(Color::srgb(0.01, 0.03, 0.08)),
             },
-            // A great city's night under its haze: deep blue overhead, the
-            // haze low down lit violet and magenta by the city's signs, and
-            // near, so that the city's feet are lost in it; a dim light from
-            // high up, a cold fill, and the picture a little crushed and
-            // saturated, as a film of neon in the rain.
+            // A stadium's floodlights: no sun, but white light from all round
+            // its roof, taken as one from high overhead, a little to a side
+            // so that the jumps show their shape, and a lot of it filling the
+            // shade; over it a sky black to eyes used to the light, a dull
+            // glow of the city low down; hardly any haze, and the picture
+            // crisp.
+            SkyStyle::Floodlit => Self {
+                zenith: Color::srgb(0.008, 0.01, 0.03),
+                above_horizon: Color::srgb(0.02, 0.025, 0.055),
+                horizon: Color::srgb(0.06, 0.06, 0.09),
+                glow: 0.0,
+                glow_color: Color::srgb(0.4, 0.5, 0.8),
+                sun_azimuth: 0.62 * std::f32::consts::PI,
+                sun_elevation: 0.95,
+                sun_disc: Color::NONE,
+                sunlight: Color::srgb(0.95, 0.97, 1.0),
+                sunlight_strength: 0.75,
+                ambient: Color::srgb(0.8, 0.87, 1.0),
+                ambient_brightness: 620.0,
+                clouds: Color::srgba(0.5, 0.5, 0.6, 0.0),
+                fog: (320.0, 2600.0),
+                grade: Grade {
+                    saturation: 1.0,
+                    contrast: 1.12,
+                    exposure: 0.1,
+                    warmth: -0.002,
+                    highlight_saturation: 0.9,
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
+            // The polar winter's twilight: deep blue overhead, lighter and
+            // then lilac down to the horizon, the first stars out; the
+            // light the Moon's and the sky's, cold, and plenty of it, as
+            // the snow throws it back; and a thin haze over the ice.
+            SkyStyle::Polar => Self {
+                zenith: Color::srgb(0.05, 0.1, 0.24),
+                above_horizon: Color::srgb(0.2, 0.31, 0.5),
+                horizon: Color::srgb(0.62, 0.63, 0.75),
+                glow: 0.25,
+                glow_color: Color::srgb(0.8, 0.84, 0.96),
+                sun_azimuth: MOON_AZIMUTH,
+                sun_elevation: BODY_ELEVATION,
+                sun_disc: Color::WHITE,
+                sunlight: Color::srgb(0.96, 0.95, 1.0),
+                sunlight_strength: 0.66,
+                ambient: Color::srgb(0.72, 0.8, 1.0),
+                ambient_brightness: 850.0,
+                clouds: Color::srgba(0.6, 0.62, 0.8, 0.0),
+                fog: (500.0, 4400.0),
+                grade: Grade {
+                    saturation: 0.86,
+                    contrast: 1.1,
+                    exposure: 0.1,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: Some(Color::srgb(0.02, 0.07, 0.13)),
+            },
+            // Inside a volcano by night: black smoke overhead, lit a dull
+            // red from below towards the horizon; the light the glow the
+            // smoke throws back, from high up and warm, and more of it
+            // filling the shade, as it comes from all round; the smoke
+            // closing in half a kilometre off.
+            SkyStyle::Volcano => Self {
+                zenith: Color::srgb(0.035, 0.03, 0.036),
+                above_horizon: Color::srgb(0.115, 0.066, 0.06),
+                horizon: Color::srgb(0.25, 0.115, 0.08),
+                glow: 0.0,
+                glow_color: Color::srgb(0.9, 0.4, 0.15),
+                sun_azimuth: 0.3 * std::f32::consts::PI,
+                sun_elevation: 1.0,
+                sun_disc: Color::NONE,
+                sunlight: Color::srgb(1.0, 0.92, 0.85),
+                sunlight_strength: 0.4,
+                ambient: Color::srgb(1.0, 0.88, 0.83),
+                ambient_brightness: 720.0,
+                clouds: Color::srgba(0.17, 0.1, 0.09, 0.9),
+                fog: (260.0, 2700.0),
+                grade: Grade {
+                    saturation: 0.95,
+                    contrast: 1.12,
+                    exposure: 0.15,
+                    highlight_saturation: 0.95,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
+            // Dawn above the clouds: the sun ten degrees up, the air clean;
+            // gold round it, rose along the horizon, blue overhead; the light
+            // warm and the shade blue, the far clouds melting into the rose.
+            SkyStyle::Dawn => Self {
+                zenith: Color::srgb(0.2, 0.4, 0.72),
+                above_horizon: Color::srgb(0.6, 0.73, 0.87),
+                horizon: Color::srgb(1.0, 0.87, 0.82),
+                glow: 0.75,
+                glow_color: Color::srgb(1.0, 0.92, 0.74),
+                sun_azimuth: -0.28 * std::f32::consts::PI,
+                sun_elevation: 0.26,
+                sun_disc: Color::srgb(1.0, 0.95, 0.84),
+                sunlight: Color::srgb(1.0, 0.85, 0.68),
+                sunlight_strength: 0.95,
+                ambient: Color::srgb(0.8, 0.88, 1.0),
+                ambient_brightness: 900.0,
+                clouds: Color::srgb(1.0, 0.89, 0.82),
+                fog: (800.0, 5400.0),
+                grade: Grade {
+                    contrast: 1.06,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
+            // A great city at the blue hour, under its haze: the last light
+            // of the day still blue overhead, the haze low down lit lilac
+            // by the city's signs, far enough off for the towers to
+            // be seen down to the water; a cool light from high up and a lot
+            // of blue filling the shade, so that the walls are seen between
+            // their windows; and the water under it a clear, deep blue.
             SkyStyle::Smog => Self {
-                zenith: Color::srgb(0.02, 0.03, 0.09),
-                above_horizon: Color::srgb(0.16, 0.07, 0.2),
-                horizon: Color::srgb(0.32, 0.14, 0.3),
+                zenith: Color::srgb(0.06, 0.17, 0.42),
+                above_horizon: Color::srgb(0.2, 0.33, 0.64),
+                horizon: Color::srgb(0.47, 0.47, 0.76),
                 glow: 0.0,
                 glow_color: Color::srgb(0.9, 0.5, 0.2),
                 sun_azimuth: 0.3 * std::f32::consts::PI,
-                sun_elevation: 1.1,
+                sun_elevation: 1.0,
                 sun_disc: Color::BLACK,
-                sunlight: Color::srgb(0.82, 0.86, 0.95),
-                sunlight_strength: 0.25,
-                ambient: Color::srgb(0.6, 0.7, 0.85),
-                ambient_brightness: 560.0,
+                sunlight: Color::srgb(0.8, 0.87, 1.0),
+                sunlight_strength: 0.42,
+                ambient: Color::srgb(0.7, 0.8, 1.0),
+                ambient_brightness: 1050.0,
                 clouds: Color::srgba(0.4, 0.25, 0.15, 0.0),
-                fog: (180.0, 2100.0),
+                fog: (450.0, 4200.0),
                 grade: Grade {
-                    saturation: 1.12,
-                    contrast: 1.18,
-                    exposure: 0.2,
-                    warmth: 0.004,
+                    saturation: 1.1,
+                    contrast: 1.08,
+                    exposure: 0.25,
                     highlight_saturation: 0.95,
+                    ..Grade::NONE
                 },
                 glint: GLINT,
-                deep_water: Some(Color::srgb(0.02, 0.03, 0.04)),
+                deep_water: Some(Color::srgb(0.02, 0.33, 0.66)),
+            },
+            // A great city late at night: a deep blue overhead, and all its
+            // lamps in the haze low down, mauve into a dull amber, far enough
+            // off for the towers across the water to stand against it; a
+            // cool light from high up and a lot of it in the shade, as its
+            // streets are lit from all sides; the picture lifted a little.
+            SkyStyle::CityNight => Self {
+                zenith: Color::srgb(0.015, 0.03, 0.09),
+                above_horizon: Color::srgb(0.07, 0.08, 0.17),
+                horizon: Color::srgb(0.25, 0.18, 0.24),
+                glow: 0.0,
+                glow_color: Color::srgb(0.9, 0.55, 0.3),
+                sun_azimuth: 0.3 * std::f32::consts::PI,
+                sun_elevation: 1.0,
+                sun_disc: Color::BLACK,
+                sunlight: Color::srgb(0.86, 0.88, 1.0),
+                sunlight_strength: 0.16,
+                ambient: Color::srgb(0.86, 0.82, 0.98),
+                ambient_brightness: 470.0,
+                clouds: Color::srgba(0.4, 0.3, 0.3, 0.0),
+                fog: (500.0, 4400.0),
+                grade: Grade {
+                    saturation: 1.06,
+                    contrast: 1.1,
+                    exposure: 0.3,
+                    highlight_saturation: 0.95,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: Some(Color::srgb(0.01, 0.05, 0.14)),
             },
             // Indoors, under the lamps of a shop's ceiling: no sky to see
             // (the room's walls and ceiling hide it; what is left of it is
@@ -455,6 +714,52 @@ impl Palette {
         }
     }
 
+    /// The camera's fog, its grade and the light it sees the shade in.
+    pub fn air(&self) -> (DistanceFog, ColorGrading, AmbientLight) {
+        (
+            DistanceFog {
+                color: self.horizon,
+                falloff: FogFalloff::Linear {
+                    start: self.fog.0,
+                    end: self.fog.1,
+                },
+                ..default()
+            },
+            self.grade.grading(),
+            AmbientLight {
+                color: self.ambient,
+                brightness: self.ambient_brightness,
+                ..default()
+            },
+        )
+    }
+
+    /// The colour of the haze far off, and where it begins and where it hides
+    /// everything (m).
+    pub fn haze(&self) -> (Color, (f32, f32)) {
+        (self.horizon, self.fog)
+    }
+
+    /// What water shows of the sky (linear light): overhead, at the horizon,
+    /// and the sun's light.
+    pub fn over_water(&self) -> (Vec3, Vec3, Vec3) {
+        let linear = |color: Color| color.to_linear().to_vec3();
+        (
+            linear(self.zenith),
+            linear(self.horizon),
+            linear(self.sunlight) * self.sunlight_strength,
+        )
+    }
+
+    /// Clouds close by, in the sun and in the shade (linear light): the first
+    /// the colour of the sunlight, the second of the sky's.
+    pub fn close_clouds(&self) -> (Vec3, Vec3) {
+        let sun = self.clouds.to_linear().to_vec3();
+        let sky = self.zenith.to_linear().to_vec3();
+        let light = self.ambient.to_linear().to_vec3();
+        (1.45 * sun, sky.lerp(light, 0.6))
+    }
+
     /// Where the sun is.
     pub fn sun_direction(&self) -> Vec3 {
         direction(self.sun_azimuth, self.sun_elevation)
@@ -490,6 +795,15 @@ pub struct SkyParts {
     /// The sun as it looks through the air, and in space.
     sun_images: [Handle<Image>; 3],
     space_sky: Entity,
+    /// Its stars; and the Moon, seen from the Earth.
+    stars: [Entity; 3],
+    moon_material: Handle<StandardMaterial>,
+    /// The Earth's own dome and sun, on a circuit split between it and the
+    /// Moon, each under its own sky.
+    earth_dome: (Entity, Handle<Mesh>),
+    earth_sun: Entity,
+    /// The aurora (see [`super::aurora`]).
+    aurora: Entity,
     /// Each cloud's material and how opaque it is.
     clouds: Vec<(Handle<StandardMaterial>, f32)>,
 }
@@ -504,6 +818,58 @@ pub struct CloudQuad {
 /// Marks the sunlight.
 #[derive(Component)]
 pub struct Sunlight;
+
+/// Marks the sunlight of the Earth, where it has a sky of its own; the other
+/// is then the Moon's. It is in the world only on such a circuit: hidden on
+/// the others, once it had been seen, Bevy kept the views of its shadow maps
+/// on the graphics side.
+#[derive(Component)]
+pub struct EarthSunlight;
+
+/// The light of a sun toward `sun`.
+pub fn sunlight(sun: Vec3) -> impl Bundle {
+    (
+        Sunlight,
+        DirectionalLight {
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::default().looking_to(-sun, Vec3::Y),
+        // Shadows are only needed near the camera, which gives them more
+        // resolution (with the screen split, nearer still: see
+        // [`super::detail`]).
+        super::detail::Detail::default().cascades(),
+    )
+}
+
+/// The light of the sun of `palette`.
+fn shine(light: &mut DirectionalLight, palette: &Palette) {
+    light.color = palette.sunlight;
+    light.illuminance = DirectionalLight::default().illuminance * palette.sunlight_strength;
+}
+
+/// The Earth's own sun there where it has a sky of its own (`earth`), and
+/// gone where it has not; `suns` are those there are.
+fn raise_the_earths_sun(commands: &mut Commands, suns: &[Entity], earth: Option<&Palette>) {
+    match earth {
+        Some(earth) if suns.is_empty() => {
+            let mut light = DirectionalLight {
+                shadow_maps_enabled: true,
+                ..default()
+            };
+            shine(&mut light, earth);
+            commands
+                .spawn((sunlight(earth.sun_direction()), EarthSunlight))
+                .insert((light, Realm::Earth.layers()));
+        }
+        Some(_) => {}
+        None => {
+            for &sun in suns {
+                commands.entity(sun).despawn();
+            }
+        }
+    }
+}
 
 /// How many clouds there are, how far from the camera (m: inside the dome),
 /// how high above the horizon (rad), how wide (m), and how fast they all
@@ -693,20 +1059,55 @@ pub fn spawn_sky(
     let quad = meshes.add(Rectangle::new(1.0, 1.0));
     let stars = meshes.add(stars_mesh());
     let palette = Palette::of(SkyStyle::Day);
+    let earth_dome = meshes.add(dome(&palette));
     let dome = meshes.add(dome(&palette));
+    let mut earth_dome = (Entity::PLACEHOLDER, earth_dome);
+    let mut earth_sun = Entity::PLACEHOLDER;
+    let mut space_stars = [Entity::PLACEHOLDER; 3];
+    let earth_sun_material = materials.add(StandardMaterial {
+        base_color_texture: Some(sun_images[0].clone()),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        fog_enabled: false,
+        cull_mode: None,
+        double_sided: true,
+        ..default()
+    });
 
     let mut sun = Entity::PLACEHOLDER;
     let mut space_sky = Entity::PLACEHOLDER;
+    let mut aurora = Entity::PLACEHOLDER;
     commands
         .spawn((
             Sky,
             Mesh3d(dome.clone()),
-            MeshMaterial3d(dome_material),
+            MeshMaterial3d(dome_material.clone()),
             Transform::default(),
             Visibility::default(),
             NotShadowCaster,
         ))
         .with_children(|sky| {
+            // The Earth's own, for when it is not under the same sky.
+            earth_dome.0 = sky
+                .spawn((
+                    Mesh3d(earth_dome.1.clone()),
+                    MeshMaterial3d(dome_material),
+                    Transform::default(),
+                    Visibility::Hidden,
+                    Realm::Earth.layers(),
+                    NotShadowCaster,
+                ))
+                .id();
+            earth_sun = sky
+                .spawn((
+                    Mesh3d(quad.clone()),
+                    MeshMaterial3d(earth_sun_material),
+                    Transform::default(),
+                    Visibility::Hidden,
+                    Realm::Earth.layers(),
+                    NotShadowCaster,
+                ))
+                .id();
             let at = palette.sun_direction() * SUN_DISTANCE;
             sun = sky
                 .spawn((
@@ -719,24 +1120,21 @@ pub fn spawn_sky(
             space_sky = sky
                 .spawn((Transform::default(), Visibility::Hidden))
                 .with_children(|space| {
-                    space.spawn((
-                        Mesh3d(meshes.add(milky_way_mesh())),
-                        MeshMaterial3d(milky_way_material),
-                        Transform::default(),
-                        NotShadowCaster,
-                    ));
-                    space.spawn((
-                        Mesh3d(milky_way_stars),
-                        MeshMaterial3d(star_material.clone()),
-                        Transform::default(),
-                        NotShadowCaster,
-                    ));
-                    space.spawn((
-                        Mesh3d(stars),
-                        MeshMaterial3d(star_material),
-                        Transform::default(),
-                        NotShadowCaster,
-                    ));
+                    space_stars = [
+                        (meshes.add(milky_way_mesh()), milky_way_material),
+                        (milky_way_stars, star_material.clone()),
+                        (stars.clone(), star_material.clone()),
+                    ]
+                    .map(|(mesh, material)| {
+                        space
+                            .spawn((
+                                Mesh3d(mesh),
+                                MeshMaterial3d(material),
+                                Transform::default(),
+                                NotShadowCaster,
+                            ))
+                            .id()
+                    });
                     // Lit by the sun of the space sky, where it is.
                     let sun = Palette::of(SkyStyle::Space).sun_direction();
                     // Seen from Earth (the start straight and mountain ridges): the Moon.
@@ -744,7 +1142,7 @@ pub fn spawn_sky(
                         body(MOON_AZIMUTH, MOON_DIAMETER, 0.0, sun, Body::Moon);
                     space.spawn((
                         Mesh3d(meshes.add(moon_mesh)),
-                        MeshMaterial3d(moon_material),
+                        MeshMaterial3d(moon_material.clone()),
                         moon_place,
                         Visibility::Inherited,
                         Realm::Earth.layers(),
@@ -784,6 +1182,25 @@ pub fn spawn_sky(
                     ));
                 })
                 .id();
+            aurora = hang_aurora(sky, &mut meshes, &mut materials, &mut images);
+            // With the brighter stars, and the Moon (the Milky Way does not
+            // show in the twilight).
+            sky.commands().entity(aurora).with_children(|twilight| {
+                twilight.spawn((
+                    Mesh3d(stars),
+                    MeshMaterial3d(star_material),
+                    Transform::default(),
+                    NotShadowCaster,
+                ));
+                let sun = Palette::of(SkyStyle::Space).sun_direction();
+                let (place, _, moon) = body(MOON_AZIMUTH, MOON_DIAMETER, 0.0, sun, Body::Moon);
+                twilight.spawn((
+                    Mesh3d(meshes.add(moon)),
+                    MeshMaterial3d(moon_material.clone()),
+                    place,
+                    NotShadowCaster,
+                ));
+            });
             sky.spawn((Clouds, Transform::default(), Visibility::default()))
                 .with_children(|sky| {
                     for (material, _, at, size) in &clouds {
@@ -806,6 +1223,11 @@ pub fn spawn_sky(
         sun_material,
         sun_images,
         space_sky,
+        stars: space_stars,
+        moon_material,
+        earth_dome,
+        earth_sun,
+        aurora,
         clouds: clouds
             .into_iter()
             .map(|(material, opacity, ..)| (material, opacity))
@@ -825,10 +1247,17 @@ fn lit_from_the_sun(at: Vec3, size: Vec2, sun: Vec3) -> Transform {
 /// the sun and its light, the light of the sky, the clouds' colour, the fog
 /// the colour of the horizon, and the picture's colour grade. Also for a
 /// camera that has just been made.
-#[allow(clippy::too_many_arguments)]
+///
+/// Where the Earth of a split circuit has its own ([`Scenery::earth_sky`]),
+/// that is put on the Earth's layers, with the clouds, and the other on the
+/// Moon's; each camera is given the air of the realm it sees elsewhere (see
+/// [`super::realm`]).
+///
+/// [`Scenery::earth_sky`]: super::scenery::Scenery::earth_sky
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn light_the_sky(
-    current: Res<CurrentCircuit>,
-    circuits: Res<Circuits>,
+    mut commands: Commands,
+    (current, circuits, hour): (Res<CurrentCircuit>, Res<Circuits>, Res<EarthHour>),
     parts: Option<Res<SkyParts>>,
     mut fogs: Query<&mut DistanceFog>,
     mut gradings: Query<&mut ColorGrading>,
@@ -837,16 +1266,21 @@ pub fn light_the_sky(
     mut transforms: Query<&mut Transform>,
     mut visibilities: Query<&mut Visibility>,
     clouds: Query<(Entity, &CloudQuad)>,
-    mut sunlight: Query<(Entity, &mut DirectionalLight), With<Sunlight>>,
+    mut sunlight: Query<(Entity, &mut DirectionalLight, Has<EarthSunlight>), With<Sunlight>>,
+    skies: Query<Entity, With<Sky>>,
     ambient: Option<ResMut<GlobalAmbientLight>>,
     clear: Option<ResMut<ClearColor>>,
 ) {
     let Some(parts) = parts else {
         return;
     };
-    let style = circuits.get(*current).scenery.sky;
+    let scenery = &circuits.get(*current).scenery;
+    let style = scenery.sky;
     let palette = Palette::of(style);
-    let changed = current.is_changed() || parts.is_added();
+    let earth_style = hour.over(scenery);
+    let earth = earth_style.map(Palette::of);
+    let earth_by_night = earth_style == Some(SkyStyle::Night);
+    let changed = current.is_changed() || parts.is_added() || hour.is_changed();
     for mut fog in &mut fogs {
         if changed || fog.is_added() {
             fog.color = palette.horizon;
@@ -878,11 +1312,24 @@ pub fn light_the_sky(
             Visibility::Hidden
         };
     }
+    if let Ok(mut visibility) = visibilities.get_mut(parts.aurora) {
+        *visibility = match style {
+            SkyStyle::Polar => Visibility::Inherited,
+            _ => Visibility::Hidden,
+        };
+    }
     let sun = palette.sun_direction();
     // In space, the sun with no air round it: small and sharp.
     let space = style == SkyStyle::Space;
     let retro = style == SkyStyle::Synthwave;
-    let sun_size = if matches!(style, SkyStyle::Night | SkyStyle::Smog) {
+    let sun_size = if matches!(
+        style,
+        SkyStyle::Night
+            | SkyStyle::Smog
+            | SkyStyle::CityNight
+            | SkyStyle::Polar
+            | SkyStyle::Volcano
+    ) {
         // The light is the Moon's, which is drawn as itself.
         0.0
     } else if space {
@@ -901,10 +1348,56 @@ pub fn light_the_sky(
         let image = if retro { 2 } else { usize::from(space) };
         material.base_color_texture = Some(parts.sun_images[image].clone());
     }
-    let cloud_alpha = palette.clouds.alpha();
+    // Each realm under its own sky, or all under the same one.
+    let own = match earth {
+        Some(_) => RenderLayers::layer(MOON_LAYER),
+        None => RenderLayers::default(),
+    };
+    for entity in skies.iter().chain([parts.sun]) {
+        commands.entity(entity).insert(own.clone());
+    }
+    // (The Moon's stars are the Earth's too, by night.)
+    let starry = match earth_by_night {
+        true => RenderLayers::from_layers(&[MOON_LAYER, EARTH_LAYER]),
+        false => own.clone(),
+    };
+    for entity in parts.stars {
+        commands.entity(entity).insert(starry.clone());
+    }
+    for (entity, seen) in [
+        (parts.earth_dome.0, earth.is_some()),
+        (parts.earth_sun, earth.is_some() && !earth_by_night),
+    ] {
+        if let Ok(mut visibility) = visibilities.get_mut(entity) {
+            *visibility = match seen {
+                true => Visibility::Inherited,
+                false => Visibility::Hidden,
+            };
+        }
+    }
+    if let Some(earth) = &earth {
+        if let Some(mut mesh) = meshes.get_mut(&parts.earth_dome.1) {
+            *mesh = dome(earth);
+        }
+        if let Ok(mut transform) = transforms.get_mut(parts.earth_sun) {
+            let size = Vec2::splat(SUN_SIZE * SUN_DISTANCE / CLOUD_DISTANCE);
+            *transform = facing_the_camera(earth.sun_direction() * SUN_DISTANCE, size);
+        }
+    }
+    // By day the Moon is as pale as a cloud, and what of it is in the shade
+    // is the blue of the sky.
+    if let Some(mut material) = materials.get_mut(&parts.moon_material) {
+        (material.alpha_mode, material.base_color) = match earth {
+            Some(_) if !earth_by_night => (AlphaMode::Add, Color::srgb(0.6, 0.6, 0.6)),
+            _ => (AlphaMode::Opaque, Color::WHITE),
+        };
+    }
+    // The clouds are the Earth's.
+    let below = earth.unwrap_or(palette);
+    let cloud_alpha = below.clouds.alpha();
     for (material, opacity) in &parts.clouds {
         if let Some(mut material) = materials.get_mut(material) {
-            material.base_color = palette.clouds.with_alpha(*opacity * cloud_alpha);
+            material.base_color = below.clouds.with_alpha(*opacity * cloud_alpha);
         }
     }
     // Each track's clouds where they are on no other's: the ring turned by
@@ -913,12 +1406,23 @@ pub fn light_the_sky(
     let turn = Quat::from_rotation_y(clouds_turn(current.0));
     for (entity, cloud) in &clouds {
         if let Ok(mut transform) = transforms.get_mut(entity) {
-            *transform = lit_from_the_sun(turn * cloud.at, cloud.size, sun);
+            *transform = lit_from_the_sun(turn * cloud.at, cloud.size, below.sun_direction());
         }
+        commands.entity(entity).insert(match earth {
+            Some(_) => Realm::Earth.layers(),
+            None => RenderLayers::default(),
+        });
     }
-    for (entity, mut light) in &mut sunlight {
-        light.color = palette.sunlight;
-        light.illuminance = DirectionalLight::default().illuminance * palette.sunlight_strength;
+    // (With one sky there is one sun.)
+    let earths: Vec<Entity> = sunlight
+        .iter()
+        .filter_map(|(entity, _, on_earth)| on_earth.then_some(entity))
+        .collect();
+    raise_the_earths_sun(&mut commands, &earths, earth.as_ref());
+    for (entity, mut light, on_earth) in &mut sunlight {
+        let palette = if on_earth { below } else { palette };
+        let sun = palette.sun_direction();
+        shine(&mut light, &palette);
         if let Ok(mut transform) = transforms.get_mut(entity) {
             *transform = Transform::default().looking_to(-sun, Vec3::Y);
         }
@@ -2078,14 +2582,46 @@ mod tests {
     }
 
     #[test]
+    fn the_earth_has_a_sun_of_its_own_only_under_a_sky_of_its_own() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut world = World::new();
+        world.spawn(sunlight(Vec3::Y));
+        // To a circuit of two skies, on it, away from it and back.
+        for (two_skies, suns) in [
+            (false, 1),
+            (true, 2),
+            (true, 2),
+            (false, 1),
+            (false, 1),
+            (true, 2),
+        ] {
+            let system =
+                move |mut commands: Commands, earths: Query<Entity, With<EarthSunlight>>| {
+                    let earth = two_skies.then(|| Palette::of(SkyStyle::Daybreak));
+                    let earths: Vec<Entity> = earths.iter().collect();
+                    raise_the_earths_sun(&mut commands, &earths, earth.as_ref());
+                };
+            world.run_system_once(system).unwrap();
+            let lights = world
+                .query_filtered::<&DirectionalLight, With<Sunlight>>()
+                .iter(&world)
+                .filter(|light| light.shadow_maps_enabled)
+                .count();
+            assert_eq!(lights, suns);
+        }
+    }
+
+    #[test]
     fn the_sky_meets_the_fog_at_the_horizon() {
         for style in [
             SkyStyle::Day,
-            SkyStyle::Day,
+            SkyStyle::Temperate,
+            SkyStyle::Cel,
             SkyStyle::Mediterranean,
             SkyStyle::GoldenHour,
             SkyStyle::Dusk,
             SkyStyle::HighCountry,
+            SkyStyle::Daybreak,
             SkyStyle::Space,
         ] {
             let palette = Palette::of(style);
@@ -2163,6 +2699,70 @@ mod tests {
         assert!(warm.red > warm.blue);
         assert!(summer.sun_elevation < day.sun_elevation);
         assert!(summer.ambient_brightness < day.ambient_brightness);
+    }
+
+    #[test]
+    fn a_temperate_summer_day_is_the_day_s_as_a_photograph_shows_it() {
+        let day = Palette::of(SkyStyle::Day);
+        let inland = Palette::of(SkyStyle::Temperate);
+        // The same sun, so nothing that was lit falls in the shade, warmer.
+        assert_eq!(inland.sun_direction(), day.sun_direction());
+        let warm = inland.sunlight.to_srgba();
+        assert!(warm.red > warm.green && warm.green > warm.blue);
+        // Its sky paler, all the way up, and its picture less saturated.
+        let vivid = |c: Color| {
+            let c = c.to_srgba();
+            c.blue - c.red
+        };
+        for elevation in [0.0f32, 0.3, 0.8, 1.5] {
+            let toward = Vec3::new(-elevation.cos(), elevation.sin(), 0.0);
+            let (inland, day) = (inland.sky_color(toward), day.sky_color(toward));
+            assert!(vivid(inland) < 0.75 * vivid(day), "{elevation}");
+        }
+        assert!((0.7..0.9).contains(&inland.grade.saturation));
+        assert!(inland.grade.warmth > 0.0 && inland.grade.warmth < 0.02);
+        assert!(inland.fog.1 < super::super::sea::SEA_EXTENT);
+    }
+
+    #[test]
+    fn a_city_at_the_blue_hour_is_light_enough_to_race_and_its_water_is_blue() {
+        let city = Palette::of(SkyStyle::Smog);
+        let night = Palette::of(SkyStyle::Night);
+        assert!(city.ambient_brightness > 1.5 * night.ambient_brightness);
+        let water = city.deep_water.unwrap().to_srgba();
+        assert!(water.blue > 1.8 * water.green && water.green > water.red);
+        for sky in [city.zenith, city.above_horizon, city.horizon] {
+            let sky = sky.to_srgba();
+            assert!(sky.blue > sky.red && sky.blue > sky.green);
+        }
+    }
+
+    #[test]
+    fn a_city_late_at_night_glows_low_down_and_is_light_enough_to_race() {
+        let city = Palette::of(SkyStyle::CityNight);
+        let light = |color: Color| color.to_linear().to_vec3().element_sum();
+        assert!(light(city.zenith) < light(city.above_horizon));
+        assert!(2.0 * light(city.above_horizon) < light(city.horizon));
+        let (overhead, low) = (city.zenith.to_srgba(), city.horizon.to_srgba());
+        assert!(overhead.blue > 2.0 * overhead.red && low.red > low.green);
+        let night = Palette::of(SkyStyle::Night);
+        let seen = |sky: &Palette| sky.ambient_brightness * sky.grade.exposure.exp2();
+        assert!(seen(&city) > 0.65 * seen(&night));
+        assert!(city.fog.1 < super::super::sea::SEA_EXTENT);
+    }
+
+    #[test]
+    fn a_volcano_s_night_is_black_smoke_lit_from_below_and_light_enough_to_race() {
+        let volcano = Palette::of(SkyStyle::Volcano);
+        let light = |color: Color| color.to_linear().to_vec3().element_sum();
+        assert!(light(volcano.zenith) < light(volcano.above_horizon));
+        assert!(light(volcano.above_horizon) < light(volcano.horizon));
+        let horizon = volcano.horizon.to_linear();
+        assert!(horizon.red > 2.0 * horizon.green && horizon.red < 0.1);
+        // Lighter in the shade than any night: nothing else lights it.
+        let night = Palette::of(SkyStyle::Night);
+        assert!(volcano.ambient_brightness >= night.ambient_brightness);
+        assert_eq!(volcano.sun_disc, Color::NONE);
     }
 
     #[test]

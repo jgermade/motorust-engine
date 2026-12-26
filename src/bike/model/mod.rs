@@ -21,13 +21,18 @@ pub mod hover;
 pub mod imported;
 pub mod levels;
 mod livery;
+pub mod muck;
 pub mod pilot;
 mod rider;
+pub mod running_gear;
 pub mod tyre;
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
-use bevy::{mesh::skinning::SkinnedMeshInverseBindposes, prelude::*};
+use bevy::{
+    mesh::{MeshTag, skinning::SkinnedMeshInverseBindposes},
+    prelude::*,
+};
 
 use super::crash::ThrownRider;
 use super::{BikeInput, BikeState, BikeTuning, CrashState, LeanPivot, PreviousBikeState};
@@ -37,6 +42,7 @@ use crate::track::SURFACE_Y;
 pub use designs::Design;
 pub use livery::{COVER, DIAGONAL, FLECHA, Livery, ROSSO, TRICOLOR, VERDE};
 use rider::HIPS;
+use running_gear::RunningGear;
 
 const WHEEL_RADIUS: f32 = 0.31;
 const FRONT_AXLE: Vec3 = Vec3::new(0.0, WHEEL_RADIUS, -0.70);
@@ -112,7 +118,8 @@ pub struct BikeModelPlugin;
 
 impl Plugin for BikeModelPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<BikeBlueprint>()
+        app.add_plugins(muck::MuckPlugin)
+            .init_resource::<BikeBlueprint>()
             .init_resource::<levels::LighterBikes>()
             .add_systems(
                 PostUpdate,
@@ -158,6 +165,11 @@ impl Plugin for BikeModelPlugin {
 enum Mount {
     Chassis,
     Steering,
+    /// A motocross bike's fork's lower legs: up and down with the wheel.
+    ForkLegs,
+    /// And its swingarm, turning on its pivot, which what goes on it is
+    /// measured from.
+    Swingarm,
     FrontWheel,
     RearWheel,
     /// Tronco y brazos: se incorporan al frenar.
@@ -170,8 +182,8 @@ impl Mount {
     /// Origen del punto de montaje en el espacio de una moto.
     fn origin(self, geometry: &Geometry) -> Vec3 {
         match self {
-            Mount::Chassis => Vec3::ZERO,
-            Mount::Steering => geometry.steering_head,
+            Mount::Chassis | Mount::Swingarm => Vec3::ZERO,
+            Mount::Steering | Mount::ForkLegs => geometry.steering_head,
             Mount::FrontWheel => geometry.front_axle,
             Mount::RearWheel => geometry.rear_axle,
             Mount::UpperBody => HIPS,
@@ -279,6 +291,8 @@ struct Part {
     paint: Paint,
     /// Material propio, en vez del de la pintura (los modelos importados).
     material: Option<Handle<StandardMaterial>>,
+    /// The same with dirt over it, on what gets dirty (see [`muck`]).
+    mucky: Option<Handle<muck::MuckMaterial>>,
     mesh: Handle<Mesh>,
     /// Whether it is drawn lighter far away (see [`levels`]): the heavy
     /// pieces of the models made elsewhere.
@@ -309,6 +323,8 @@ struct Body {
     /// If it hovers (see [`hover`]), the material of the pools of light
     /// under its pads.
     hover: Option<Handle<StandardMaterial>>,
+    /// A motocross bike's running gear (see [`running_gear`]).
+    gear: Option<RunningGear>,
 }
 
 /// Mallas de la moto y el piloto, compartidas por todas las motos.
@@ -349,6 +365,9 @@ impl FromWorld for BikeBlueprint {
                     .add(material)
             })
             .collect();
+        let gear = world
+            .resource_mut::<Assets<StandardMaterial>>()
+            .add(running_gear::material());
         // Every design: the roster read first, which names the models.
         world.init_resource::<crate::bike::Roster>();
         let designs = Design::all();
@@ -363,6 +382,21 @@ impl FromWorld for BikeBlueprint {
                 design.model().map(|model| {
                     let body =
                         imported::material(model, &mut world.resource_mut::<Assets<Image>>());
+                    // What a motocross bike gathers, over its own materials.
+                    let gathers = tyre::Compound::of(design) == tyre::Compound::Knobby;
+                    let dress = |world: &mut World, clean: Handle<StandardMaterial>, wheels| {
+                        let mucky = gathers.then(|| {
+                            let plain = world
+                                .resource::<Assets<StandardMaterial>>()
+                                .get(&clean)
+                                .expect("just made")
+                                .clone();
+                            world
+                                .resource_mut::<Assets<muck::MuckMaterial>>()
+                                .add(muck::over(plain, &model.geometry, wheels))
+                        });
+                        imported::Dressed { clean, mucky }
+                    };
                     let body = world.resource_mut::<Assets<StandardMaterial>>().add(body);
                     let pads = model.hover.as_ref().map(|hover| {
                         world
@@ -379,14 +413,20 @@ impl FromWorld for BikeBlueprint {
                         }
                     };
                     let compound = tyre::Compound::of(design);
+                    let tyre = tyres[tyre::Compound::ALL
+                        .iter()
+                        .position(|&c| c == compound)
+                        .expect("every compound has its material")]
+                    .clone();
                     let materials = imported::Materials {
-                        body,
-                        exhaust: exhaust.clone(),
-                        tyres: tyres[tyre::Compound::ALL
-                            .iter()
-                            .position(|&c| c == compound)
-                            .expect("every compound has its material")]
-                        .clone(),
+                        body: dress(world, body, false),
+                        gear: dress(world, gear.clone(), true),
+                        // (Its mouths are black, and stay so.)
+                        exhaust: imported::Dressed {
+                            clean: exhaust.clone(),
+                            mucky: None,
+                        },
+                        tyres: dress(world, tyre, true),
                     };
                     (model, materials, pilot, pads)
                 })
@@ -410,16 +450,16 @@ impl FromWorld for BikeBlueprint {
             .into_iter()
             .zip(imports.iter_mut())
             .map(|(design, import)| {
-                let (pilot, steers, hover) = match import.take() {
+                let (pilot, steers, hover, gear) = match import.take() {
                     Some((model, materials, pilot, pads)) => {
                         parts.geometry = model.geometry;
                         imported::build(&mut parts, model, &materials);
-                        (Some(pilot), model.steers, pads)
+                        (Some(pilot), model.steers, pads, model.running_gear)
                     }
                     None => {
                         parts.geometry = STANDARD;
                         designs::build(&mut parts, design);
-                        (None, true, None)
+                        (None, true, None, None)
                     }
                 };
                 Body {
@@ -430,6 +470,7 @@ impl FromWorld for BikeBlueprint {
                     steers,
                     pilot,
                     hover,
+                    gear,
                 }
             })
             .collect();
@@ -464,6 +505,7 @@ impl Parts<'_> {
             mount,
             paint,
             material: None,
+            mucky: None,
             mesh,
             transform,
             lighter: false,
@@ -471,15 +513,11 @@ impl Parts<'_> {
     }
 
     /// Pieza de un modelo importado, con su propio material.
-    fn add_textured(
-        &mut self,
-        mount: Mount,
-        mesh: Handle<Mesh>,
-        material: Handle<StandardMaterial>,
-    ) {
+    fn add_textured(&mut self, mount: Mount, mesh: Handle<Mesh>, material: &imported::Dressed) {
         self.add(mount, Paint::Plastic, mesh, Transform::IDENTITY);
         if let Some(part) = self.list.last_mut() {
-            part.material = Some(material);
+            part.material = Some(material.clean.clone());
+            part.mucky = material.mucky.clone();
             part.lighter = true;
         }
     }
@@ -794,6 +832,8 @@ struct ChassisRig {
     steering: Entity,
     front_wheel: Entity,
     rear_wheel: Entity,
+    /// A motocross bike's running gear, and its fork's legs and swingarm.
+    gear: Option<(RunningGear, Entity, Entity)>,
 }
 
 /// En la moto: el material de su piloto trasero, que se enciende al frenar.
@@ -844,6 +884,11 @@ pub fn spawn(
         geometry.rear_axle,
         wheel(geometry.rear_radius, false),
     );
+    let gear = bodywork.gear.map(|gear| {
+        let legs = pivot(commands, steering, Vec3::ZERO, ());
+        let swingarm = pivot(commands, body, gear.pivot, ());
+        (gear, legs, swingarm)
+    });
     commands.entity(bike).insert((
         geometry,
         ChassisRig {
@@ -853,8 +898,12 @@ pub fn spawn(
             steering,
             front_wheel,
             rear_wheel,
+            gear,
         },
     ));
+    if bodywork.parts.iter().any(|part| part.mucky.is_some()) {
+        commands.entity(bike).insert(muck::Muck::default());
+    }
     if let Some(pads) = &bodywork.hover {
         hover::spawn(commands, bike, &geometry, &blueprint.glow, pads);
     }
@@ -902,6 +951,8 @@ pub fn spawn(
         let parent = match part.mount {
             Mount::Chassis => body,
             Mount::Steering => steering,
+            Mount::ForkLegs => gear.map_or(steering, |(_, legs, _)| legs),
+            Mount::Swingarm => gear.map_or(body, |(_, _, swingarm)| swingarm),
             Mount::FrontWheel => front_wheel,
             Mount::RearWheel => rear_wheel,
             Mount::UpperBody => match &rider {
@@ -913,12 +964,18 @@ pub fn spawn(
                 None => continue,
             },
         };
-        let mut piece = commands.spawn((
-            Mesh3d(part.mesh.clone()),
-            MeshMaterial3d(part.material.clone().unwrap_or_else(|| paint(part.paint))),
-            part.transform,
-            ChildOf(parent),
-        ));
+        let mut piece =
+            commands.spawn((Mesh3d(part.mesh.clone()), part.transform, ChildOf(parent)));
+        match &part.mucky {
+            Some(mucky) => piece.insert((
+                MeshMaterial3d(mucky.clone()),
+                muck::Mucky { bike },
+                MeshTag::default(),
+            )),
+            None => piece.insert(MeshMaterial3d(
+                part.material.clone().unwrap_or_else(|| paint(part.paint)),
+            )),
+        };
         if part.lighter {
             piece.insert(levels::BikeLevels::new(part.mesh.clone()));
         }
@@ -998,9 +1055,8 @@ fn move_chassis(
         // En el suelo, la suspensión sube o baja el chasis sobre las ruedas;
         // en el aire, el chasis sigue su vuelo y son las ruedas las que cuelgan.
         let lift = |s: &BikeState| if s.grounded { s.chassis.heave } else { 0.0 };
-        let droop = |s: &BikeState| if s.grounded { 0.0 } else { s.chassis.heave };
         let lift = lift(&previous.0).lerp(lift(state), alpha);
-        let droop = droop(&previous.0).lerp(droop(state), alpha);
+        let droop = previous.0.hanging().lerp(state.hanging(), alpha);
         // A hover bike bobs over the road, but lying on it after a fall.
         let lift = lift
             + hovering
@@ -1029,6 +1085,27 @@ fn move_chassis(
             .with_rotation(pitch);
         if let Ok(mut transform) = transforms.get_mut(rig.body) {
             *transform = body;
+        }
+
+        // A motocross bike's wheels go up and down as its fork and its
+        // swingarm take them.
+        if let Some((gear, legs, swingarm)) = &rig.gear {
+            let stroke = gear.stroke(geometry, &body, geometry.front_axle.y - droop);
+            let slid = gear.fork() * stroke;
+            if let Ok(mut transform) = transforms.get_mut(*legs) {
+                transform.translation = slid;
+            }
+            if let Ok(mut transform) = transforms.get_mut(rig.front_wheel) {
+                transform.translation = geometry.front_axle - geometry.steering_head + slid;
+            }
+            let swing = gear.swing(geometry, &body, geometry.rear_axle.y - droop);
+            if let Ok(mut transform) = transforms.get_mut(*swingarm) {
+                transform.rotation = Quat::from_rotation_x(swing);
+            }
+            if let Ok(mut transform) = transforms.get_mut(rig.rear_wheel) {
+                transform.translation = gear.rear_axle(geometry, swing);
+            }
+            continue;
         }
 
         // Las ruedas, donde estarían sin suspensión: se ve trabajar la horquilla
@@ -1067,13 +1144,15 @@ fn update_rider_mount(
         let local = if crash.is_down() {
             let (from, to) = (&crash.previous, &crash.rider);
             let position = from.position.lerp(to.position, alpha);
-            let height = (from.ground + from.height).lerp(to.ground + to.height, alpha);
+            let sinking = crash.sinking_rider.at(alpha);
+            let height = (from.ground + from.height).lerp(to.ground + to.height, alpha)
+                - crash.liquid.rider_depth(sinking);
             // Facing where the bike faced, rolled over by the fall and the
             // tumble, and laid on the back.
             let rotation = ThrownRider::body_rotation(
                 to.heading,
                 from.roll.lerp(to.roll, alpha),
-                from.lie.lerp(to.lie, alpha),
+                from.lie.lerp(to.lie, alpha) - crash.liquid.rider_tip(sinking),
             );
             let hips = Transform::from_translation(to_world(position, height + SURFACE_Y))
                 .with_rotation(rotation);
@@ -1168,8 +1247,13 @@ pub mod tests {
             let front = -geometry.front_axle.z + geometry.front_radius;
             let back = geometry.rear_axle.z + geometry.rear_radius;
             // The imported models were measured to within a few centimetres.
-            assert!(front <= NOSE + 0.03, "{design:?}: {front} m ahead");
-            assert!(back <= TAIL + 0.03, "{design:?}: {back} m behind");
+            // A motocross bike is longer: there are no boxes on earth.
+            let longer = design
+                .model()
+                .is_some_and(|model| model.tyres == tyre::Compound::Knobby);
+            let (ahead, behind) = if longer { (0.08, 0.16) } else { (0.03, 0.03) };
+            assert!(front <= NOSE + ahead, "{design:?}: {front} m ahead");
+            assert!(back <= TAIL + behind, "{design:?}: {back} m behind");
         }
         assert!((1.9..2.1).contains(&(NOSE + TAIL)), "a bike's length");
     }

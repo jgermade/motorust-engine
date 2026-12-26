@@ -26,7 +26,7 @@ use bevy::text::LineHeight;
 use bevy::ui::UiSystems;
 use swash::zeno::{Mask, Stroke, Transform as Affine};
 
-use crate::bike::{BikeState, BikeTuning, LocalPlayer, Player};
+use crate::bike::{BikeState, BikeTuning, LocalPlayer, Machines, Player};
 use crate::geometry::smoothstep;
 use crate::menu::GameState;
 use crate::settings::{Settings, SpeedUnits};
@@ -417,15 +417,15 @@ fn show_speed(
         }
     };
     let units_of = settings.speed_units;
-    let fast = tuning.hover;
+    let machines = tuning.machines();
     // The speed in the units chosen, and where it is on the dial.
     let speed = |index: usize| state(index).map_or(0.0, |state| units_of.of(state.speed.abs()));
-    let kmh = |index: usize| units_of.on_dial(speed(index), fast);
+    let kmh = |index: usize| units_of.on_dial(speed(index), machines);
     // The nitro, where the bikes hover: how much each player has, lit up
     // while it burns and throbbing once full, and how much the drift it is
     // in would add, brighter once it is long enough to.
     for (frame, mut visibility) in &mut frames {
-        let shown = if fast && state(frame.0).is_some() {
+        let shown = if tuning.hover && state(frame.0).is_some() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
@@ -515,10 +515,10 @@ type DialPart = (
     Option<&'static LitFigure>,
 );
 
-/// The dials drawn so far, by size (px), the units they read in and
-/// whether they read to the speeds of the bikes that hover.
+/// The dials drawn so far, by size (px), the units they read in and what
+/// the bikes are, whose speeds they read to.
 #[derive(Resource, Default)]
-struct DialArt(HashMap<(u32, SpeedUnits, bool), DialImages>);
+struct DialArt(HashMap<(u32, SpeedUnits, Machines), DialImages>);
 
 /// Each dial, its pointer and its lit figures get the images drawn at the
 /// size the dial takes on the screen; a new size (the window was resized)
@@ -532,23 +532,23 @@ fn draw_dials(
     mut dials: Query<(&ComputedNode, &mut ImageNode, &Children), With<Speedometer>>,
     mut parts: Query<DialPart, Without<Speedometer>>,
 ) {
-    let (units, fast) = (settings.speed_units, tuning.hover);
-    let size = |node: &ComputedNode| (node.size().x.round() as u32, units, fast);
-    let shown: Vec<(u32, SpeedUnits, bool)> = dials
+    let (units, machines) = (settings.speed_units, tuning.machines());
+    let size = |node: &ComputedNode| (node.size().x.round() as u32, units, machines);
+    let shown: Vec<(u32, SpeedUnits, Machines)> = dials
         .iter()
         .map(|(node, ..)| size(node))
         .filter(|&(size, ..)| size > 0)
         .collect();
     if shown.iter().any(|size| !art.0.contains_key(size)) {
         art.0.retain(|size, _| shown.contains(size));
-        for &(size, units, fast) in &shown {
+        for &(size, units, machines) in &shown {
             art.0
-                .entry((size, units, fast))
+                .entry((size, units, machines))
                 .or_insert_with(|| DialImages {
-                    dial: images.add(dial(size, units, fast)),
+                    dial: images.add(dial(size, units, machines)),
                     pointer: images.add(pointer(size)),
                     lit: marks()
-                        .map(|kmh| images.add(lit_figure(size, kmh, units, fast)))
+                        .map(|kmh| images.add(lit_figure(size, kmh, units, machines)))
                         .collect(),
                 });
         }
@@ -750,7 +750,7 @@ fn over(below: [f32; 4], color: [f32; 3], alpha: f32) -> [f32; 4] {
 
 /// The dial, `size` px wide: everything but the pointer and the figures in
 /// the middle.
-fn dial_canvas(size: u32, units: SpeedUnits, fast: bool) -> Canvas {
+fn dial_canvas(size: u32, units: SpeedUnits, machines: Machines) -> Canvas {
     let mut canvas = Canvas::new(size, BLACK);
     // A thin grey edge round the dial, and the rim inside it.
     canvas.stroke(&circle(OUTER), LINE, EDGE_COLOR, 1.0);
@@ -777,7 +777,7 @@ fn dial_canvas(size: u32, units: SpeedUnits, fast: bool) -> Canvas {
         let color = if kmh >= REDLINE { RED } else { WHITE };
         let at = on_dial(pointer_angle(kmh as f32), MARKS);
         canvas.letters(
-            &units.mark(kmh, fast).to_string(),
+            &units.mark(kmh, machines).to_string(),
             figure_size(kmh),
             at,
             color,
@@ -789,8 +789,8 @@ fn dial_canvas(size: u32, units: SpeedUnits, fast: bool) -> Canvas {
     canvas
 }
 
-fn dial(size: u32, units: SpeedUnits, fast: bool) -> Image {
-    dial_canvas(size, units, fast).image()
+fn dial(size: u32, units: SpeedUnits, machines: Machines) -> Image {
+    dial_canvas(size, units, machines).image()
 }
 
 /// How big the figure for `kmh` is (units of the design): from 180 up, each
@@ -801,19 +801,19 @@ fn figure_size(kmh: u32) -> f32 {
 
 /// The figure for `kmh` lit up, on a drawing the size of the dial: blue,
 /// or from the red line up bright red, with no halo.
-fn lit_figure_canvas(size: u32, kmh: u32, units: SpeedUnits, fast: bool) -> Canvas {
+fn lit_figure_canvas(size: u32, kmh: u32, units: SpeedUnits, machines: Machines) -> Canvas {
     let color = if kmh >= REDLINE { LIT_RED } else { LIT_FIGURE };
     let mut canvas = Canvas::new(size, color);
     let at = on_dial(pointer_angle(kmh as f32), MARKS);
-    let ink = canvas.letter_coverage(&units.mark(kmh, fast).to_string(), figure_size(kmh), at);
+    let ink = canvas.letter_coverage(&units.mark(kmh, machines).to_string(), figure_size(kmh), at);
     canvas.paint_coverage(&ink, color, 1.0);
     canvas
 }
 
 /// The figure for `kmh` lit up, for a dial `size` px wide: just the box
 /// round it (see [`lit_box`]).
-fn lit_figure(size: u32, kmh: u32, units: SpeedUnits, fast: bool) -> Image {
-    let canvas = lit_figure_canvas(size, kmh, units, fast);
+fn lit_figure(size: u32, kmh: u32, units: SpeedUnits, machines: Machines) -> Image {
+    let canvas = lit_figure_canvas(size, kmh, units, machines);
     let area = lit_box(kmh);
     let pixel = |units: Vec2| ((units - (CENTER - EXTENT)) * canvas.scale()).round();
     let (from, to) = (
@@ -881,7 +881,7 @@ mod tests {
 
     #[test]
     fn the_dial_is_drawn_as_in_the_design() {
-        let canvas = dial_canvas(302, SpeedUnits::Kmh, false);
+        let canvas = dial_canvas(302, SpeedUnits::Kmh, Machines::Road);
         let center = Vec2::splat(CENTER);
         // Clear outside the dial.
         assert_eq!(at(&canvas, Vec2::new(45.0, 45.0))[3], 0);
@@ -910,7 +910,7 @@ mod tests {
 
     #[test]
     fn the_speeds_are_marked_round_the_dial() {
-        let canvas = dial_canvas(604, SpeedUnits::Kmh, false);
+        let canvas = dial_canvas(604, SpeedUnits::Kmh, Machines::Road);
         // The ink of a figure at a speed's place: white up to 270, red from 300.
         let ink = |kmh: f32| {
             let center = on_dial(pointer_angle(kmh), MARKS);
@@ -980,7 +980,7 @@ mod tests {
 
     #[test]
     fn a_lit_figure_is_blue_and_red_from_the_red_line() {
-        let canvas = lit_figure_canvas(302, 120, SpeedUnits::Kmh, false);
+        let canvas = lit_figure_canvas(302, 120, SpeedUnits::Kmh, Machines::Road);
         let center = on_dial(pointer_angle(120.0), MARKS);
         let bluest = (-5..=5)
             .flat_map(|dy| (-8..=8).map(move |dx| Vec2::new(dx as f32, dy as f32)))
@@ -988,7 +988,7 @@ mod tests {
             .max_by_key(|p| p[3] as u32 * p[2] as u32)
             .unwrap();
         assert!(bluest[2] > 230 && bluest[2] > bluest[0] + 40, "{bluest:?}");
-        let canvas = lit_figure_canvas(302, 300, SpeedUnits::Kmh, false);
+        let canvas = lit_figure_canvas(302, 300, SpeedUnits::Kmh, Machines::Road);
         let center = on_dial(pointer_angle(300.0), MARKS);
         let mut reddest = [0u8; 4];
         for dy in -5..=5 {
@@ -1003,7 +1003,7 @@ mod tests {
         // Nothing round it.
         assert_eq!(at(&canvas, center + Vec2::new(0.0, 9.0))[3], 0);
         assert_eq!(at(&canvas, center + Vec2::new(0.0, 40.0))[3], 0);
-        let image = lit_figure(302, 300, SpeedUnits::Kmh, false);
+        let image = lit_figure(302, 300, SpeedUnits::Kmh, Machines::Road);
         assert!(image.width() < 80 && image.height() < 50);
     }
 
@@ -1020,26 +1020,34 @@ mod tests {
     fn in_mph_the_same_dial_reads_to_240() {
         let mph = SpeedUnits::Mph;
         // Its marks: 0 to 240, every 20, the red line at 200.
-        let marked: Vec<u32> = marks().map(|mark| mph.mark(mark, false)).collect();
+        let marked: Vec<u32> = marks().map(|mark| mph.mark(mark, Machines::Road)).collect();
         assert_eq!(marked, (0..=240).step_by(20).collect::<Vec<u32>>());
-        assert_eq!(mph.mark(REDLINE, false), 200);
+        assert_eq!(mph.mark(REDLINE, Machines::Road), 200);
         // A speed points where its figure is written.
         for (speed, mark) in [(0.0, 0), (100.0, 150), (240.0, 360)] {
             assert_eq!(
-                pointer_angle(mph.on_dial(speed, false)),
+                pointer_angle(mph.on_dial(speed, Machines::Road)),
                 pointer_angle(mark as f32)
             );
         }
         // For the bikes that hover, to 600 km/h every 50 (360 mph every
         // 30): 540 points at its mark.
         let kmh = SpeedUnits::Kmh;
-        let fast: Vec<u32> = marks().map(|mark| kmh.mark(mark, true)).collect();
+        let fast: Vec<u32> = marks()
+            .map(|mark| kmh.mark(mark, Machines::Hover))
+            .collect();
         assert_eq!(fast, (0..=600).step_by(50).collect::<Vec<u32>>());
         assert_eq!(
-            pointer_angle(kmh.on_dial(540.0, true)),
+            pointer_angle(kmh.on_dial(540.0, Machines::Hover)),
             pointer_angle(324.0)
         );
-        assert_eq!(mph.mark(360, true), 360);
+        assert_eq!(mph.mark(360, Machines::Hover), 360);
+        // For motocross bikes, to 240 every 20: their 180 at three quarters.
+        let slower: Vec<u32> = marks()
+            .map(|mark| kmh.mark(mark, Machines::Motocross))
+            .collect();
+        assert_eq!(slower, (0..=240).step_by(20).collect::<Vec<u32>>());
+        assert_eq!(kmh.on_dial(180.0, Machines::Motocross), 270.0);
         // 100 m/s is 360 km/h and 224 mph.
         assert!((SpeedUnits::Kmh.of(100.0) - 360.0).abs() < 1e-3);
         assert!((mph.of(100.0) - 223.69).abs() < 0.01);

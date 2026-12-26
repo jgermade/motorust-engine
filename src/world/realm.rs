@@ -25,9 +25,10 @@ use bevy::render::render_resource::{AsBindGroup, TextureFormat};
 use bevy::shader::ShaderRef;
 use bevy::transform::TransformSystems;
 
+use super::hours::EarthHour;
 use super::quads::MeshBuilder;
 use super::scenery::{Scenery, Soil};
-use super::sky::Sunlight;
+use super::sky::{EarthSunlight, Palette, Sunlight};
 use super::terrain::is_earth_realm;
 use crate::bike::BikeState;
 use crate::camera::CameraPlayer;
@@ -170,9 +171,22 @@ struct Gate {
 
 /// The portals of the circuit in use, if it is split.
 #[derive(Resource, Default)]
-struct Gates(Vec<Gate>);
+pub(super) struct Gates(Vec<Gate>);
 
 impl Gates {
+    /// The portals of a circuit.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn of(track: &Track, scenery: &Scenery) -> Self {
+        Self(gates(track, scenery))
+    }
+
+    /// Whether what stands at `point` is on the Moon, with no portal in
+    /// sight.
+    pub(super) fn far_from_the_earth(&self, point: Vec3) -> bool {
+        self.realm_at(point) == Realm::Moon
+            && (self.0.iter()).all(|gate| gate.middle.distance(point) > PORTAL_SIGHT)
+    }
+
     /// The realm a point is in: near a portal, the side of its curtain it is
     /// on, so that one goes from one realm to the other just as one passes
     /// through it; elsewhere, that of the map.
@@ -348,6 +362,7 @@ impl Plugin for RealmPlugin {
                         see_from_realms,
                     ),
                     look_through_portals,
+                    breathe_the_realms_air,
                 )
                     .chain()
                     .before(PropagateSet::<RenderLayers>::default())
@@ -442,15 +457,19 @@ fn race_layers(realm: Realm, player: usize) -> RenderLayers {
 /// What each player's camera sees: in a race on a split circuit, the realm
 /// it is in; otherwise, the circuit as it is. And the sun, in such a race,
 /// casts the shadows of the first player's realm only: those of the other
-/// would fall where nothing stands.
+/// would fall where nothing stands. Where each realm has its own sky, and so
+/// its own sun, each lights what is seen of its realm.
 #[allow(clippy::type_complexity)]
 fn see_from_realms(
     mut commands: Commands,
     gates: Res<Gates>,
     state: Option<Res<State<GameState>>>,
+    current: Res<CurrentCircuit>,
+    circuits: Res<Circuits>,
     cameras: Query<(Entity, &CameraPlayer, &Transform, Option<&RenderLayers>), With<Camera3d>>,
-    suns: Query<(Entity, Option<&RenderLayers>), With<Sunlight>>,
+    suns: Query<(Entity, Option<&RenderLayers>, Has<EarthSunlight>), With<Sunlight>>,
 ) {
+    let apart = circuits.get(*current).scenery.split_sky().is_some();
     let racing = state.is_some_and(|state| *state.get() == GameState::Race) && !gates.0.is_empty();
     let mut first = None;
     for (camera, player, transform, seen) in &cameras {
@@ -471,9 +490,53 @@ fn see_from_realms(
         Some(realm) => RenderLayers::from_layers(&[0, realm.layer()]),
         None => RenderLayers::from_layers(&ALL_LAYERS),
     };
-    for (sun, layers) in &suns {
+    for (sun, layers, on_earth) in &suns {
+        let lit = match (apart, on_earth) {
+            (true, true) => Realm::Earth.layers(),
+            (true, false) => Realm::Moon.beyond_layers(),
+            (false, _) => lit.clone(),
+        };
         if layers != Some(&lit) {
             commands.entity(sun).insert(lit.clone());
+        }
+    }
+}
+
+/// The air each camera sees through, where each realm has its own sky: its
+/// fog, its light in the shade and its grade, those of the realm it sees.
+#[allow(clippy::type_complexity)]
+fn breathe_the_realms_air(
+    mut commands: Commands,
+    current: Res<CurrentCircuit>,
+    circuits: Res<Circuits>,
+    hour: Res<EarthHour>,
+    cameras: Query<
+        (
+            Entity,
+            &RenderLayers,
+            Option<&DistanceFog>,
+            Option<&AmbientLight>,
+        ),
+        With<Camera3d>,
+    >,
+) {
+    let scenery = &circuits.get(*current).scenery;
+    let earth = hour.over(scenery);
+    for (camera, seen, fog, ambient) in &cameras {
+        let Some(earth) = earth else {
+            // (The world's, again.)
+            if ambient.is_some() {
+                commands.entity(camera).remove::<AmbientLight>();
+            }
+            continue;
+        };
+        let on_the_moon = seen.intersects(&RenderLayers::layer(MOON_LAYER));
+        let sky = if on_the_moon { scenery.sky } else { earth };
+        let air = Palette::of(sky).air();
+        if fog.is_none_or(|fog| fog.color != air.0.color)
+            || ambient.is_none_or(|light| light.color != air.2.color)
+        {
+            commands.entity(camera).insert(air);
         }
     }
 }
@@ -541,6 +604,8 @@ fn curtain_rect(clip_from_world: Mat4, gates: &[Gate], eye: Vec3, size: UVec2) -
 fn look_through_portals(
     mut commands: Commands,
     gates: Res<Gates>,
+    current: Res<CurrentCircuit>,
+    circuits: Res<Circuits>,
     state: Option<Res<State<GameState>>>,
     views: Res<PortalViews>,
     mut images: ResMut<Assets<Image>>,
@@ -570,6 +635,7 @@ fn look_through_portals(
     >,
 ) {
     let racing = state.is_some_and(|state| *state.get() == GameState::Race) && !gates.0.is_empty();
+    let apart = circuits.get(*current).scenery.split_sky().is_some();
     let mut drawn = [false; 2];
     for (
         entity,
@@ -597,8 +663,10 @@ fn look_through_portals(
         if *layers != beyond {
             *layers = beyond;
         }
-        // The fog changes with the circuit, its colour with it.
+        // The fog changes with the circuit, its colour with it. (Where each
+        // realm has its own, see `breathe_the_realms_air`.)
         if let Some(fog) = fog
+            && !apart
             && own_fog.is_none_or(|own| own.color != fog.color)
         {
             commands.entity(entity).insert(fog.clone());
@@ -761,6 +829,45 @@ pub mod tests {
         // The lap starts on the Earth; it goes to the Moon at the first.
         let start = track.surface_point(0, 0.0);
         assert_eq!(gates.realm_at(start), Realm::Earth);
+    }
+
+    /// Each camera sees through the air of its own realm where the Earth has a
+    /// sky of its own, and through the world's again on another circuit.
+    pub fn each_realm_has_its_own_air_on(circuits: &'static crate::circuits::Circuits) {
+        let apart = |split: bool| {
+            (0..circuits.len())
+                .find(|&index| circuits[index].scenery.split_sky().is_some() == split)
+                .expect("a circuit with two skies, and one with one")
+        };
+        let mut app = App::new();
+        app.insert_resource(*circuits)
+            .insert_resource(CurrentCircuit(apart(true)))
+            .init_resource::<EarthHour>()
+            .add_systems(Update, breathe_the_realms_air);
+        let mut camera = |layers: RenderLayers| {
+            app.world_mut()
+                .spawn((Camera3d::default(), layers, DistanceFog::default()))
+                .id()
+        };
+        let cameras = [
+            camera(race_layers(Realm::Earth, 0)),
+            camera(race_layers(Realm::Moon, 0)),
+            camera(RenderLayers::from_layers(&[0, OVERVIEW_LAYER])),
+        ];
+        app.update();
+        let scenery = &circuits[apart(true)].scenery;
+        let earth = scenery.earth_sky.expect("the Earth's");
+        for (camera, sky) in cameras.into_iter().zip([earth, scenery.sky, earth]) {
+            let air = Palette::of(sky).air();
+            let seen = app.world().entity(camera);
+            assert_eq!(seen.get::<DistanceFog>().unwrap().color, air.0.color);
+            assert_eq!(seen.get::<AmbientLight>().unwrap().color, air.2.color);
+        }
+        app.world_mut().resource_mut::<CurrentCircuit>().0 = apart(false);
+        app.update();
+        for camera in cameras {
+            assert!(!app.world().entity(camera).contains::<AmbientLight>());
+        }
     }
 
     #[test]

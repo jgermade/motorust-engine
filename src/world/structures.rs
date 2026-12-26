@@ -9,9 +9,10 @@ use super::cavern::cavern_pieces;
 use super::lamps::Lamp;
 use super::lettering::sign_image;
 use super::quads::MeshBuilder;
+use super::road::rampart;
 use super::scenery::{
     Billboard, BrakeMarker, BridgeStyle, ChevronDirection, ChevronSign, FlowerKind, Paving,
-    Scenery, Soil, Span,
+    Scenery, Soil, Span, Water,
 };
 use super::terrain::{CLIFF_NORMAL_Y, GRASS_TILE, Ground, GroundMesh, Terrain};
 use super::textures::{PLANK_BOARD, PLANK_GAP, WorldTextures};
@@ -34,6 +35,9 @@ const OTHER_STRETCH: usize = 60;
 const DECK_FLAT: f32 = WALL_DISTANCE + 1.5;
 const DECK_SLOPE: f32 = 12.0;
 const DECK_DROP: f32 = 0.3;
+/// The wisps that lie the way the road goes on a sea of clouds, where water
+/// glints: from the blue of their shade to white.
+const WISP: Color = Color::linear_rgb(1.5, 1.7, 2.1);
 /// Franja de tablero de ajedrez al pie de las paredes del túnel (m).
 const TUNNEL_CHECKER: f32 = 0.7;
 /// Una luz del techo y una costilla cada tantos puntos del trazado.
@@ -96,14 +100,13 @@ pub fn structure_pieces(
     terrain: &Terrain,
     scenery: &Scenery,
     textures: &WorldTextures,
-    within: Option<Span>,
 ) -> (Vec<(Mesh, StandardMaterial)>, Vec<Lamp>, Vec<GroundMesh>) {
     let mut pieces = Vec::new();
     let mut lamps = Vec::new();
     let mut ground = Vec::new();
     let lap = track.lap_length();
-    let wanted = |span: &Span| within.is_none_or(|stretch| span.overlaps(&stretch, lap));
-    for tunnel in scenery.tunnels.iter().filter(|tunnel| wanted(tunnel)) {
+    lamps.extend(super::lava::lights(track, terrain, scenery));
+    for tunnel in scenery.tunnels {
         // Indoors, a tunnel is only a stretch under something else (a table,
         // another stretch of the road), which draws itself.
         if scenery.soil == Soil::Floor {
@@ -156,16 +159,28 @@ pub fn structure_pieces(
             plain: None,
         }));
         let rock = match scenery.soil {
-            Soil::Rock | Soil::Mine | Soil::Floor => StandardMaterial {
+            Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Floor | Soil::Arena => StandardMaterial {
                 base_color: Color::srgb(0.85, 0.75, 0.6),
                 base_color_texture: Some(textures.rock.clone()),
                 perceptual_roughness: 0.9,
                 ..default()
             },
-            Soil::Granite => StandardMaterial {
+            Soil::Granite | Soil::Isles | Soil::Seabed | Soil::City => StandardMaterial {
                 base_color: Color::srgb(0.78, 0.78, 0.8),
                 base_color_texture: Some(textures.granite.clone()),
                 perceptual_roughness: 0.9,
+                ..default()
+            },
+            Soil::Ice => StandardMaterial {
+                base_color: Color::srgb(0.78, 0.88, 0.97),
+                base_color_texture: Some(textures.granite.clone()),
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+            Soil::Basalt => StandardMaterial {
+                base_color: Color::srgb(0.36, 0.34, 0.35),
+                base_color_texture: Some(textures.granite.clone()),
+                perceptual_roughness: 0.85,
                 ..default()
             },
             Soil::Lunar => StandardMaterial {
@@ -193,7 +208,17 @@ pub fn structure_pieces(
                 metallic: 0.3,
                 ..default()
             },
-            Soil::Rock | Soil::Mine | Soil::Granite | Soil::Floor => StandardMaterial {
+            Soil::Rock
+            | Soil::Mine
+            | Soil::Dunes
+            | Soil::Granite
+            | Soil::Isles
+            | Soil::Seabed
+            | Soil::City
+            | Soil::Ice
+            | Soil::Basalt
+            | Soil::Floor
+            | Soil::Arena => StandardMaterial {
                 base_color: Color::srgb(0.95, 0.78, 0.52),
                 base_color_texture: Some(textures.panels.clone()),
                 emissive: LinearRgba::rgb(0.12, 0.08, 0.035),
@@ -275,7 +300,7 @@ pub fn structure_pieces(
         };
         // Through granite, the frame is cut from it, as a gate in a mountain.
         let frame = match scenery.soil {
-            Soil::Granite => rock.clone(),
+            Soil::Granite | Soil::Isles | Soil::Seabed | Soil::Ice | Soil::Basalt => rock.clone(),
             _ => concrete.clone(),
         };
         let (rock, grass, lining, frame, concrete) = match voxel {
@@ -299,10 +324,21 @@ pub fn structure_pieces(
             pieces.push((mesh, material));
         }
     }
-    if scenery.dams.iter().any(|dam| wanted(&dam.crest)) {
+    for street in scenery.paved {
+        pieces.push((
+            pavement(track, &indices(track, *street, lap)).build(),
+            StandardMaterial {
+                base_color: Color::srgb(0.62, 0.61, 0.59),
+                base_color_texture: Some(textures.plaster.clone()),
+                perceptual_roughness: 0.92,
+                ..default()
+            },
+        ));
+    }
+    if !scenery.dams.is_empty() {
         pieces.extend(super::dam::dam_pieces(track, terrain, scenery, textures));
     }
-    for bridge in scenery.bridges.iter().filter(|bridge| wanted(&bridge.span)) {
+    for bridge in scenery.bridges {
         // A dam's crest is the dam (see `dam`), and a toy track's deck and
         // supports are a theme's (`Theme::pieces`).
         if matches!(
@@ -316,6 +352,62 @@ pub fn structure_pieces(
             continue;
         }
         let indices = indices(track, bridge.span, lap);
+        if bridge.style == BridgeStyle::Water {
+            let light = scenery.curbs[0];
+            let afloat = super::afloat::afloat(track, 0, &indices, light);
+            lamps.extend(afloat.lamps);
+            pieces.push((
+                afloat.bodies,
+                StandardMaterial {
+                    perceptual_roughness: 0.5,
+                    ..default()
+                },
+            ));
+            pieces.push((
+                afloat.lights,
+                StandardMaterial {
+                    base_color: light,
+                    emissive: light.to_linear() * RING_GLOW,
+                    ..default()
+                },
+            ));
+            pieces.push((
+                afloat.glints,
+                StandardMaterial {
+                    // (On a sea of clouds, wisps of them.)
+                    base_color: match scenery.water {
+                        Water::Clouds => WISP,
+                        _ => light.mix(&Color::WHITE, 0.35),
+                    },
+                    unlit: true,
+                    ..default()
+                },
+            ));
+            continue;
+        }
+        if bridge.style == BridgeStyle::Aloft {
+            continue;
+        }
+        if bridge.style == BridgeStyle::Rampart {
+            for (mesh, texture) in [
+                (rampart::deck(track, &indices), &textures.slabs),
+                (
+                    rampart::masonry(track, terrain, &indices),
+                    &textures.masonry,
+                ),
+            ] {
+                pieces.push((
+                    mesh,
+                    StandardMaterial {
+                        base_color_texture: Some(texture.clone()),
+                        perceptual_roughness: 0.92,
+                        reflectance: 0.25,
+                        ..default()
+                    },
+                ));
+            }
+            continue;
+        }
         if bridge.style.wooden() {
             let old = bridge.style == BridgeStyle::OldWooden;
             let (planks, logs) = wooden_bridge_meshes(track, terrain, &indices, bridge.fence, old);
@@ -353,17 +445,31 @@ pub fn structure_pieces(
         }
         let (deck, steel) = match bridge.style {
             BridgeStyle::Truss => truss_bridge_meshes(track, terrain, &indices),
-            BridgeStyle::Skyway => skyway_meshes(track, track, terrain, &indices),
+            BridgeStyle::Skyway => skyway_meshes(track, terrain, &indices),
+            BridgeStyle::Basalt => basalt_meshes(track, terrain, &indices),
+            BridgeStyle::Staging => (
+                concrete_deck(track, terrain, &indices, &[]).build(),
+                MeshBuilder::default().build(),
+            ),
+            BridgeStyle::Deck => (
+                concrete_deck(track, terrain, &indices, &[]).build(),
+                MeshBuilder::default().build(),
+            ),
+            BridgeStyle::Viaduct => viaduct_meshes(track, terrain, &indices),
             _ => bridge_meshes(track, terrain, &indices),
         };
         pieces.push((
             deck,
             StandardMaterial {
                 base_color: match bridge.style {
-                    BridgeStyle::Skyway => SKYWAY_DECK,
+                    BridgeStyle::Skyway | BridgeStyle::Staging => SKYWAY_DECK,
+                    BridgeStyle::Basalt => BASALT,
                     _ => Color::srgb(0.7, 0.7, 0.68),
                 },
-                base_color_texture: Some(textures.plaster.clone()),
+                base_color_texture: Some(match bridge.style {
+                    BridgeStyle::Basalt => textures.granite.clone(),
+                    _ => textures.plaster.clone(),
+                }),
                 perceptual_roughness: 0.9,
                 ..default()
             },
@@ -379,46 +485,63 @@ pub fn structure_pieces(
             ));
         }
     }
-    // The ways off the lap where it is a skyway: theirs too, where they are
-    // apart from it, with their masts and lamps.
+    // The ways off the lap where it is a skyway, or over the water: skyways
+    // too from where their walls part from its own, with masts and lamps once
+    // they are well apart from it. On the water, before that, they are as the
+    // lap: buoys along them.
     let skyway = |along: f32| {
-        scenery
-            .bridges
-            .iter()
-            .any(|bridge| bridge.style == BridgeStyle::Skyway && bridge.span.contains(along, lap))
+        scenery.bridges.iter().any(|bridge| {
+            matches!(bridge.style, BridgeStyle::Skyway | BridgeStyle::Water)
+                && bridge.span.contains(along, lap)
+        })
     };
     for fork in track.forks() {
         let road = track.road(fork.road);
-        let on = |i: usize| road.apart_at(i) >= 1.0 && skyway(road.lap_along_at(i));
-        let mut runs: Vec<Vec<usize>> = Vec::new();
-        for i in 0..road.sample_count() {
-            match runs.last_mut() {
-                Some(run) if on(i) && run.last() == Some(&(i - 1)) => run.push(i),
-                _ if on(i) => runs.push(vec![i]),
-                _ => {}
+        let runs = |on: &dyn Fn(usize) -> bool| {
+            let mut runs: Vec<Vec<usize>> = Vec::new();
+            for i in 0..road.sample_count() {
+                match runs.last_mut() {
+                    Some(run) if on(i) && run.last() == Some(&(i - 1)) => run.push(i),
+                    _ if on(i) => runs.push(vec![i]),
+                    _ => {}
+                }
             }
-        }
-        for run in runs.into_iter().filter(|run| run.len() > 2) {
-            if !wanted(&Span {
-                from: road.lap_along_at(run[0]),
-                to: road.lap_along_at(run[run.len() - 1]),
-            }) {
-                continue;
-            }
-            let light = scenery.curbs[0];
-            let (strips, hung) = skyway_lamps(road, &run, light);
-            lamps.extend(hung);
+            runs.into_iter().filter(|run| run.len() > 2)
+        };
+        let light = scenery.curbs[0];
+        let lit = || StandardMaterial {
+            base_color: light,
+            emissive: light.to_linear() * RING_GLOW,
+            ..default()
+        };
+        // (To the very point where its deck begins.)
+        let is_afloat = |i: usize| super::afloat::is_afloat(track, scenery, fork.road, i);
+        let last = road.sample_count() - 1;
+        for run in runs(&|i| {
+            is_afloat(i) || is_afloat(i.saturating_sub(1)) || is_afloat((i + 1).min(last))
+        }) {
+            let afloat = super::afloat::afloat(track, fork.road, &run, light);
             pieces.push((
-                strips,
+                afloat.bodies,
                 StandardMaterial {
-                    base_color: light,
-                    emissive: light.to_linear() * RING_GLOW,
+                    perceptual_roughness: 0.5,
                     ..default()
                 },
             ));
-            let (deck, _) = skyway_meshes(track, road, terrain, &run);
+            pieces.push((afloat.lights, lit()));
+        }
+        for run in runs(&|i| road.apart_at(i) > 0.0 && skyway(road.lap_along_at(i))) {
+            let mut deck = fork_deck(track, fork.road, &run);
+            let clear: Vec<usize> =
+                (run.into_iter().filter(|&i| road.apart_at(i) >= 1.0)).collect();
+            if clear.len() > 2 {
+                let (strips, hung) = skyway_lamps(road, &clear, light);
+                lamps.extend(hung);
+                pieces.push((strips, lit()));
+                skyway_masts(&mut deck, track, road, terrain, &clear);
+            }
             pieces.push((
-                deck,
+                deck.build(),
                 StandardMaterial {
                     base_color: SKYWAY_DECK,
                     base_color_texture: Some(textures.plaster.clone()),
@@ -430,7 +553,7 @@ pub fn structure_pieces(
     }
     // What the circuit's themes build (see `super::themes`).
     for (_, theme) in scenery.themes.iter() {
-        pieces.extend(theme.pieces(track, scenery, within, textures));
+        pieces.extend(theme.pieces(track, scenery, textures));
     }
     (pieces, lamps, ground)
 }
@@ -455,8 +578,15 @@ pub fn spawn_signs(
 }
 
 /// The tunnels of a track, as runs of segments of its centre line: the
-/// first point and how many segments.
-pub struct Tunnels(Vec<(usize, usize)>);
+/// first point and how many segments, and the boxes round every few of them,
+/// for most places to be told at once to be far from all.
+pub struct Tunnels(Vec<(usize, usize, Vec<Boxed>)>);
+
+/// The corners of a box.
+type Boxed = (Vec2, Vec2);
+
+/// How many segments of a tunnel each box is round (see [`Tunnels`]).
+const BOXED: usize = 24;
 
 impl Tunnels {
     pub fn new(track: &Track, scenery: &Scenery) -> Self {
@@ -467,7 +597,19 @@ impl Tunnels {
                 .iter()
                 .map(|&span| {
                     let indices = indices(track, span, lap);
-                    (indices[0], indices.len() - 1)
+                    let line = track.centerline();
+                    // (Each to the first point of the next.)
+                    let boxes = (0..indices.len().max(2) - 1)
+                        .step_by(BOXED)
+                        .map(|first| {
+                            (indices.iter().skip(first).take(BOXED + 1))
+                                .map(|&index| line[index])
+                                .fold((Vec2::INFINITY, Vec2::NEG_INFINITY), |(min, max), at| {
+                                    (min.min(at), max.max(at))
+                                })
+                        })
+                        .collect();
+                    (indices[0], indices.len() - 1, boxes)
                 })
                 .collect(),
         )
@@ -480,7 +622,13 @@ impl Tunnels {
     /// the tunnel, and the rock carries the road above (see
     /// [`tunnel_meshes`]).
     pub fn beneath(&self, track: &Track, point: Vec2, reach: f32) -> Option<Nearest> {
-        self.0.iter().find_map(|&(from, count)| {
+        self.0.iter().find_map(|&(from, count, ref boxes)| {
+            let near = boxes
+                .iter()
+                .any(|&(min, max)| point.distance_squared(point.clamp(min, max)) < reach * reach);
+            if !near {
+                return None;
+            }
             let road = track.nearest_among(point, from, count);
             if road.distance >= reach {
                 return None;
@@ -515,6 +663,30 @@ pub fn indices(track: &Track, span: Span, lap: f32) -> Vec<usize> {
     (0..=count)
         .map(|i| (first + i) % track.sample_count())
         .collect()
+}
+
+/// The paving either side of a city's street (see [`Scenery::paved`]), from
+/// the edge of the asphalt, or of its curbs, to the walls' feet, over what
+/// ground there is.
+pub(super) fn pavement(track: &Track, indices: &[usize]) -> MeshBuilder {
+    let mut mesh = MeshBuilder::default();
+    for pair in indices.windows(2) {
+        let (i, j) = (pair[0], pair[1]);
+        for side in [1.0, -1.0] {
+            let at = |k: usize, across: f32| {
+                let from = super::road::paved_edge(track, 0, k);
+                let lateral = side * from.lerp(track.wall_at(k) + 0.1, across);
+                let point = track.surface_point(k, lateral) + Vec3::Y * (SURFACE_Y + 0.02);
+                (point, Vec2::new(point.x, point.z) / 6.0)
+            };
+            mesh.quad(
+                [at(i, 0.0), at(j, 0.0), at(j, 1.0), at(i, 1.0)],
+                Vec3::Y,
+                Color::WHITE,
+            );
+        }
+    }
+    mesh
 }
 
 /// Las partes de un túnel, cada una con su material.
@@ -882,7 +1054,7 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
                 Some(_) => face.y > CLIFF_NORMAL_Y,
                 None => gentle,
             };
-            if matches!(soil, Soil::Rock | Soil::Granite) && grassy {
+            if matches!(soil, Soil::Rock | Soil::Granite | Soil::Isles) && grassy {
                 let center = corners.iter().map(|(p, _)| *p).sum::<Vec3>() / 4.0;
                 let corners = corners.map(|(p, _)| (p, Vec2::new(p.x, p.z) / GRASS_TILE));
                 // In a field of flowers, its flowers: the top is the hill
@@ -995,7 +1167,7 @@ fn bridge_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, 
         &[0, indices.len() / 2, indices.len() - 1],
     );
     let mut arches = MeshBuilder::default();
-    let edge = WALL_DISTANCE + 0.8;
+    let edge = deck_half(track) + 0.8;
     let road = |i: usize, lateral: f32| track.surface_point(i, lateral);
     for (k, pair) in indices.windows(2).enumerate() {
         let i = pair[0];
@@ -1027,6 +1199,12 @@ fn bridge_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, 
     (deck.build(), arches.build())
 }
 
+/// How far from the middle of a bridge the walls on its deck stand (m), as
+/// on most tracks at least.
+fn deck_half(track: &Track) -> f32 {
+    track.wall().max(WALL_DISTANCE)
+}
+
 /// A concrete deck along the points `indices` of the lap, out to its walls,
 /// on pairs of pillars at the points `piers` (of `indices`) down to the
 /// ground below.
@@ -1037,7 +1215,7 @@ fn concrete_deck(
     piers: &[usize],
 ) -> MeshBuilder {
     let mut deck = MeshBuilder::default();
-    let edge = WALL_DISTANCE + 0.8;
+    let edge = deck_half(track) + 0.8;
     // Tucked a little under the asphalt, so no crack shows between them.
     let inner = track.half_width() - 0.3;
     let road = |i: usize, lateral: f32| track.surface_point(i, lateral);
@@ -1086,16 +1264,28 @@ fn concrete_deck(
             );
         }
     }
-    // Pilares hasta el suelo.
+    deck_pillars(&mut deck, track, terrain, indices, piers);
+    deck
+}
+
+/// Pilares hasta el suelo under a deck along the points `indices` of `track`,
+/// a pair at each of the points `piers` (of `indices`).
+fn deck_pillars(
+    deck: &mut MeshBuilder,
+    track: &Track,
+    terrain: &Terrain,
+    indices: &[usize],
+    piers: &[usize],
+) {
+    let edge = deck_half(track) + 0.8;
     for &k in piers {
         let i = indices[k];
         for side in [-1.0, 1.0] {
-            let top = road(i, side * (edge - 1.5)) - Vec3::Y * DECK_DEPTH;
+            let top = track.surface_point(i, side * (edge - 1.5)) - Vec3::Y * DECK_DEPTH;
             let ground = terrain.height(Vec2::new(top.x, top.z)).min(top.y) - 2.0;
             deck.beam(Vec3::new(top.x, ground, top.z), top, 2.2, 2.2, Color::WHITE);
         }
     }
-    deck
 }
 
 /// A race track's tunnel's rings of light (see [`tunnel_rings`]): one every
@@ -1145,6 +1335,8 @@ fn tunnel_rings(track: &Track, indices: &[usize]) -> Mesh {
 /// runs through, and how many points of the lap apart its pylons stand.
 const SKYWAY_DECK: Color = Color::srgb(0.82, 0.84, 0.87);
 const SKYWAY_PIER_EVERY: usize = 24;
+/// Every how many points of the lap a viaduct has a pair of pillars.
+const VIADUCT_PIER_EVERY: usize = 18;
 /// How high its masts rise over the deck (m), how many points of the lap
 /// ahead and behind their stays reach, and how bright the lamp under each
 /// beam is.
@@ -1152,37 +1344,214 @@ const SKYWAY_MAST: f32 = 13.0;
 const SKYWAY_STAY: usize = 9;
 const SKYWAY_LUMENS: f32 = 1_400_000.0;
 
+/// Those of `piers` (of the points `indices`) with no road passing under the
+/// deck there (the lap, or a way off it, or the lap under a way off it): the
+/// deck spans it, with no pillar down onto it.
+fn clear_of_roads(whole: &Track, track: &Track, indices: &[usize], piers: &[usize]) -> Vec<usize> {
+    (piers.iter().copied())
+        .filter(|&k| {
+            [-1.0, 0.0, 1.0].iter().all(|side| {
+                let top = track.surface_point(indices[k], side * deck_half(track));
+                !whole.road_under(Vec2::new(top.x, top.z), top.y)
+            })
+        })
+        .collect()
+}
+
+/// A causeway of basalt's rock, over the granite's grey; how many points of
+/// the lap there are from a clump of its columns to the next, how thick a
+/// column is, from its middle to a corner, and how many rings of them there
+/// are round the one in the middle.
+const BASALT: Color = Color::srgb(0.4, 0.39, 0.42);
+const BASALT_PIER_EVERY: usize = 18;
+const BASALT_COLUMN: f32 = 2.1;
+const BASALT_RINGS: i32 = 2;
+
+/// A causeway of basalt (see [`BridgeStyle::Basalt`]): its deck, on clumps
+/// of six-sided columns side by side, those outside broken off lower down
+/// (the second mesh is empty).
+fn basalt_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, Mesh) {
+    let mut rock = concrete_deck(track, terrain, indices, &[]);
+    // How many points of the lap a clump reaches ahead and behind.
+    let reach = (3.2 * BASALT_COLUMN * BASALT_RINGS as f32 / track.step_length()).ceil() as usize;
+    for k in (reach..indices.len().saturating_sub(reach)).step_by(BASALT_PIER_EVERY) {
+        let along = [k - reach, k - reach / 2, k, k + reach / 2, k + reach];
+        if clear_of_roads(track, track, indices, &along).len() < along.len() {
+            continue;
+        }
+        let i = indices[k];
+        let right = (track.surface_point(i, -1.0) - track.surface_point(i, 0.0)).xz();
+        let right = right.normalize_or(Vec2::X);
+        for (clump, share) in [-0.62, 0.0, 0.62].into_iter().enumerate() {
+            let lateral = share * deck_half(track);
+            // Side by side as the cells of a honeycomb.
+            for q in -BASALT_RINGS..=BASALT_RINGS {
+                for r in -BASALT_RINGS..=BASALT_RINGS {
+                    let ring = q.abs().max(r.abs()).max((q + r).abs());
+                    if ring > BASALT_RINGS {
+                        continue;
+                    }
+                    let across = 3.0_f32.sqrt() * BASALT_COLUMN * (q as f32 + 0.5 * r as f32);
+                    let over = track.surface_point(i, lateral - across);
+                    let at = over.xz() + right.perp() * 1.5 * BASALT_COLUMN * r as f32;
+                    let foot = terrain.height(at) - 3.0;
+                    let random = random01((i * 3 + clump) as u32 * 64 + (q * 8 + r + 27) as u32);
+                    let whole = over.y - DECK_DEPTH;
+                    let top = match ring < BASALT_RINGS {
+                        true => whole,
+                        false => foot.lerp(whole, 0.25 + 0.6 * random),
+                    };
+                    if top > foot {
+                        column(&mut rock, at, foot, top);
+                    }
+                }
+            }
+        }
+    }
+    (rock.build(), MeshBuilder::default().build())
+}
+
+/// Adds a six-sided column at `at` (x, z) to `mesh`, from one height to
+/// another.
+fn column(mesh: &mut MeshBuilder, at: Vec2, foot: f32, top: f32) {
+    let corner = |k: usize| {
+        at + BASALT_COLUMN * Vec2::from_angle((k as f32 + 0.5) * std::f32::consts::FRAC_PI_3)
+    };
+    let up = (top - foot) / DECK_TILE;
+    for k in 0..6 {
+        let (a, b) = (corner(k), corner(k + 1));
+        let point = |p: Vec2, y: f32, u: f32, v: f32| (Vec3::new(p.x, y, p.y), Vec2::new(u, v));
+        let out = (a + b) / 2.0 - at;
+        let u = BASALT_COLUMN / DECK_TILE;
+        mesh.quad(
+            [
+                point(a, foot, 0.0, 0.0),
+                point(b, foot, u, 0.0),
+                point(b, top, u, up),
+                point(a, top, 0.0, up),
+            ],
+            Vec3::new(out.x, 0.0, out.y),
+            Color::WHITE,
+        );
+        mesh.triangle(
+            [
+                point(at, top, 0.0, 0.0),
+                point(a, top, u, 0.0),
+                point(b, top, 0.0, u),
+            ],
+            Vec3::Y,
+            Color::WHITE,
+        );
+    }
+}
+
+/// An elevated motorway: its deck on pairs of pillars every so often, and
+/// nothing more (the second mesh is empty).
+fn viaduct_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, Mesh) {
+    let piers: Vec<usize> = (0..indices.len()).step_by(VIADUCT_PIER_EVERY).collect();
+    let pillars = clear_of_roads(track, track, indices, &piers);
+    (
+        concrete_deck(track, terrain, indices, &pillars).build(),
+        MeshBuilder::default().build(),
+    )
+}
+
 /// A skyway: its deck on pairs of pylons every so often, and nothing more
 /// (the second mesh is empty).
-fn skyway_meshes(
+fn skyway_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (Mesh, Mesh) {
+    let mut deck = concrete_deck(track, terrain, indices, &[]);
+    skyway_masts(&mut deck, track, track, terrain, indices);
+    (deck.build(), MeshBuilder::default().build())
+}
+
+/// The deck of road number `number` of `whole`, a way off a skyway or off
+/// the water, along its points `indices`: out to its own walls, growing out
+/// of the lap's surface where they part from the lap's, closed at its ends.
+fn fork_deck(whole: &Track, number: usize, indices: &[usize]) -> MeshBuilder {
+    let line = whole.road(number);
+    let mut deck = MeshBuilder::default();
+    let at = |i: usize, lateral: f32| whole.surface_point_on(number, i, lateral);
+    // Past the walls as on any deck, but none of it on the lap's side of
+    // them where the two have only just parted.
+    let edge = |i: usize| line.wall_at(i) + 0.8 * line.apart_at(i);
+    let inner = line.half_width() - 0.3;
+    let down = Vec3::Y * DECK_DEPTH;
+    let corner = |p: Vec3| (p, Vec2::new(p.x, p.z) / DECK_TILE);
+    for pair in indices.windows(2) {
+        let (i, j) = (pair[0], pair[1]);
+        for side in [-1.0, 1.0] {
+            let (a, b) = (at(i, side * edge(i)), at(j, side * edge(j)));
+            deck.quad(
+                [
+                    corner(at(i, side * inner)),
+                    corner(at(j, side * inner)),
+                    corner(b),
+                    corner(a),
+                ],
+                Vec3::Y,
+                Color::WHITE,
+            );
+            let out = a - at(i, 0.0);
+            deck.quad(
+                [
+                    (a - down, Vec2::ZERO),
+                    (b - down, Vec2::X),
+                    (b, Vec2::ONE),
+                    (a, Vec2::Y),
+                ],
+                out,
+                Color::WHITE,
+            );
+        }
+        deck.quad(
+            [
+                (at(i, -edge(i)) - down, Vec2::ZERO),
+                (at(j, -edge(j)) - down, Vec2::X),
+                (at(j, edge(j)) - down, Vec2::ONE),
+                (at(i, edge(i)) - down, Vec2::Y),
+            ],
+            Vec3::NEG_Y,
+            Color::WHITE,
+        );
+    }
+    let last = indices.len() - 1;
+    for (end, next) in [(indices[0], indices[1]), (indices[last], indices[last - 1])] {
+        let (left, right) = (at(end, edge(end)), at(end, -edge(end)));
+        deck.quad(
+            [
+                (left - down, Vec2::ZERO),
+                (right - down, Vec2::X),
+                (right, Vec2::ONE),
+                (left, Vec2::Y),
+            ],
+            at(end, 0.0) - at(next, 0.0),
+            Color::WHITE,
+        );
+    }
+    deck
+}
+
+/// What a skyway is built on along the points `indices` of `track`, one of
+/// the roads of `whole`: its pillars, and over the deck its masts.
+fn skyway_masts(
+    deck: &mut MeshBuilder,
     whole: &Track,
     track: &Track,
     terrain: &Terrain,
     indices: &[usize],
-) -> (Mesh, Mesh) {
+) {
     let last = indices.len() - 1;
     let piers: Vec<usize> = (0..=last)
         .step_by(SKYWAY_PIER_EVERY)
         .chain(std::iter::once(last))
         .collect();
-    // No pillar down onto a road passing under the deck (the lap, or a way
-    // off it, or the lap under a way off it): the deck spans it.
-    let pillars: Vec<usize> = piers
-        .iter()
-        .copied()
-        .filter(|&k| {
-            [-1.0, 0.0, 1.0].iter().all(|side| {
-                let top = track.surface_point(indices[k], side * WALL_DISTANCE);
-                !whole.road_under(Vec2::new(top.x, top.z), top.y)
-            })
-        })
-        .collect();
-    let mut deck = concrete_deck(track, terrain, indices, &pillars);
+    let pillars = clear_of_roads(whole, track, indices, &piers);
+    deck_pillars(deck, track, terrain, indices, &pillars);
     // What it is built on, in sight from the road: at each pair of pylons
     // a mast either side, rising over the deck, a beam across between
     // their tops, and stays from the tops down to the deck's edges ahead
     // and behind.
-    let lateral = WALL_DISTANCE + 2.2;
+    let lateral = deck_half(track) + 2.2;
     for (number, &k) in piers.iter().enumerate() {
         let i = indices[k];
         let foot = |side: f32| track.surface_point(i, side * lateral);
@@ -1218,7 +1587,6 @@ fn skyway_meshes(
             Color::WHITE,
         );
     }
-    (deck.build(), MeshBuilder::default().build())
 }
 
 /// The lamps of a skyway along the points `indices` of the lap: one under
@@ -1228,7 +1596,7 @@ fn skyway_lamps(track: &Track, indices: &[usize], color: Color) -> (Mesh, Vec<La
     let last = indices.len() - 1;
     let mut strips = MeshBuilder::default();
     let mut lamps = Vec::new();
-    let lateral = WALL_DISTANCE + 1.2;
+    let lateral = deck_half(track) + 1.2;
     for k in (0..=last).step_by(SKYWAY_PIER_EVERY) {
         let i = indices[k];
         let under = Vec3::Y * (SKYWAY_MAST - 1.35);
@@ -1255,7 +1623,7 @@ fn truss_bridge_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (
         .collect();
     let deck = concrete_deck(track, terrain, indices, &piers);
     let mut steel = MeshBuilder::default();
-    let edge = WALL_DISTANCE + 0.8;
+    let edge = deck_half(track) + 0.8;
     let lateral = edge + 0.3;
     // The panel points, every few points of the lap, the first and the last
     // where the bridge begins and ends.
@@ -1535,10 +1903,9 @@ fn brake_marker_image(marker: &BrakeMarker) -> Image {
 /// Draws the signs of `scenery` ahead (see [`sign_image`]), its arches'
 /// over a road whose walls stand `wall` metres from its centre line: on the
 /// threads that prepare the circuits, so the main thread only copies them.
-pub fn draw_signs(scenery: &Scenery, wall: f32) {
-    let span = super::road::gantry_span(wall);
+pub fn draw_signs(scenery: &Scenery, track: &Track) {
     for gantry in scenery.gantries.iter().filter(|gantry| gantry.drawn) {
-        super::road::gantry_image(gantry, span);
+        super::road::gantry_image(gantry, super::road::gantry_span(track, gantry));
     }
     for billboard in scenery.billboards {
         billboard_image(billboard);
@@ -1764,6 +2131,12 @@ pub mod tests {
     /// The height of the highest upward-facing triangle of `mesh` over
     /// `point` (x and z), if any.
     fn top_at(mesh: &Mesh, point: Vec2) -> Option<f32> {
+        top_under(mesh, Vec3::new(point.x, f32::MAX, point.y))
+    }
+
+    /// The same, of what of it is lower than `under`.
+    fn top_under(mesh: &Mesh, under: Vec3) -> Option<f32> {
+        let point = under.xz();
         let Some(VertexAttributeValues::Float32x3(positions)) =
             mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
@@ -1788,6 +2161,7 @@ pub mod tests {
                 let w = 1.0 - u - v;
                 (u >= 0.0 && v >= 0.0 && w >= 0.0).then_some(a.y * u + b.y * v + c.y * w)
             })
+            .filter(|&top| top < under.y)
             .reduce(f32::max)
     }
 
@@ -1857,10 +2231,22 @@ pub mod tests {
                     | BridgeStyle::SlotTrack
                     | BridgeStyle::OrangeTrack
                     | BridgeStyle::Tube
+                    | BridgeStyle::Water
+                    | BridgeStyle::Aloft
                     | BridgeStyle::Slide => continue,
                     BridgeStyle::RedArches => bridge_meshes(&track, &terrain, &indices),
                     BridgeStyle::Truss => truss_bridge_meshes(&track, &terrain, &indices),
-                    BridgeStyle::Skyway => skyway_meshes(&track, &track, &terrain, &indices),
+                    BridgeStyle::Skyway => skyway_meshes(&track, &terrain, &indices),
+                    BridgeStyle::Basalt => basalt_meshes(&track, &terrain, &indices),
+                    BridgeStyle::Staging | BridgeStyle::Deck => (
+                        concrete_deck(&track, &terrain, &indices, &[]).build(),
+                        MeshBuilder::default().build(),
+                    ),
+                    BridgeStyle::Viaduct => viaduct_meshes(&track, &terrain, &indices),
+                    BridgeStyle::Rampart => (
+                        rampart::deck(&track, &indices),
+                        Mesh::from(Cuboid::default()),
+                    ),
                     // A dam's crest is the dam's own concrete.
                     BridgeStyle::Dam => {
                         let dam = scenery
@@ -1881,11 +2267,37 @@ pub mod tests {
                 let by_the_wall = track.wall_at(middle) - 0.3;
                 for lateral in [-by_the_wall, -beside, beside, by_the_wall] {
                     let road = track.surface_point(middle, lateral);
-                    let top = top_at(&deck, Vec2::new(road.x, road.z)).unwrap_or_else(|| {
+                    // (Not the beam over it between a skyway's masts.)
+                    let top = top_under(&deck, road + 5.0 * Vec3::Y).unwrap_or_else(|| {
                         panic!("{}: a hole {lateral} m from the centre", circuit.name)
                     });
                     assert!((top - road.y).abs() < 0.1, "{top} {}", road.y);
                     checked += 1;
+                }
+                // A causeway of basalt: nothing over it, and no column on a
+                // road that passes under it.
+                if bridge.style == BridgeStyle::Basalt {
+                    let first = track.surface_point(indices[0], 0.0).y;
+                    let highest =
+                        top_under(&deck, track.surface_point(middle, 0.0) + 60.0 * Vec3::Y);
+                    assert!(highest.is_none_or(|y| y < first + 1.0), "{highest:?}");
+                    let near = |i: usize| {
+                        let at = track.surface_point(i, 0.0).xz();
+                        (indices.iter().step_by(8))
+                            .any(|&k| track.surface_point(k, 0.0).xz().distance(at) < 40.0)
+                    };
+                    let others = (0..track.sample_count()).filter(|i| !indices.contains(i));
+                    for i in others.filter(|&i| near(i)) {
+                        // (Not where the causeway itself begins or ends.)
+                        if track.surface_point(i, 0.0).y > first - 15.0 {
+                            continue;
+                        }
+                        for lateral in [-by_the_wall, 0.0, by_the_wall] {
+                            let under = track.surface_point(i, lateral);
+                            let over = top_under(&deck, under + 5.0 * Vec3::Y);
+                            assert!(over.is_none(), "a column at {under}");
+                        }
+                    }
                 }
             }
         }
@@ -1895,7 +2307,7 @@ pub mod tests {
     pub fn a_wooden_bridge_s_boards_show_their_ends_at_each_gap_on(
         circuits: &'static crate::circuits::Circuits,
     ) {
-        let circuit = &circuits[2];
+        let circuit = circuits.named("Loop Island");
         let bridge = circuit
             .scenery
             .bridges

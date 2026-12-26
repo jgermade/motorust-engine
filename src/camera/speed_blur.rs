@@ -1,22 +1,23 @@
 //! The speed blur (Options > Graphics > Road blur): as a bike goes fast,
 //! the road it has just ridden over, under it in its rider's camera's
 //! picture, blurs in streaks towards where the road ahead vanishes, more
-//! the lower; over the bike, out to the sides and on the bike itself it
+//! the lower; over the bike and on the bike itself it
 //! stays sharp. One pass over the picture, after the edges are smoothed,
 //! as Bevy's FXAA is drawn: a few samples of each pixel taken towards the
 //! vanishing point, more and further apart the faster and the lower.
-//! Only the road blurs: what stands on it (the bikes riding beside and a
-//! little behind, which go as fast) stays sharp, and none of it is smeared
-//! over the road round it. The pass reads how far each pixel is from the
-//! camera (the depth the picture was drawn with, made readable for it: no
-//! scene drawn twice), so it knows where in the world it is: how high over
-//! the road under the bike, and whether on one of the bikes nearest the
-//! camera, each by its own shape as it leans ([`BikeShape`]), down to where
-//! its tyres touch the road, wherever that road is (on a slope or a banked
-//! bend the plane of the road under the rider's own bike passes over the
-//! wheels of one a few metres off). It costs the same whatever the circuit: a fraction of a
-//! millisecond at 1080p. On the web (WebGL 2, which cannot read a
-//! multisampled depth) it blurs as if all of it were road.
+//! Only the road blurs, between its edges: the ground beside it, what is
+//! far under it (a valley, from a bridge or the top of a wall) and what
+//! stands on it (the bikes riding beside and a little behind, which go as
+//! fast) stay sharp, and none of it is smeared over the road round it. The
+//! pass reads how far each pixel is from the camera (the depth the picture
+//! was drawn with, made readable for it: no scene drawn twice), so it knows
+//! where in the world it is: whether on the road, told by its edges every
+//! few metres round the bike as it bends, climbs and banks ([`Footing`]),
+//! and whether on one of the bikes nearest the camera, each by its own shape
+//! as it leans ([`BikeShape`]), down to where its tyres touch the road. It
+//! costs the same whatever the circuit: a fraction of a millisecond at
+//! 1080p. On the web (WebGL 2, which cannot read a multisampled depth) it
+//! takes the road to be where it would be seen with nothing before it.
 //!
 //! With the screen split, both cameras draw into one picture: each one's
 //! pass blurs only its own part of it (its viewport, see [`SpeedBlur`]),
@@ -31,6 +32,7 @@ use bevy::asset::{embedded_asset, load_embedded_asset};
 use bevy::core_pipeline::FullscreenShader;
 use bevy::core_pipeline::schedule::{Core3d, Core3dSystems};
 use bevy::ecs::query::QueryItem;
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::render::extract_component::{
     ComponentUniforms, DynamicUniformIndex, ExtractComponent, ExtractComponentPlugin,
@@ -54,10 +56,15 @@ use bevy::shader::Shader;
 use bevy::transform::TransformSystems;
 
 use super::ChaseCamera;
+use crate::bike::BikeState;
 use crate::bike::model::{BikeFrame, Geometry};
+use crate::circuits::{Circuits, CurrentCircuit};
 use crate::geometry::smoothstep;
 use crate::menu::GameState;
 use crate::settings::Settings;
+use crate::track::{SAMPLE_SPACING, SURFACE_Y, Track};
+use crate::world::road::road_edges;
+use crate::world::scenery::Scenery;
 
 pub(super) struct SpeedBlurPlugin;
 
@@ -144,12 +151,169 @@ pub struct SpeedBlur {
     /// From the camera's clip space (across and up its viewport, -1 to 1,
     /// and the depth) to the world.
     pub world_from_clip: Mat4,
-    /// The road under the bike, as a plane: the way up off it, and how far
-    /// along that the road is from the world's origin (m).
-    pub road: Vec4,
+    /// The road under the bike, as far as it blurs (see [`Footing`]).
+    pub road_from_world: Mat4,
+    pub sections: [Vec4; SECTIONS],
     /// The bikes nearest the camera, the rider's own among them, nearest
     /// first: all of each stays sharp, down to its tyres on the road.
     pub bikes: [BikeShape; SHAPES],
+}
+
+/// In how many places round the bike the shader is told where the road's
+/// edges are, and how far apart (m; `SPACING` in `speed_blur.wgsl`): as far
+/// ahead of it as behind it, past where the camera sees the road under it.
+pub const SECTIONS: usize = 16;
+const SPACING: f32 = 2.0;
+/// How far behind the bike section `k` is (m), ahead of it if negative.
+fn section_back(k: usize) -> f32 {
+    (k as f32 - (SECTIONS - 1) as f32 / 2.0) * SPACING
+}
+/// Up in a tube, how far to either side of the bike the road blurs (m), if
+/// it is not off the plane under it before.
+const TUBE_HALF: f32 = 5.0;
+
+/// The road round a bike as the shader takes it (`on_road` in
+/// `speed_blur.wgsl`): from the world to a frame on it under the bike
+/// (across it to the right, up, and back along it), and in that frame, at
+/// each of the [`SECTIONS`], how far across and how high its left edge is,
+/// and its right one.
+#[derive(Clone, Copy, Debug)]
+pub struct Footing {
+    pub road_from_world: Mat4,
+    pub sections: [Vec4; SECTIONS],
+}
+
+impl Footing {
+    /// A road that goes on straight, or curls up with a `radius`, under a
+    /// bike at `bike`: `ahead` and `up` are its way on and up off it (unit
+    /// vectors), and `edges` how far it goes to the left and to the right of
+    /// the bike (m).
+    fn straight(bike: Vec3, ahead: Vec3, up: Vec3, edges: [f32; 2], radius: f32) -> Self {
+        let frame = Transform::from_translation(bike).looking_to(ahead, up);
+        let sections = std::array::from_fn(|k| {
+            let height = section_back(k).powi(2) / (2.0 * radius);
+            Vec4::new(-edges[0], height, edges[1], height)
+        });
+        Self {
+            road_from_world: frame.to_matrix().inverse(),
+            sections,
+        }
+    }
+
+    /// The road of `track` under a bike at `bike`, as it is drawn on a
+    /// circuit of this `scenery`: `None` where it is curled up into a tube.
+    pub fn on(track: &Track, scenery: &Scenery, bike: Vec3) -> Option<Self> {
+        let edges = |road, index| road_edges(track, scenery, road, index);
+        Self::between(track, bike, edges)
+    }
+
+    /// The same, with the edges of each road at each point as `edges` tells
+    /// them ([`road_edges`]).
+    fn between(
+        track: &Track,
+        bike: Vec3,
+        mut edges: impl FnMut(usize, usize) -> [f32; 2],
+    ) -> Option<Self> {
+        let mut nearest = track.nearest_at(bike.xz(), bike.y);
+        // A road off the lap begins on it: while still on the lap's asphalt,
+        // the lap, whose road goes on behind the bike too.
+        if nearest.road != 0
+            && let Some(lap) = track.on_the_lap_at(bike.xz(), bike.y)
+        {
+            nearest = lap;
+        }
+        let line = track.road(nearest.road);
+        if nearest.road == 0 && line.roll_at(nearest.index) > 1e-5 {
+            return None;
+        }
+        let (_, heading) = line.pose_at(nearest.index);
+        let level = track.height_beside(&nearest) + SURFACE_Y;
+        let frame = Transform::from_xyz(bike.x, level, bike.z)
+            .with_rotation(Quat::from_rotation_y(heading));
+        let road_from_world = frame.to_matrix().inverse();
+        // Its edges at each point of its centre line near the bike, those
+        // ahead first.
+        let reach = (section_back(SECTIONS - 1) / SAMPLE_SPACING * 1.5).ceil() as isize;
+        let count = line.sample_count() as isize;
+        let points: Vec<[Vec3; 2]> = (-reach..=reach)
+            .rev()
+            .filter_map(|k| {
+                let index = nearest.index as isize + k;
+                let index = match line.is_closed() {
+                    true => index.rem_euclid(count),
+                    false => Some(index).filter(|index| (0..count).contains(index))?,
+                } as usize;
+                let [left, right] = edges(nearest.road, index);
+                Some([left, -right].map(|lateral| {
+                    let point = track.surface_point_on(nearest.road, index, lateral);
+                    road_from_world.transform_point3(point + Vec3::Y * SURFACE_Y)
+                }))
+            })
+            .collect();
+        // Where each goes past each section, the nearest the bike if it
+        // turns back on itself; its last point, past its ends.
+        let edge_at = |side: usize, back: f32| {
+            let crossing = points
+                .windows(2)
+                .filter_map(|pair| {
+                    let (a, b) = (pair[0][side], pair[1][side]);
+                    (a.z <= back && back <= b.z).then(|| {
+                        let share = (back - a.z) / (b.z - a.z).max(1e-4);
+                        a.lerp(b, share)
+                    })
+                })
+                .min_by(|a, b| a.x.abs().total_cmp(&b.x.abs()));
+            let ends = [points[0][side], points[points.len() - 1][side]];
+            crossing.unwrap_or(ends[usize::from(back > 0.0)])
+        };
+        let sections = std::array::from_fn(|k| {
+            let [left, right] = [0, 1].map(|side| edge_at(side, section_back(k)));
+            Vec4::new(left.x, left.y, right.x, right.y)
+        });
+        Some(Self {
+            road_from_world,
+            sections,
+        })
+    }
+}
+
+/// The circuit being raced on.
+#[derive(SystemParam)]
+struct Raced<'w> {
+    track: Option<Res<'w, Track>>,
+    circuits: Option<Res<'w, Circuits>>,
+    current: Option<Res<'w, CurrentCircuit>>,
+}
+
+impl Raced<'_> {
+    fn scenery(&self) -> Option<&Scenery> {
+        let circuits = self.circuits.as_ref()?;
+        Some(&circuits.get(**self.current.as_ref()?).scenery)
+    }
+
+    /// Whether it, or how it looks, has changed since the last frame.
+    fn is_new(&self) -> bool {
+        self.track.as_ref().is_some_and(|track| track.is_changed())
+            || (self.circuits.as_ref()).is_some_and(|circuits| circuits.is_changed())
+            || (self.current.as_ref()).is_some_and(|current| current.is_changed())
+    }
+}
+
+/// The edges of the roads already looked for ([`road_edges`]: where a
+/// circuit forks, too much to look for all those round the bike every
+/// frame), by road and point.
+#[derive(Default)]
+struct EdgesFound(Vec<Vec<Option<[f32; 2]>>>);
+
+impl EdgesFound {
+    fn at(&mut self, track: &Track, scenery: &Scenery, road: usize, index: usize) -> [f32; 2] {
+        if self.0.is_empty() {
+            self.0 = (0..=track.side_roads().len())
+                .map(|road| vec![None; track.road(road).sample_count()])
+                .collect();
+        }
+        *self.0[road][index].get_or_insert_with(|| road_edges(track, scenery, road, index))
+    }
 }
 
 /// A bike as the shader keeps it sharp (`in_bike` in `speed_blur.wgsl`):
@@ -159,20 +323,21 @@ pub struct BikeShape {
     /// From the world to the bike's frame (see [`BikeFrame`]).
     pub local_from_world: Mat4,
     /// How far the bike reaches ahead of its frame's origin, to the front
-    /// of its front tyre, and behind it, to the back of its rear one (m);
-    /// the rest unused.
+    /// of its front tyre, and behind it, to the back of its rear one, and
+    /// how far under it its wheels hang, flying (m); the last unused.
     pub reach: Vec4,
 }
 
 impl BikeShape {
-    /// The bike drawn in `frame` (its [`BikeFrame`]'s), with `geometry`.
-    pub fn of(frame: &GlobalTransform, geometry: &Geometry) -> Self {
+    /// The bike drawn in `frame` (its [`BikeFrame`]'s), with `geometry`,
+    /// its wheels `hanging` so far under it (m).
+    pub fn of(frame: &GlobalTransform, geometry: &Geometry, hanging: f32) -> Self {
         Self {
             local_from_world: frame.to_matrix().inverse(),
             reach: Vec4::new(
                 -geometry.front_axle.z + geometry.front_radius,
                 geometry.rear_axle.z + geometry.rear_radius,
-                0.0,
+                hanging.max(0.0),
                 0.0,
             ),
         }
@@ -197,14 +362,14 @@ impl ExtractComponent for SpeedBlur {
 /// How the pass reads the depth of a camera's picture: not at all (on the
 /// web), or one sample a pixel, or one of the several a pixel has.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Depth {
+pub(super) enum Depth {
     Off,
     Single,
     Multisampled,
 }
 
 impl Depth {
-    fn of(msaa: &Msaa) -> Self {
+    pub(super) fn of(msaa: &Msaa) -> Self {
         if !READS_DEPTH {
             Depth::Off
         } else if msaa.samples() > 1 {
@@ -219,7 +384,7 @@ impl Depth {
 /// each camera, at an offset each, and the depth (a layout for each way of
 /// reading it, see [`Depth`]).
 #[derive(Resource)]
-struct BlurPipeline {
+pub(super) struct BlurPipeline {
     layouts: [BindGroupLayoutDescriptor; 3],
     sampler: Sampler,
     fullscreen_shader: FullscreenShader,
@@ -311,7 +476,7 @@ impl SpecializedRenderPipeline for BlurPipeline {
 /// The pipeline a camera's speed blur is drawn with, and how it reads the
 /// depth.
 #[derive(Component)]
-struct BlurPipelineId(CachedRenderPipelineId, Depth);
+pub(super) struct BlurPipelineId(CachedRenderPipelineId, Depth);
 
 /// The pipeline for each camera that blurs, for the picture it draws into.
 fn specialize(
@@ -332,7 +497,7 @@ fn specialize(
 /// the module's notes for why its bind group is made every time). Only
 /// while it blurs: then it has its [`SpeedBlur`] (and its offset among the
 /// cameras' settings this frame).
-fn speed_blur(
+pub(super) fn speed_blur(
     view: ViewQuery<(
         &ViewTarget,
         &BlurPipelineId,
@@ -417,22 +582,22 @@ fn read_depth(mut cameras: Query<&mut Camera3d, Added<SpeedBlur>>) {
     }
 }
 
-/// The road under a bike at `bike` with `up` the way up off it (a unit
-/// vector), as [`SpeedBlur::road`] takes it.
-pub fn road_plane(bike: Vec3, up: Vec3) -> Vec4 {
-    up.extend(up.dot(bike))
-}
-
 /// Each rider's camera's speed blur, from its bike as its camera follows
 /// it ([`ChaseCamera`]): how fast it goes, where it is and which way the
 /// road ahead goes. None but in a race, with the setting on.
 fn aim_speed_blur(
     state: Option<Res<State<GameState>>>,
     settings: Res<Settings>,
+    circuit: Raced,
     mut cameras: Query<(&ChaseCamera, &Camera, &GlobalTransform, &mut SpeedBlur)>,
     frames: Query<(&BikeFrame, &GlobalTransform)>,
-    geometries: Query<&Geometry>,
+    drawn: Query<(&Geometry, &BikeState)>,
+    mut found: Local<EdgesFound>,
 ) {
+    if circuit.is_new() {
+        found.0.clear();
+    }
+    let raced = circuit.track.as_deref().zip(circuit.scenery());
     let racing = state.is_some_and(|state| *state.get() == GameState::Race);
     for (chase, camera, transform, mut blur) in &mut cameras {
         let strength = if racing && settings.speed_blur && chase.ahead != Vec3::ZERO {
@@ -456,10 +621,26 @@ fn aim_speed_blur(
         let size = rect.size().as_vec2().max(Vec2::ONE);
         let world_from_clip = transform.to_matrix() * camera.clip_from_view().inverse();
         let road_up = chase.road_up.normalize_or(Vec3::Y);
+        let footing = match chase.looped {
+            Some((edges, radius)) => {
+                Footing::straight(chase.bike, chase.ahead, road_up, edges, radius)
+            }
+            None => raced
+                .and_then(|(track, scenery)| {
+                    Footing::between(track, chase.bike, |road, index| {
+                        found.at(track, scenery, road, index)
+                    })
+                })
+                .unwrap_or_else(|| {
+                    let sides = [TUBE_HALF; 2];
+                    Footing::straight(chase.bike, chase.ahead, road_up, sides, f32::INFINITY)
+                }),
+        };
         let (bikes, count) = nearest_bikes(
             from,
             frames.iter().filter_map(|(frame, transform)| {
-                Some((transform, geometries.get(frame.bike).ok()?))
+                let (geometry, state) = drawn.get(frame.bike).ok()?;
+                Some((transform, geometry, state.hanging()))
             }),
         );
         *blur = SpeedBlur {
@@ -471,7 +652,8 @@ fn aim_speed_blur(
             count,
             padding: 0.0,
             world_from_clip,
-            road: road_plane(chase.bike, road_up),
+            road_from_world: footing.road_from_world,
+            sections: footing.sections,
             bikes,
         };
     }
@@ -482,22 +664,25 @@ fn aim_speed_blur(
 /// geometry; and how many there are.
 pub fn nearest_bikes<'a>(
     eye: Vec3,
-    bikes: impl Iterator<Item = (&'a GlobalTransform, &'a Geometry)>,
+    bikes: impl Iterator<Item = (&'a GlobalTransform, &'a Geometry, f32)>,
 ) -> ([BikeShape; SHAPES], u32) {
-    let mut near: Vec<(f32, &GlobalTransform, &Geometry)> = bikes
-        .map(|(frame, geometry)| (frame.translation().distance(eye), frame, geometry))
-        .filter(|(distance, _, _)| *distance < SHAPES_REACH)
+    let mut near: Vec<(f32, BikeShape)> = bikes
+        .map(|(frame, geometry, hanging)| {
+            let shape = BikeShape::of(frame, geometry, hanging);
+            (frame.translation().distance(eye), shape)
+        })
+        .filter(|(distance, _)| *distance < SHAPES_REACH)
         .collect();
     near.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut shapes = [BikeShape::default(); SHAPES];
-    for (shape, (_, frame, geometry)) in shapes.iter_mut().zip(&near) {
-        *shape = BikeShape::of(frame, geometry);
+    for (shape, (_, near)) in shapes.iter_mut().zip(&near) {
+        *shape = *near;
     }
     (shapes, near.len().min(SHAPES) as u32)
 }
 
-#[cfg(test)]
-mod tests {
+#[cfg(any(test, feature = "testing"))]
+pub mod tests {
     use super::*;
 
     #[test]
@@ -526,7 +711,11 @@ mod tests {
     #[test]
     fn the_shader_takes_whole_lines_of_sixteen_bytes() {
         assert_eq!(BikeShape::min_size().get(), 80);
-        assert_eq!(SpeedBlur::min_size().get(), 128 + 80 * SHAPES as u64);
+        let sections = 16 * SECTIONS as u64;
+        assert_eq!(
+            SpeedBlur::min_size().get(),
+            176 + sections + 80 * SHAPES as u64
+        );
     }
 
     /// A rider's camera behind a bike going `speed` (a share of the top
@@ -577,12 +766,161 @@ mod tests {
         *app.world().get::<SpeedBlur>(entity).unwrap()
     }
 
-    /// How high over the road (m) what is drawn at `at` (across and down
-    /// the viewport) at the depth `z` is, as the shader works it out.
-    fn height_over_road(blur: &SpeedBlur, at: Vec2, z: f32) -> f32 {
+    /// How much of `point` (in the world) is the road, as the shader works
+    /// it out (`on_road` in `speed_blur.wgsl`, its constants mirrored).
+    fn on_road(footing: &Footing, point: Vec3) -> f32 {
+        let local = footing.road_from_world.transform_point3(point);
+        let at = (local.z / SPACING + 7.5).clamp(0.0, 15.0);
+        let first = (at as usize).min(14);
+        let sides = footing.sections[first].lerp(footing.sections[first + 1], at - first as f32);
+        let inside = (local.x - sides.x).min(sides.z - local.x);
+        let share = (local.x - sides.x) / (sides.z - sides.x).max(0.01);
+        let height = local.y - sides.y.lerp(sides.w, share.clamp(0.0, 1.0));
+        smoothstep(0.0, 0.2, inside)
+            * (1.0 - smoothstep(0.15, 0.35, height))
+            * (1.0 - smoothstep(1.0, 1.5, -height))
+            * smoothstep(0.0, 3.0, 7.5 * SPACING - local.z.abs())
+    }
+
+    /// How much of what is drawn at `at` (across and down the viewport) at
+    /// the depth `z` is the road.
+    fn road_drawn_at(blur: &SpeedBlur, at: Vec2, z: f32) -> f32 {
         let clip = Vec4::new(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, z, 1.0);
         let world = blur.world_from_clip * clip;
-        (world.truncate() / world.w).dot(blur.road.truncate()) - blur.road.w
+        let footing = Footing {
+            road_from_world: blur.road_from_world,
+            sections: blur.sections,
+        };
+        on_road(&footing, world.truncate() / world.w)
+    }
+
+    #[test]
+    fn the_shader_has_the_same_sections() {
+        let shader = include_str!("speed_blur.wgsl");
+        for line in [
+            format!("sections: array<vec4<f32>, {SECTIONS}>,"),
+            format!("const SPACING: f32 = {SPACING:?};"),
+        ] {
+            assert!(shader.contains(&line), "{line}");
+        }
+        assert_eq!(section_back(0), -7.5 * SPACING);
+        assert_eq!(section_back(SECTIONS - 1), 7.5 * SPACING);
+    }
+
+    pub fn only_the_road_blurs_from_edge_to_edge_on(circuits: &'static Circuits) {
+        let mut wrong = Vec::new();
+        for circuit in circuits.iter() {
+            let track = Track::new(&circuit.layout);
+            let scenery = &circuit.scenery;
+            for number in 0..=track.side_roads().len() {
+                let line = track.road(number);
+                for index in (12..line.sample_count() - 12).step_by(7) {
+                    // Only where it is a road of its own.
+                    if number > 0 && line.apart_at(index) < 1.0 {
+                        continue;
+                    }
+                    let at = |index, lateral, up| {
+                        track.surface_point_on(number, index, lateral) + Vec3::Y * (SURFACE_Y + up)
+                    };
+                    let bike = at(index, 2.0, 0.0);
+                    let Some(footing) = Footing::on(&track, scenery, bike) else {
+                        continue;
+                    };
+                    // Behind the bike, where its camera sees the road.
+                    for behind in 0..=4 {
+                        let index = index - behind;
+                        let place = format!("{} road {number} at {index}", circuit.name);
+                        // (Where it widens, at a fork or a curb's end, over the
+                        // points either side.)
+                        let near = index - 2..=index + 2;
+                        // (Nor across a ledge, where the road ends in the air.)
+                        let jumps = near.clone().map(|index| line.jump_at(index));
+                        let (low, high) = jumps.fold((f32::MAX, 0.0), |(low, high), jump| {
+                            (jump.min(low), jump.max(high))
+                        });
+                        let ledges = circuit.layout.jumps.iter().map(|jump| jump.ledge);
+                        let ledge = ledges.fold(0.0, f32::max);
+                        if ledge > 0.0 && high - low >= ledge {
+                            continue;
+                        }
+                        let edges = (near.clone())
+                            .map(|index| road_edges(&track, scenery, number, index))
+                            .reduce(|a, b| [a[0].max(b[0]), a[1].max(b[1])])
+                            .expect("five points");
+                        for (side, edge) in [(1.0, edges[0]), (-1.0, edges[1])] {
+                            let own = (near.clone())
+                                .map(|index| line.half_width_at(index))
+                                .fold(f32::MAX, f32::min);
+                            for lateral in [0.0, 0.5 * own, own - 0.4] {
+                                let road = on_road(&footing, at(index, side * lateral, 0.0));
+                                if road <= 0.7 {
+                                    let local = footing.road_from_world.transform_point3(at(
+                                        index,
+                                        side * lateral,
+                                        0.0,
+                                    ));
+                                    wrong.push(format!(
+                                        "{place}, {lateral} of {own}: {road}, at {local:.2}"
+                                    ));
+                                }
+                            }
+                            for (lateral, up) in
+                                [(edge + 0.6, 0.0), (0.5 * own, 1.0), (0.5 * own, -3.0)]
+                            {
+                                let road = on_road(&footing, at(index, side * lateral, up));
+                                if road > 0.0 {
+                                    wrong.push(format!("{place}, {lateral} up {up}: {road}"));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let some = &wrong[..wrong.len().min(40)];
+        assert!(wrong.is_empty(), "{} places: {some:#?}", wrong.len());
+    }
+
+    #[test]
+    fn only_the_road_blurs_from_edge_to_edge() {
+        only_the_road_blurs_from_edge_to_edge_on(&crate::testing::DEMO);
+    }
+
+    #[test]
+    fn from_the_top_of_a_wall_the_valley_beside_it_stays_sharp() {
+        let table = crate::track::Jump {
+            along: 100.0,
+            height: 2.0,
+            up: 13.0,
+            top: 20.0,
+            down: 30.0,
+            count: 1,
+            every: 0.0,
+            ledge: 0.0,
+        };
+        let track = Track::new(&crate::testing::motocross_oval(&[table]));
+        let scenery: &'static Scenery =
+            Box::leak(Box::new(crate::testing::ramparts(&[(0.0, 300.0)])));
+        // Up its ramp and over its lip too.
+        for along in (60..180).step_by(3) {
+            let index = track.index_at(along as f32);
+            let bike = track.surface_point(index, 1.0) + Vec3::Y * SURFACE_Y;
+            let footing = Footing::on(&track, scenery, bike).expect("no tube");
+            for behind in 0..4 {
+                let here = |lateral, up| {
+                    let point = track.surface_point(index - behind, lateral);
+                    on_road(&footing, point + Vec3::Y * (SURFACE_Y + up))
+                };
+                for lateral in [-5.5, 0.0, 5.5] {
+                    assert!(here(lateral, 0.0) > 0.9, "{along} {behind} {lateral}");
+                }
+                // Its slabs up to its parapets; not those, nor the trees
+                // lower down.
+                assert_eq!(here(6.4, 0.0), 0.0);
+                assert_eq!(here(9.0, -6.0), 0.0);
+                assert_eq!(here(-20.0, -3.0), 0.0);
+            }
+        }
     }
 
     /// Where `point` is drawn by the camera `blur` is aimed for: across and
@@ -599,15 +937,15 @@ mod tests {
         // The rider, drawn where it is kept sharp, 0.8 m over the road.
         let (at, z) = drawn_at(&blur, Vec3::Y * RIDER);
         assert!(at.abs_diff_eq(blur.keep, 1e-4), "{at} {}", blur.keep);
-        assert!((height_over_road(&blur, at, z) - RIDER).abs() < 1e-3);
+        assert_eq!(road_drawn_at(&blur, at, z), 0.0);
         // The road beside and a little behind the bike, under it in the
         // picture, is the road; a bike riding there stands over it.
         for road in [Vec3::new(1.5, 0.0, 1.0), Vec3::new(-2.0, 0.0, 2.5)] {
             let (at, z) = drawn_at(&blur, road);
             assert!(at.y > blur.keep.y && z > 0.0 && z < 1.0, "{at} {z}");
-            assert!(height_over_road(&blur, at, z).abs() < 1e-3);
+            assert_eq!(road_drawn_at(&blur, at, z), 1.0);
             let (at, z) = drawn_at(&blur, road + Vec3::Y * 0.6);
-            assert!((height_over_road(&blur, at, z) - 0.6).abs() < 1e-3);
+            assert_eq!(road_drawn_at(&blur, at, z), 0.0);
         }
     }
 
@@ -620,7 +958,7 @@ mod tests {
         let along = (-shape.reach.x - 0.1 - local.z).max(local.z - shape.reach.y - 0.3);
         let past = along
             .max(local.x.abs() - wide)
-            .max(-0.06 - local.y)
+            .max(-0.06 - shape.reach.z - local.y)
             .max(local.y - 1.9);
         1.0 - smoothstep(0.0, 0.03, past)
     }
@@ -648,7 +986,7 @@ mod tests {
         let bike = Transform::from_xyz(3.0, 0.7, -5.0).with_rotation(road);
         let lean = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
         let frame = GlobalTransform::from(bike.with_rotation(road * lean));
-        let shape = BikeShape::of(&frame, &geometry);
+        let shape = BikeShape::of(&frame, &geometry, 0.0);
         let world = |point: Vec3| frame.transform_point(point);
         // The bottoms of its tyres, where they touch the road, their
         // shoulders and its rider's helmet.
@@ -669,6 +1007,13 @@ mod tests {
         for (x, z) in [(0.3, 0.0), (-0.3, 0.6), (0.0, 1.6), (0.0, -1.4), (2.0, 0.0)] {
             assert_eq!(in_bike(&shape, road_at(x, z)), 0.0, "{x} {z}");
         }
+        // Flying, its wheels hang under where the road was: all of them.
+        let hanging = 0.1;
+        let shape = BikeShape::of(&frame, &geometry, hanging);
+        let bottom = Vec3::Y * (geometry.rear_radius + hanging);
+        assert_eq!(in_bike(&shape, world(geometry.rear_axle - bottom)), 1.0);
+        let under = bottom + Vec3::Y * 0.1;
+        assert_eq!(in_bike(&shape, world(geometry.rear_axle - under)), 0.0);
     }
 
     #[test]
@@ -677,7 +1022,7 @@ mod tests {
         let frames: Vec<GlobalTransform> = [30.0, 2.0, 90.0, 8.0]
             .map(|z| GlobalTransform::from_xyz(0.0, 0.0, z))
             .to_vec();
-        let (shapes, count) = nearest_bikes(Vec3::ZERO, frames.iter().map(|f| (f, &geometry)));
+        let (shapes, count) = nearest_bikes(Vec3::ZERO, frames.iter().map(|f| (f, &geometry, 0.0)));
         assert_eq!(count, 3);
         let at = |shape: &BikeShape| shape.local_from_world.inverse().w_axis.z;
         assert_eq!(
@@ -688,7 +1033,7 @@ mod tests {
         let many: Vec<GlobalTransform> = (0..12)
             .map(|z| GlobalTransform::from_xyz(0.0, 0.0, z as f32))
             .collect();
-        let (_, count) = nearest_bikes(Vec3::ZERO, many.iter().map(|f| (f, &geometry)));
+        let (_, count) = nearest_bikes(Vec3::ZERO, many.iter().map(|f| (f, &geometry, 0.0)));
         assert_eq!(count as usize, SHAPES);
     }
 
@@ -706,8 +1051,10 @@ mod tests {
             fast.center.y < 0.5 && fast.keep.y > fast.center.y,
             "{fast:?}"
         );
-        // The road under the bike, level, through it; no bikes drawn.
-        assert_eq!(fast.road, Vec4::new(0.0, 1.0, 0.0, 0.0));
+        // The road under the bike, level and straight, through it; no bikes
+        // drawn.
+        assert!(fast.road_from_world.abs_diff_eq(Mat4::IDENTITY, 1e-5));
+        assert_eq!(fast.sections, [Vec4::new(-5.0, 0.0, 5.0, 0.0); SECTIONS]);
         assert_eq!(fast.count, 0);
         assert_eq!(aimed(GameState::Race, true, 0.3).strength, 0.0);
         assert_eq!(aimed(GameState::Race, false, 1.0).strength, 0.0);

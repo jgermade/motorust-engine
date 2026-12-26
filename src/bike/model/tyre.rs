@@ -32,12 +32,9 @@ const REPEATS: f32 = 18.0;
 /// The widest part of the old tyre is measured beyond [`Shape::width_from`]
 /// of the radius, and the new one is a little narrower than it.
 const WIDTH_SCALE: f32 = 0.95;
-/// The cross-section is made of two half superellipses: on the crown, round
-/// from one shoulder to the other ([`Shape::crown`]), and squarer towards
-/// the rim, where the tyre is as wide as the rim it covers.
-const BEAD_SQUARENESS: f32 = 4.0;
-
 /// How a kind of tyre sits on its wheel, as fractions of the wheel's radius.
+/// Its cross-section is made of two half superellipses: on the crown, round
+/// from one shoulder to the other, and towards the rim.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     /// Where the new tyre meets the rim.
@@ -51,6 +48,9 @@ pub struct Shape {
     pub width_from: f32,
     /// How square the crown of the cross-section is: 2, an ellipse.
     pub crown: f32,
+    /// And how square it is towards the rim: the squarer, the wider the rim
+    /// it covers.
+    pub flanks: f32,
 }
 
 /// A slick: the Meshy road tyres are rings from about 0.62 of the radius
@@ -63,17 +63,20 @@ const SLICK: Shape = Shape {
     strip_reach: 0.67,
     width_from: 0.7,
     crown: 2.0,
+    flanks: 4.0,
 };
 
 /// A knobbly tyre: a motocross bike's rims are big (21 and 19 inches), the
 /// Meshy ones ending at 0.74 of the radius and their tyres from 0.75 out;
-/// the carcass is squarer, its knobs carrying its edges.
+/// the carcass is squarer, its knobs carrying its edges, and narrows down to
+/// a rim half as wide as it.
 const KNOBBLY: Shape = Shape {
     bead: 0.745,
     strip: 0.745,
     strip_reach: 0.78,
     width_from: 0.8,
     crown: 2.8,
+    flanks: 2.3,
 };
 
 /// A knobbly tyre's knobs: how many rows of them round the tyre, how high
@@ -184,12 +187,16 @@ pub fn strip(mut mesh: Mesh, axle: Vec3, radius: f32, shape: Shape) -> (Mesh, f3
 
 /// Where a point of the cross-section is, `alpha` radians round it from the
 /// crown: across (-1 to 1, of the half width) and up (-1 to 1, of the half
-/// height), and the outward normal for a section `half` metres big whose
-/// crown is as square as `crown` (2, an ellipse).
-fn section(alpha: f32, half: Vec2, crown: f32) -> (Vec2, Vec2) {
+/// height), and the outward normal for a section `half` metres big, as
+/// square as the `shape` says.
+fn section(alpha: f32, half: Vec2, shape: Shape) -> (Vec2, Vec2) {
     let (sin, cos) = alpha.sin_cos();
     let power = |v: f32, p: f32| v.signum() * v.abs().powf(p);
-    let n = if cos >= 0.0 { crown } else { BEAD_SQUARENESS };
+    let n = if cos >= 0.0 {
+        shape.crown
+    } else {
+        shape.flanks
+    };
     let point = Vec2::new(power(sin, 2.0 / n), power(cos, 2.0 / n));
     let normal = Vec2::new(
         power(point.x, n - 1.0) / half.x,
@@ -251,7 +258,7 @@ pub fn mesh(radius: f32, half_width: f32, compound: Compound) -> Mesh {
         let (sin, cos) = angle.sin_cos();
         for j in 0..=PROFILE {
             let alpha = -PI + TAU * j as f32 / PROFILE as f32;
-            let (point, normal) = section(alpha, half, shape.crown);
+            let (point, normal) = section(alpha, half, shape);
             let across = point.x * half.x;
             let out = middle + point.y * half.y;
             positions.push([across, out * cos, out * sin]);
@@ -278,7 +285,7 @@ pub fn mesh(radius: f32, half_width: f32, compound: Compound) -> Mesh {
             Knobs {
                 middle,
                 half,
-                crown: shape.crown,
+                shape,
                 height: knob,
             },
         );
@@ -296,12 +303,12 @@ pub fn mesh(radius: f32, half_width: f32, compound: Compound) -> Mesh {
 }
 
 /// A knobbly tyre's carcass, for its knobs to stand on: the middle of its
-/// cross-section from the axle and its half size (m), how square its crown
-/// is, and how high the knobs stand out of it (m).
+/// cross-section from the axle and its half size (m), its shape, and how
+/// high the knobs stand out of it (m).
 struct Knobs {
     middle: f32,
     half: Vec2,
-    crown: f32,
+    shape: Shape,
     height: f32,
 }
 
@@ -320,14 +327,14 @@ fn knobs(
     let Knobs {
         middle,
         half,
-        crown,
+        shape,
         height,
     } = carcass;
     // A point of the carcass, `angle` round the tyre and `alpha` round the
     // cross-section, and its outward normal.
     let surface = |angle: f32, alpha: f32| {
         let (sin, cos) = angle.sin_cos();
-        let (point, normal) = section(alpha, half, crown);
+        let (point, normal) = section(alpha, half, shape);
         let out = middle + point.y * half.y;
         (
             Vec3::new(point.x * half.x, out * cos, out * sin),
@@ -565,8 +572,8 @@ pub mod tests {
         let half = Vec2::new(0.07, 0.06);
         for j in 0..PROFILE {
             let alpha = -PI + TAU * (j as f32 + 0.5) / PROFILE as f32;
-            for crown in [SLICK.crown, KNOBBLY.crown] {
-                let (point, normal) = section(alpha, half, crown);
+            for shape in [SLICK, KNOBBLY] {
+                let (point, normal) = section(alpha, half, shape);
                 assert!(point.dot(normal) > 0.0, "{alpha}");
                 assert!((normal.length() - 1.0).abs() < 1e-4);
             }
@@ -617,15 +624,15 @@ pub mod tests {
         // Half way out to the shoulder the tread has dropped as much as on
         // an ellipse: round, not flat-topped.
         let half = Vec2::new(0.08, 0.06);
-        let (top, _) = section(0.0, half, SLICK.crown);
-        let (shoulder, normal) = section(PI / 4.0, half, SLICK.crown);
+        let (top, _) = section(0.0, half, SLICK);
+        let (shoulder, normal) = section(PI / 4.0, half, SLICK);
         assert!((top.y - 1.0).abs() < 1e-5);
         let ellipse = (1.0 - shoulder.x * shoulder.x).sqrt();
         assert!((shoulder.y - ellipse).abs() < 1e-3, "{shoulder:?}");
         // Leaning over 60 degrees, the bike is still on the tread.
         let lean = normal.x.atan2(normal.y);
         assert!(lean < TREAD_ANGLE);
-        let (edge, normal) = section(TREAD_ANGLE, half, SLICK.crown);
+        let (edge, normal) = section(TREAD_ANGLE, half, SLICK);
         assert!(
             normal.x.atan2(normal.y) > 60f32.to_radians(),
             "{edge:?} {normal:?}"

@@ -119,16 +119,21 @@ struct RiverPoint {
     downstream: f32,
 }
 
+/// What a lake over the sea's level (a dam's, a tarn) does to the ground:
+/// its bed, and the rim that holds it in.
+pub struct LakeGround {
+    /// Its shore, a smooth closed curve, and the box round it and its rim.
+    shore: Vec<Vec2>,
+    lake_box: (Vec2, Vec2),
+    level: f32,
+}
+
 /// What a dam does to the ground round it, worked out once for each dam.
 pub struct DamGround {
     /// Where the road runs along the crest: the dam covers the ground under
     /// it, which is shaped as if the road were not there.
     pub crest: Span,
-    /// The lake's shore, a smooth closed curve, and the box round it and
-    /// its rim.
-    shore: Vec<Vec2>,
-    lake_box: (Vec2, Vec2),
-    level: f32,
+    pub lake: LakeGround,
     /// The river's course with the far wall's height at each point, and the
     /// box round it and its walls.
     river: Vec<(Vec2, f32)>,
@@ -138,23 +143,14 @@ pub struct DamGround {
     road_bank: f32,
 }
 
-impl DamGround {
-    pub fn new(dam: &Dam) -> Self {
-        let shore = closed_curve(dam.lake, SHORE_SPACING);
+impl LakeGround {
+    pub fn new(shore: &[Vec2], level: f32) -> Self {
+        let shore = closed_curve(shore, SHORE_SPACING);
         let lake_box = bounds(shore.iter().copied(), LAKE_RIM);
-        let river = dam.river.to_vec();
-        let river_box = bounds(
-            river.iter().map(|&(point, _)| point),
-            RIVER_HALF_WIDTH + POOL + VALLEY + FAR_WALL_FADE + FAR_WALL_RAGGED,
-        );
         Self {
-            crest: dam.crest,
             shore,
             lake_box,
-            level: dam.level,
-            river,
-            river_box,
-            road_bank: dam.road_bank.sign(),
+            level,
         }
     }
 
@@ -163,6 +159,58 @@ impl DamGround {
     pub fn level_by(&self, point: Vec2) -> Option<f32> {
         (within(self.lake_box, point) && signed_distance(&self.shore, point) > -LAKE_RIM)
             .then_some(self.level)
+    }
+
+    /// The ground at `point` with the lake, where it would otherwise stand at
+    /// `height`; `free` is how much of the change is made (0 on a road).
+    pub fn shape(&self, point: Vec2, height: f32, free: f32) -> f32 {
+        let height = height.lerp(self.rim(point, height), free);
+        height.lerp(self.bed(point, height), free)
+    }
+
+    /// The lake's bed, under the water.
+    fn bed(&self, point: Vec2, height: f32) -> f32 {
+        if !within(self.lake_box, point) {
+            return height;
+        }
+        let inside = signed_distance(&self.shore, point);
+        if inside <= 0.0 {
+            return height;
+        }
+        let deep = (inside * LAKE_SHELVING).min(LAKE_DEPTH);
+        height.min(self.level - LAKE_EDGE_DEPTH - deep)
+    }
+
+    /// The ground round the lake, holding its water in (but where the dam
+    /// does, across the gorge, which is cut through it).
+    fn rim(&self, point: Vec2, height: f32) -> f32 {
+        if !within(self.lake_box, point) {
+            return height;
+        }
+        let out = -signed_distance(&self.shore, point);
+        if !(0.0..=LAKE_RIM).contains(&out) {
+            return height;
+        }
+        let rim = self.level + LAKE_RIM_RISE + LAKE_RIM_SLOPE * out;
+        let hold = 1.0 - smoothstep(0.6 * LAKE_RIM, LAKE_RIM, out);
+        height.lerp(height.max(rim), hold)
+    }
+}
+
+impl DamGround {
+    pub fn new(dam: &Dam) -> Self {
+        let river = dam.river.to_vec();
+        let river_box = bounds(
+            river.iter().map(|&(point, _)| point),
+            RIVER_HALF_WIDTH + POOL + VALLEY + FAR_WALL_FADE + FAR_WALL_RAGGED,
+        );
+        Self {
+            crest: dam.crest,
+            lake: LakeGround::new(dam.lake, dam.level),
+            river,
+            river_box,
+            road_bank: dam.road_bank.sign(),
+        }
     }
 
     /// The ground at `point` with the dam's river and lake, where it would
@@ -174,9 +222,9 @@ impl DamGround {
         }
         // The rim first, then the gorge, cut through it under the dam, and
         // last the lake's bed.
-        let height = height.lerp(self.rim(point, height), free);
+        let height = height.lerp(self.lake.rim(point, height), free);
         let height = height.lerp(self.gorge(point, height), free);
-        height.lerp(self.lake_bed(point, height), free)
+        height.lerp(self.lake.bed(point, height), free)
     }
 
     /// The river's bed, the bank dropping to it from the road and the far
@@ -263,34 +311,6 @@ impl DamGround {
         }
         best
     }
-
-    /// The lake's bed, under the water.
-    fn lake_bed(&self, point: Vec2, height: f32) -> f32 {
-        if !within(self.lake_box, point) {
-            return height;
-        }
-        let inside = signed_distance(&self.shore, point);
-        if inside <= 0.0 {
-            return height;
-        }
-        let deep = (inside * LAKE_SHELVING).min(LAKE_DEPTH);
-        height.min(self.level - LAKE_EDGE_DEPTH - deep)
-    }
-
-    /// The ground round the lake, holding its water in (but where the dam
-    /// does, across the gorge, which is cut through it).
-    fn rim(&self, point: Vec2, height: f32) -> f32 {
-        if !within(self.lake_box, point) {
-            return height;
-        }
-        let out = -signed_distance(&self.shore, point);
-        if !(0.0..=LAKE_RIM).contains(&out) {
-            return height;
-        }
-        let rim = self.level + LAKE_RIM_RISE + LAKE_RIM_SLOPE * out;
-        let hold = 1.0 - smoothstep(0.6 * LAKE_RIM, LAKE_RIM, out);
-        height.lerp(height.max(rim), hold)
-    }
 }
 
 /// The box round `points`, `margin` metres bigger all round.
@@ -338,21 +358,21 @@ pub struct PreparedLake {
     pub mirror: PreparedMirror,
 }
 
-/// What a dam's lake mirrors is mapped round its shore, as far as
+/// What a lake mirrors is mapped round its `shore`, as far as
 /// [`MIRROR_REACH`], a texel every [`MIRROR_TEXEL`].
-pub(super) fn lake_reach(dam: &Dam) -> Reach {
-    let shore = closed_curve(dam.lake, SHORE_SPACING);
+pub(super) fn lake_reach(shore: &[Vec2], level: f32) -> Reach {
+    let shore = closed_curve(shore, SHORE_SPACING);
     let (min, max) = bounds(shore.iter().copied(), MIRROR_REACH);
     Reach {
         min,
         max,
         texel: MIRROR_TEXEL,
-        level: dam.level,
+        level,
         follow: MIRROR_FOLLOW,
     }
 }
 
-/// The lakes of `scenery`'s dams, with the maps their water mirrors (worked
+/// The lakes of `scenery`'s dams, and its tarns, with the maps their water mirrors (worked
 /// out on `threads` threads).
 pub fn prepare_lakes(
     track: &Track,
@@ -361,17 +381,17 @@ pub fn prepare_lakes(
     textures: &WorldTextures,
     threads: usize,
 ) -> Vec<PreparedLake> {
-    scenery
-        .dams
-        .iter()
-        .map(|dam| PreparedLake {
-            mesh: lake_mesh(dam),
+    let dams = scenery.dams.iter().map(|dam| (dam.lake, dam.level));
+    let tarns = scenery.tarns.iter().map(|tarn| (tarn.shore, tarn.level));
+    dams.chain(tarns)
+        .map(|(shore, level)| PreparedLake {
+            mesh: lake_mesh(shore, level),
             mirror: prepare_mirror(
                 track,
                 terrain,
                 scenery,
                 textures,
-                &lake_reach(dam),
+                &lake_reach(shore, level),
                 &|_| false,
                 deep(scenery.water),
                 threads,
@@ -576,15 +596,15 @@ pub(super) fn dam_mesh(track: &Track, terrain: &Terrain, dam: &Dam) -> Mesh {
 
 /// The lake's water: level, a fan from the middle of its shore out to a
 /// little past it, under the ground.
-fn lake_mesh(dam: &Dam) -> Mesh {
-    let shore = closed_curve(dam.lake, SHORE_SPACING);
+fn lake_mesh(shore: &[Vec2], level: f32) -> Mesh {
+    let shore = closed_curve(shore, SHORE_SPACING);
     let middle = shore.iter().copied().sum::<Vec2>() / shore.len() as f32;
     let mut mesh = MeshBuilder::default();
     let at = |p: Vec2| {
         let p = p + (p - middle).normalize_or_zero() * LAKE_WATER_PAST;
-        (Vec3::new(p.x, dam.level, p.y), p / 8.0)
+        (Vec3::new(p.x, level, p.y), p / 8.0)
     };
-    let centre = (Vec3::new(middle.x, dam.level, middle.y), middle / 8.0);
+    let centre = (Vec3::new(middle.x, level, middle.y), middle / 8.0);
     for k in 0..shore.len() {
         let (a, b) = (shore[k], shore[(k + 1) % shore.len()]);
         mesh.triangle([centre, at(a), at(b)], Vec3::Y, Color::WHITE);
@@ -637,7 +657,7 @@ pub mod tests {
     pub fn with_a_dam(
         circuits: &'static crate::circuits::Circuits,
     ) -> (Track, Terrain, &'static Dam) {
-        let circuit = &circuits[1];
+        let circuit = circuits.named("Turbo Bay");
         let track = Track::new(&circuit.layout);
         let terrain = Terrain::new(&track, &circuit.scenery);
         (track, terrain, &circuit.scenery.dams[0])
@@ -803,12 +823,12 @@ pub mod tests {
     ) {
         let (track, terrain, dam) = with_a_dam(circuits);
         let grass = Color::srgb(0.4, 0.55, 0.2).to_linear();
-        let scenery = &circuits[1].scenery;
+        let scenery = &circuits.named("Turbo Bay").scenery;
         let (corner, size, highest, image) = surroundings_map(
             &track,
             &terrain,
             scenery,
-            &lake_reach(dam),
+            &lake_reach(dam.lake, dam.level),
             &|_| false,
             Vec3::Y,
             grass,
@@ -889,7 +909,8 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
     ) {
         let (track, _, dam) = with_a_dam(circuits);
-        let sun = crate::world::sky::Palette::of(circuits[1].scenery.sky).sun_direction();
+        let sun =
+            crate::world::sky::Palette::of(circuits.named("Turbo Bay").scenery.sky).sun_direction();
         let sun = Vec2::new(sun.x, sun.z).normalize();
         let downstream = -dam.lake_side.sign();
         for i in indices(&track, dam.crest, track.lap_length()) {

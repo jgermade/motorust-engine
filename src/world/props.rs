@@ -19,7 +19,7 @@ use super::scenery::{
 use super::terrain::{Ground, SEA_LEVEL, Terrain};
 use super::textures::WorldTextures;
 use super::themes::Stage;
-use super::trees::{LEVELS, Tree, TreeModel, lighter};
+use super::trees::{LEVELS, Tree, TreeModel, lighter, under_snow};
 use crate::geometry::{heading_of, random01, smoothstep, value_noise};
 use crate::shapes::{between, tube};
 use crate::track::{Track, WALL_DISTANCE};
@@ -83,6 +83,7 @@ pub fn spawn_props(
         assets,
     );
     super::petals::spawn_petals(world, track, terrain, scenery.petals, assets);
+    super::clouds::spawn_storms(world, track, terrain, scenery, assets);
     // The flowers no theme put among its own, clear of all put so far.
     if let Some(flowers) = assets.flowers.take() {
         let meadows = super::flowers::spawn_flowers(
@@ -156,7 +157,8 @@ pub fn spawn_props(
         assets,
     );
     landmarks::spawn_rings(world, track, scenery.rings, assets);
-    landmarks::spawn_waterfalls(world, track, terrain, scenery.waterfalls, assets);
+    landmarks::spawn_waterfalls(world, track, terrain, scenery, assets);
+    super::lava::spawn_lava(world, track, terrain, scenery, assets);
     for lighthouse in scenery.lighthouses {
         spawn_lighthouse(world, terrain, lighthouse, assets);
         occupied.push(lighthouse_clearing(lighthouse));
@@ -569,6 +571,9 @@ fn foliage(species: Species) -> (Color, Color) {
         Species::ChinesePine => (Color::srgb(0.03, 0.14, 0.05), Color::srgb(0.14, 0.38, 0.16)),
         Species::WildApricot => (Color::srgb(0.50, 0.34, 0.38), Color::srgb(0.96, 0.78, 0.82)),
         Species::AutumnOak => (Color::srgb(0.40, 0.12, 0.03), Color::srgb(0.94, 0.50, 0.10)),
+        Species::Fir | Species::SnowyFir => {
+            (Color::srgb(0.02, 0.10, 0.05), Color::srgb(0.10, 0.28, 0.12))
+        }
     }
 }
 
@@ -588,7 +593,7 @@ fn classic_shape(kind: Species) -> Species {
         Species::Ginkgo | Species::Bamboo => Species::Poplar,
         Species::Sakura => Species::Almond,
         Species::BlackPine | Species::ChinesePine => Species::UmbrellaPine,
-        Species::Sugi => Species::Tall,
+        Species::Sugi | Species::Fir | Species::SnowyFir => Species::Tall,
         Species::WildApricot => Species::Almond,
         Species::AutumnOak => Species::Broadleaf,
         other => other,
@@ -902,7 +907,9 @@ fn build_tree_variants(kind: Species, meshes: &mut Assets<Mesh>) -> Vec<TreeVari
             | Species::Bamboo
             | Species::ChinesePine
             | Species::WildApricot
-            | Species::AutumnOak => unreachable!("they take the shape of another"),
+            | Species::AutumnOak
+            | Species::Fir
+            | Species::SnowyFir => unreachable!("they take the shape of another"),
         };
         variants.push(TreeVariant { wood, crowns });
     }
@@ -1030,15 +1037,30 @@ pub fn plan_trees(track: &Track, terrain: &Terrain, scenery: &Scenery) -> TreePl
     };
     let fits = |position: Vec2, distance: f32| {
         terrain.height(position) >= terrain.water_level(position) + 1.8
-            && terrain.ground(position) == Ground::Grass
+            && match terrain.ground(position) {
+                Ground::Grass => true,
+                // Up to the last of its firs (see [`SnowLine::tree`]).
+                Ground::Snow => scenery.snow.is_some(),
+                _ => false,
+            }
             && terrain.normal(position).y >= 0.88
             && !(distance < 35.0 && !scenery.tunnels.is_empty() && near_tunnel(position))
     };
-    let planned = |kind: Species, position: Vec2, seed: u32| PlannedTree {
-        kind,
-        position,
-        height: terrain.height(position),
-        seed,
+    let planned = |kind: Species, position: Vec2, seed: u32| {
+        let height = terrain.height(position);
+        let kind = match scenery.snow {
+            Some(line) => {
+                let at = Vec3::new(position.x, height, position.y);
+                line.tree(kind, at, random01(seed * 8 + 300_007))?
+            }
+            None => kind,
+        };
+        Some(PlannedTree {
+            kind,
+            position,
+            height,
+            seed,
+        })
     };
 
     // Some spare ones, for those that end up in the way of a building.
@@ -1061,7 +1083,7 @@ pub fn plan_trees(track: &Track, terrain: &Terrain, scenery: &Scenery) -> TreePl
         }
         let kind =
             scenery.trees[(random(3) * scenery.trees.len() as f32) as usize % scenery.trees.len()];
-        scattered.push(planned(kind, position, seed));
+        scattered.extend(planned(kind, position, seed));
     }
 
     // Los bosques.
@@ -1083,7 +1105,7 @@ pub fn plan_trees(track: &Track, terrain: &Terrain, scenery: &Scenery) -> TreePl
                     }
                     let kind = forest.species
                         [(random(2) * forest.species.len() as f32) as usize % forest.species.len()];
-                    forests.push(planned(kind, position, seed));
+                    forests.extend(planned(kind, position, seed));
                 }
             }
         }
@@ -1095,6 +1117,9 @@ pub fn plan_trees(track: &Track, terrain: &Terrain, scenery: &Scenery) -> TreePl
             species.push(kind);
         }
     }
+    if scenery.snow.is_some() && species.contains(&Species::Fir) {
+        species.push(Species::SnowyFir);
+    }
     let mut scratch = Assets::<Mesh>::default();
     let models: Vec<(Species, Vec<[Mesh; LEVELS]>)> = species
         .into_iter()
@@ -1103,7 +1128,10 @@ pub fn plan_trees(track: &Track, terrain: &Terrain, scenery: &Scenery) -> TreePl
             let merged = variants
                 .iter()
                 .map(|variant| {
-                    let full = merged_variant(&scratch, variant);
+                    let mut full = merged_variant(&scratch, variant);
+                    if kind == Species::SnowyFir {
+                        full = under_snow(&full);
+                    }
                     let [first, second] = lighter(&full);
                     [full, first, second]
                 })
@@ -1841,6 +1869,7 @@ fn spawn_grandstand(
         Transform::from_xyz(point.x, base, point.y)
             .with_rotation(Quat::from_rotation_y(heading_of(toward))),
         Visibility::default(),
+        crate::sound::Watching::new(8.0 * grandstand.length),
         children![
             (
                 Mesh3d(assets.meshes.add(structure_mesh)),
@@ -2473,6 +2502,8 @@ pub mod tests {
             (Species::ChinesePine, false),
             (Species::WildApricot, true),
             (Species::AutumnOak, true),
+            (Species::Fir, false),
+            (Species::SnowyFir, false),
         ] {
             assert_eq!(in_colour(species), colour, "{species:?}");
             if !colour {
@@ -2528,6 +2559,8 @@ pub mod tests {
             Species::ChinesePine,
             Species::WildApricot,
             Species::AutumnOak,
+            Species::Fir,
+            Species::SnowyFir,
         ] {
             for variant in build_tree_variants(species, &mut meshes) {
                 let tree = merged_variant(&meshes, &variant);

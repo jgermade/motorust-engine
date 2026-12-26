@@ -17,8 +17,9 @@
 //!   is in the air or down;
 //! - drifting (see `crate::bike::step`), its nose swings into the bend (the
 //!   bike's lean pivot turns it, with its rider);
-//! - burning its nitro, a beam of light trails it on the road from under
-//!   it ([`NitroTrail`]), growing as it burns and shrinking once let go.
+//! - burning its nitro, or kicked on by a drift let go, a beam of light
+//!   trails it on the road from under it ([`NitroTrail`]), growing as it
+//!   burns and shrinking once let go.
 
 use std::f32::consts::TAU;
 
@@ -346,7 +347,7 @@ pub(super) fn light_pads(
 }
 
 /// How far out a beam is after `dt` s, from `level`: growing while the
-/// bike burns its nitro on the road, shrinking otherwise.
+/// bike burns its nitro, on the road or in the air, shrinking otherwise.
 pub fn trail_level(level: f32, burning: bool, dt: f32) -> f32 {
     let wanted = if burning { 1.0 } else { 0.0 };
     level + (wanted - level) * (1.0 - (-TRAIL_RATE * dt).exp())
@@ -364,7 +365,8 @@ pub(super) fn trail_nitro(
         let Ok((state, crash)) = bikes.get(trail.bike) else {
             continue;
         };
-        let burning = state.burning && pads_lit(state, crash);
+        let down = crash.is_some_and(|crash| crash.is_down());
+        let burning = (state.burning || state.kick > 0.0) && !down;
         trail.level = trail_level(trail.level, burning, dt);
         let length = TRAIL_LENGTH * trail.level * (0.5 + 0.5 * (state.speed / 60.0).min(1.0));
         transform.scale = Vec3::new(TRAIL_WIDTH, 1.0, length.max(1e-3));

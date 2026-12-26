@@ -349,7 +349,10 @@ fn size(kind: FlowerKind) -> Option<(f32, f32, f32)> {
         FlowerKind::Yellow => Some((0.85, 1.6, 0.75)),
         FlowerKind::Iris => Some((0.95, 1.3, 0.68)),
         FlowerKind::Susuki => Some((1.7, 1.8, 0.8)),
-        FlowerKind::Phlox | FlowerKind::BareEarth | FlowerKind::FallenLeaves => None,
+        FlowerKind::Phlox
+        | FlowerKind::BareEarth
+        | FlowerKind::FallenLeaves
+        | FlowerKind::WoodFloor => None,
     }
 }
 

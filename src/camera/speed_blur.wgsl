@@ -1,12 +1,13 @@
 // The speed blur (see `speed_blur.rs`): under the bike, the road just
 // ridden over, each pixel of a rider's camera's part of the picture as the
 // average of a few samples taken from it towards where the road ahead
-// vanishes, the lower and the faster, the further apart; over the bike and
-// out to the sides it stays sharp, and the rest of the picture is copied as
-// it is. Only the road: the bikes near the camera (the rider's own and the
-// others, by the shape of each, down to their tyres) and what stands over
-// the road, by their depth, stay sharp, and are left out of the samples of
-// the road round them.
+// vanishes, the lower and the faster, the further apart; over the bike it
+// stays sharp, and the rest of the picture is copied as it is. Only the
+// road, from one of its edges to the other as it bends, climbs and banks:
+// the ground beside it, what is under it, what stands over it and the bikes
+// near the camera (the rider's own and the others, by the shape of each,
+// down to their tyres), told by their depth, stay sharp, and are left out
+// of the samples of the road round them.
 
 #import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput
 
@@ -26,17 +27,22 @@ struct SpeedBlur {
     // How many of `bikes` there are.
     count: u32,
     padding: f32,
-    // From the camera's clip space to the world, and the road under the
-    // bike as a plane: the way up off it, and how far along that it is.
+    // From the camera's clip space to the world, and from the world to the
+    // road under the bike: across it to the right, up, and back along it.
     world_from_clip: mat4x4<f32>,
-    road: vec4<f32>,
+    road_from_world: mat4x4<f32>,
+    // The road's edges, in that frame, every SPACING metres from ahead of
+    // the bike to behind it: how far across and how high its left one is,
+    // and its right one.
+    sections: array<vec4<f32>, 16>,
     // The bikes nearest the camera, the rider's own among them.
     bikes: array<BikeShape, 8>,
 }
 
 // A bike, kept sharp: from the world to its own frame (across, up off its
 // wheels as it leans, and back, from where it stands between its wheels),
-// and how far it reaches ahead of that and behind it (m; the rest unused).
+// how far it reaches ahead of that and behind it, and how far under it its
+// wheels hang, flying (m; the last unused).
 struct BikeShape {
     local_from_world: mat4x4<f32>,
     reach: vec4<f32>,
@@ -57,19 +63,24 @@ const SAMPLES: i32 = 10;
 // How far towards the vanishing point the samples reach at the most, a
 // share of the way there.
 const REACH: f32 = 0.12;
-// How far out to either side of the bike (a share of the viewport's
-// width) it blurs all it does, and from where on it stays sharp.
-const WIDE: f32 = 0.28;
-const WIDE_EDGE: f32 = 0.46;
 // Where the depth cannot be read, how far round the bike (a share of the
 // viewport's height) it stays sharp, and where it blurs as the rest under
 // it (with the depth, the bike is told from the road by it instead).
 const KEEP: f32 = 0.08;
 const KEEP_EDGE: f32 = 0.24;
-// How high over the road's plane under the bike (m) what is drawn may be
-// and still blur as the road, and from where on it stays sharp.
+// How high over the road (m) what is drawn may be and still blur as the
+// road, and from where on it stays sharp; and how far under it (the water,
+// where the lap goes over it, is a little under its line).
 const OVER_ROAD: f32 = 0.15;
 const OVER_ROAD_EDGE: f32 = 0.35;
+const UNDER_ROAD: f32 = 1.0;
+const UNDER_ROAD_EDGE: f32 = 1.5;
+// How far apart the sections of the road are (m), how far from its edges it
+// blurs all it does, and over how much of it, at the ends of what the
+// sections tell of it, it stops.
+const SPACING: f32 = 2.0;
+const EDGE: f32 = 0.2;
+const ENDS: f32 = 3.0;
 // A bike's shape, in its own frame (m): from a little under where its
 // tyres touch the road up to over its rider's helmet; as wide as its tyres
 // up to its axles (TYRES), and as its bars, its fairing and its rider's
@@ -91,7 +102,7 @@ const NOSE_PAST: f32 = 0.1;
 fn in_bike(local: vec3<f32>, reach: vec4<f32>) -> f32 {
     let wide = mix(TYRES, BODY, smoothstep(LOW, HIGH, local.y));
     let along = max(-reach.x - NOSE_PAST - local.z, local.z - reach.y - TAIL_PAST);
-    let past = max(max(along, abs(local.x) - wide), max(BIKE_BOTTOM - local.y, local.y - BIKE_TOP));
+    let past = max(max(along, abs(local.x) - wide), max(BIKE_BOTTOM - reach.z - local.y, local.y - BIKE_TOP));
     return 1.0 - smoothstep(0.0, SOFT, past);
 }
 
@@ -106,10 +117,45 @@ fn on_a_bike(point: vec3<f32>) -> f32 {
     return most;
 }
 
+// The road's edges `back` metres behind the bike (ahead of it if negative).
+fn edges(back: f32) -> vec4<f32> {
+    let at = clamp(back / SPACING + 7.5, 0.0, 15.0);
+    let first = min(i32(at), 14);
+    return mix(blur.sections[first], blur.sections[first + 1], at - f32(first));
+}
+
+// How high the road between those `edges` is, `across` it.
+fn road_height(edges: vec4<f32>, across: f32) -> f32 {
+    let share = (across - edges.x) / max(edges.z - edges.x, 0.01);
+    return mix(edges.y, edges.w, clamp(share, 0.0, 1.0));
+}
+
+// How much of `point` (in the world) is the road, 0 to 1.
+fn on_road(point: vec3<f32>) -> f32 {
+    let local = (blur.road_from_world * vec4(point, 1.0)).xyz;
+    let sides = edges(local.z);
+    let inside = min(local.x - sides.x, sides.z - local.x);
+    let height = local.y - road_height(sides, local.x);
+    return smoothstep(0.0, EDGE, inside)
+        * (1.0 - smoothstep(OVER_ROAD, OVER_ROAD_EDGE, height))
+        * (1.0 - smoothstep(UNDER_ROAD, UNDER_ROAD_EDGE, -height))
+        * smoothstep(0.0, ENDS, 7.5 * SPACING - abs(local.z));
+}
+
+#ifndef DEPTH
+// The point of the world at `clip` (across and up the viewport, -1 to 1),
+// at the depth `z`.
+fn world_at(clip: vec2<f32>, z: f32) -> vec3<f32> {
+    let world = blur.world_from_clip * vec4(clip, z, 1.0);
+    return world.xyz / world.w;
+}
+#endif
+
 // How much of what is drawn at `at` (across and down the viewport, 0 to 1)
-// is kept sharp: 0 on the road, 1 standing over it (the sky, a wall) or on
-// one of the bikes near the camera, its tyres too, wherever the road under
-// it is. All road where the depth cannot be read.
+// is kept sharp: 0 on the road, 1 off it (the sky, the ground beside it, a
+// wall) or on one of the bikes near the camera, its tyres too, wherever the
+// road under it is. Where the depth cannot be read, the road is where it
+// would be seen if nothing stood before it.
 fn off_road(at: vec2<f32>, size: vec2<f32>) -> f32 {
 #ifdef DEPTH
     let depth_size = vec2<f32>(textureDimensions(depth));
@@ -123,10 +169,22 @@ fn off_road(at: vec2<f32>, size: vec2<f32>) -> f32 {
     let clip = vec4(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, z, 1.0);
     let world = blur.world_from_clip * clip;
     let point = world.xyz / world.w;
-    let height = dot(point, blur.road.xyz) - blur.road.w;
-    return max(smoothstep(OVER_ROAD, OVER_ROAD_EDGE, height), on_a_bike(point));
+    return max(1.0 - on_road(point), on_a_bike(point));
 #else
-    return 0.0;
+    let clip = vec2(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0);
+    let near = (blur.road_from_world * vec4(world_at(clip, 1.0), 1.0)).xyz;
+    let further = (blur.road_from_world * vec4(world_at(clip, 0.02), 1.0)).xyz;
+    let way = further - near;
+    if way.y >= -1e-6 {
+        return 1.0;
+    }
+    // Down to the road's level under the bike, then to its level there.
+    var local = near - way * (near.y / way.y);
+    local = near + way * ((road_height(edges(local.z), local.x) - near.y) / way.y);
+    let sides = edges(local.z);
+    let inside = min(local.x - sides.x, sides.z - local.x);
+    return 1.0 - smoothstep(0.0, EDGE, inside)
+        * smoothstep(0.0, ENDS, 7.5 * SPACING - abs(local.z));
 #endif
 }
 
@@ -139,14 +197,13 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     }
     let shape = vec2(blur.aspect, 1.0);
     let bike = length((local - blur.keep) * shape);
-    // Only under the bike, more the lower, all of it at the bottom; less
-    // out to the sides, none at the edges.
+    // Only from the bike down, more the lower, all of it at the bottom; as
+    // far to the sides as the road goes.
     let under = smoothstep(blur.keep.y, 1.0, local.y);
-    let side = 1.0 - smoothstep(WIDE, WIDE_EDGE, abs(local.x - blur.keep.x));
 #ifdef DEPTH
-    var amount = blur.strength * under * side;
+    var amount = blur.strength * under;
 #else
-    var amount = blur.strength * under * side * smoothstep(KEEP, KEEP_EDGE, bike);
+    var amount = blur.strength * under * smoothstep(KEEP, KEEP_EDGE, bike);
 #endif
     if amount < 0.002 {
         return color;

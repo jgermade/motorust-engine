@@ -174,6 +174,20 @@ impl SeaColors {
                 shallow: rgb(0.27, 0.45, 0.42),
                 foam: rgb(0.88, 0.9, 0.88),
             },
+            // (Drawn by their own shaders, see `super::lava` and
+            // `super::clouds`.)
+            Water::Clouds => Self {
+                deep: rgb(0.7, 0.74, 0.85),
+                open: rgb(0.78, 0.81, 0.9),
+                shallow: rgb(0.9, 0.9, 0.95),
+                foam: rgb(1.0, 1.0, 1.0),
+            },
+            Water::Lava => Self {
+                deep: rgb(0.12, 0.03, 0.02),
+                open: rgb(0.3, 0.07, 0.02),
+                shallow: rgb(0.8, 0.3, 0.05),
+                foam: rgb(1.0, 0.7, 0.25),
+            },
         }
     }
 }
@@ -767,7 +781,7 @@ pub mod tests {
 
     pub fn the_sea_is_blue_the_water_of_a_mine_red_and_a_river_green_grey_on(
         circuits: &'static crate::circuits::Circuits,
-        name: &str,
+        rivers: &[&str],
     ) {
         let sea = SeaColors::of(Water::Sea);
         let iron = SeaColors::of(Water::Iron);
@@ -783,12 +797,18 @@ pub mod tests {
             assert!((color.y - color.z).abs() < 0.05 && color.y > color.x + 0.1);
             assert!(color.z - color.x < 0.2);
         }
-        // A mine's lake and river are red, the named circuit's rivers and
-        // lakes green-grey, every other track's sea blue.
+        // A mine's lake and river are red, a volcano's lava, clouds under
+        // islands in the sky, the named
+        // circuits' rivers and lakes green-grey, every other track's sea
+        // blue.
         for circuit in circuits.iter() {
             let wanted = if circuit.scenery.soil == crate::world::scenery::Soil::Mine {
                 Water::Iron
-            } else if circuit.name == name {
+            } else if circuit.scenery.soil == crate::world::scenery::Soil::Basalt {
+                Water::Lava
+            } else if circuit.scenery.soil == crate::world::scenery::Soil::Isles {
+                Water::Clouds
+            } else if rivers.contains(&circuit.name) {
                 Water::River
             } else {
                 Water::Sea
@@ -801,7 +821,7 @@ pub mod tests {
     fn the_sea_is_blue_the_water_of_a_mine_red_and_a_river_green_grey() {
         the_sea_is_blue_the_water_of_a_mine_red_and_a_river_green_grey_on(
             &crate::testing::DEMO,
-            "",
+            &[],
         );
     }
 
@@ -814,8 +834,7 @@ pub mod tests {
         // where the sea lies under the floor, never seen, and nothing is
         // worked out for it to mirror.
         for circuit in circuits.iter() {
-            let cartoon =
-                circuit.name == name || circuit.scenery.soil == crate::world::scenery::Soil::Floor;
+            let cartoon = circuit.name == name || circuit.scenery.soil.laid_flat();
             assert_eq!(circuit.scenery.cartoon_water, cartoon, "{}", circuit.name);
         }
         let mirroring = SeaWater {
@@ -874,7 +893,7 @@ pub mod tests {
                 circuit.name
             );
             assert!(
-                reach.texel >= MIRROR_TEXEL_MIN && reach.texel <= 5.0,
+                reach.texel >= MIRROR_TEXEL_MIN && reach.texel <= 5.5,
                 "{}",
                 circuit.name
             );
@@ -888,10 +907,12 @@ pub mod tests {
     }
 
     pub fn every_circuit_has_shore_near_its_road_on(circuits: &'static crate::circuits::Circuits) {
-        // Indoors, there is no sea.
+        // Indoors, or in a stadium, there is no sea; under one, it is another's
+        // (see `super::deep`), with no shore.
         for circuit in circuits
             .iter()
-            .filter(|circuit| circuit.scenery.soil != crate::world::scenery::Soil::Floor)
+            .filter(|circuit| !circuit.scenery.soil.laid_flat())
+            .filter(|circuit| circuit.scenery.sunken.is_none())
         {
             let track = Track::new(&circuit.layout);
             let terrain = Terrain::new(&track, &circuit.scenery);

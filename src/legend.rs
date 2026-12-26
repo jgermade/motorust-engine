@@ -9,6 +9,7 @@
 
 use bevy::prelude::*;
 
+use crate::bike::Machines;
 use crate::hud::UiFont;
 use crate::locale::Language;
 use crate::settings::{
@@ -255,8 +256,9 @@ pub fn race_prompts(
     device: ActiveDevice,
     lang: Language,
     controls: &Controls,
-    hover: bool,
+    machines: Machines,
 ) -> Vec<KeyPrompt> {
+    let hover = machines == Machines::Hover;
     let first = |action: Action| -> Vec<Badge> {
         let binding = controls.get(action);
         match device {
@@ -278,16 +280,29 @@ pub fn race_prompts(
         (first(Action::Throttle), lang.action_throttle()),
         (first(Action::Brake), lang.hint_brake()),
         (steer, lang.hint_steer()),
-        // What pulls a wheelie on wheels drifts where the bikes hover.
-        (
-            first(Action::Wheelie),
-            if hover {
-                lang.action_drift()
+        // What drifts where the bikes hover pulls a wheelie on wheels, and
+        // so does a gamepad's nitro button, the handier: that one is shown.
+        if hover {
+            (first(Action::Wheelie), lang.action_drift())
+        } else {
+            let on_nitro = match device {
+                ActiveDevice::Keyboard => Vec::new(),
+                _ => first(Action::Nitro),
+            };
+            let badges = if on_nitro.is_empty() {
+                first(Action::Wheelie)
             } else {
-                lang.action_wheelie()
-            },
-        ),
+                on_nitro
+            };
+            (badges, lang.action_wheelie())
+        },
     ];
+    // In the air, on motocross bikes: the one turns over, the other does a
+    // trick.
+    if machines == Machines::Motocross {
+        prompts.push((first(Action::Nitro), lang.hint_flip()));
+        prompts.push((first(Action::Wheelie), lang.hint_trick()));
+    }
     if hover {
         prompts.push((first(Action::Nitro), lang.action_nitro()));
     }
@@ -853,11 +868,16 @@ mod tests {
         let mut controls = Controls::default();
         for lang in [Language::Spanish, Language::English] {
             for device in DEVICES {
-                let prompts = race_prompts(device, lang, &controls, false);
+                let prompts = race_prompts(device, lang, &controls, Machines::Road);
                 assert!(drawable(&prompts), "{device:?}: {prompts:?}");
             }
         }
-        let keyboard = race_prompts(ActiveDevice::Keyboard, Language::Spanish, &controls, false);
+        let keyboard = race_prompts(
+            ActiveDevice::Keyboard,
+            Language::Spanish,
+            &controls,
+            Machines::Road,
+        );
         let wheelie = keyboard
             .iter()
             .find(|p| p.action == "Caballito")
@@ -866,21 +886,61 @@ mod tests {
 
         controls.remap(KeyCode::Space, &[KeyCode::KeyJ]);
         controls.remap(GamepadButton::RightTrigger2, &[GamepadButton::RightTrigger]);
-        let keyboard = race_prompts(ActiveDevice::Keyboard, Language::English, &controls, false);
+        let keyboard = race_prompts(
+            ActiveDevice::Keyboard,
+            Language::English,
+            &controls,
+            Machines::Road,
+        );
         let wheelie = keyboard.iter().find(|p| p.action == "Wheelie").unwrap();
         assert_eq!(wheelie.badges[0].label, Label::Text("J".into()));
         // Where the bikes hover, the same key drifts.
-        let hovering = race_prompts(ActiveDevice::Keyboard, Language::English, &controls, true);
+        let hovering = race_prompts(
+            ActiveDevice::Keyboard,
+            Language::English,
+            &controls,
+            Machines::Hover,
+        );
         assert!(hovering.iter().any(|p| p.action == "Drift"));
         assert!(!hovering.iter().any(|p| p.action == "Wheelie"));
         let pad = race_prompts(
             ActiveDevice::PlayStation,
             Language::English,
             &controls,
-            false,
+            Machines::Road,
         );
         assert_eq!(pad[0].action, "Throttle");
         assert_eq!(pad[0].badges[0].label, Label::Text("R1".into()));
+        // On a gamepad, the wheelie on cross; hovering, the drift on square
+        // and the nitro on cross.
+        let on = |prompts: &[KeyPrompt], action: &str| {
+            let prompt = prompts.iter().find(|p| p.action == action);
+            prompt.map(|p| p.badges[0].label.clone())
+        };
+        let (cross, square) = (
+            Some(Label::Glyphs(vec![Glyph::Cross])),
+            Some(Label::Glyphs(vec![Glyph::Square])),
+        );
+        assert_eq!(on(&pad, "Wheelie"), cross);
+        let hovering = race_prompts(
+            ActiveDevice::PlayStation,
+            Language::English,
+            &controls,
+            Machines::Hover,
+        );
+        assert_eq!(on(&hovering, "Drift"), square);
+        assert_eq!(on(&hovering, "Nitro"), cross);
+        // And on motocross bikes, what each does in the air.
+        let cross_bikes = race_prompts(
+            ActiveDevice::PlayStation,
+            Language::English,
+            &controls,
+            Machines::Motocross,
+        );
+        assert_eq!(on(&cross_bikes, "Wheelie"), cross);
+        assert_eq!(on(&cross_bikes, "Flip in the air"), cross);
+        assert_eq!(on(&cross_bikes, "Trick in the air"), square);
+        assert!(drawable(&cross_bikes));
         // The sound: Select held with the top face button on a gamepad.
         let sound = pad.iter().find(|p| p.action == "Sound").unwrap();
         assert_eq!(sound.badges.len(), 2);

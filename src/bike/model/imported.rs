@@ -19,7 +19,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-use super::{Geometry, Mount, Parts, tyre};
+use super::{Geometry, Mount, Parts, running_gear, running_gear::RunningGear, tyre};
 use crate::world::generate_mipmaps;
 
 /// Una moto de Meshy ya preparada: sus cuatro piezas, sus texturas, su
@@ -33,6 +33,10 @@ pub struct Model {
     /// la horquilla soldada al carenado no se pueden separar, y no giran.
     #[serde(default = "turns")]
     pub steers: bool,
+    /// A motocross bike's, whose wheels are made in code and whose fork and
+    /// swingarm are parts of their own.
+    #[serde(default)]
+    pub running_gear: Option<RunningGear>,
     /// The tyres it wears: its slicks, or `Knobby` on a motocross bike.
     #[serde(default)]
     pub tyres: tyre::Compound,
@@ -405,11 +409,20 @@ pub(super) fn exhaust_material(images: &mut Assets<Image>) -> StandardMaterial {
 }
 
 /// Los materiales de una moto importada: el suyo y el de las bocas de los
-/// escapes, que es el mismo para todas, and that of its tyres' pattern.
+/// escapes, que es el mismo para todas, that of its tyres' pattern and that
+/// of a motocross bike's running gear.
 pub(super) struct Materials {
-    pub body: Handle<StandardMaterial>,
-    pub exhaust: Handle<StandardMaterial>,
-    pub tyres: Handle<StandardMaterial>,
+    pub body: Dressed,
+    pub gear: Dressed,
+    pub exhaust: Dressed,
+    pub tyres: Dressed,
+}
+
+/// A material, and the same with dirt over it if what is of it gets dirty
+/// (see [`super::muck`]).
+pub(super) struct Dressed {
+    pub clean: Handle<StandardMaterial>,
+    pub mucky: Option<Handle<super::muck::MuckMaterial>>,
 }
 
 /// Añade las piezas de una moto, cada una en su punto de montaje. The
@@ -420,6 +433,8 @@ pub(super) fn build(parts: &mut Parts, model: &Model, materials: &Materials) {
         let mount = match name.as_str() {
             "chassis" | "exhaust" => Mount::Chassis,
             "steering" => Mount::Steering,
+            "fork_legs" => Mount::ForkLegs,
+            "swingarm" => Mount::Swingarm,
             "front_wheel" => Mount::FrontWheel,
             "rear_wheel" => Mount::RearWheel,
             other => panic!("pieza desconocida en una moto importada: {other}"),
@@ -436,28 +451,67 @@ pub(super) fn build(parts: &mut Parts, model: &Model, materials: &Materials) {
                 // Kept here too, to be made lighter (see [`super::levels`]).
                 round.asset_usage = RenderAssetUsages::default();
                 let round = parts.meshes.add(round);
-                parts.add_textured(mount, round, materials.tyres.clone());
+                parts.add_textured(mount, round, &materials.tyres);
                 rim
             }
-            None => mesh,
+            None => match (&model.running_gear, mount) {
+                (Some(gear), Mount::Swingarm) => mesh.translated_by(-gear.pivot),
+                _ => mesh,
+            },
         };
         // Las bocas no llevan relieve: no les hacen falta tangentes.
         let (mesh, material) = if name == "exhaust" {
-            (mesh, materials.exhaust.clone())
+            (mesh, &materials.exhaust)
         } else {
             let mesh = mesh
                 .with_generated_tangents()
                 .expect("las piezas tienen normales y coordenadas de textura");
-            (mesh, materials.body.clone())
+            (mesh, &materials.body)
         };
         let mesh = parts.meshes.add(mesh);
         parts.add_textured(mount, mesh, material);
+    }
+    if let Some(gear) = &model.running_gear {
+        build_running_gear(parts, model, gear, materials);
+    }
+}
+
+/// A motocross bike's: the wheels, their tyres and what goes with the fork's
+/// legs and the swingarm.
+fn build_running_gear(parts: &mut Parts, model: &Model, gear: &RunningGear, materials: &Materials) {
+    let geometry = &model.geometry;
+    let (front, rear) = (geometry.front_axle, geometry.rear_axle);
+    for (mount, mesh) in [
+        (
+            Mount::FrontWheel,
+            gear.front_wheel(geometry).translated_by(front),
+        ),
+        (
+            Mount::RearWheel,
+            gear.rear_wheel(geometry).translated_by(rear),
+        ),
+        (Mount::ForkLegs, gear.on_the_legs(geometry)),
+        (Mount::Swingarm, gear.on_the_swingarm(geometry)),
+    ] {
+        let mesh = parts.meshes.add(mesh);
+        parts.add_textured(mount, mesh, &materials.gear);
+    }
+    let (front_width, rear_width) = running_gear::TYRES;
+    for (mount, axle, radius, half_width) in [
+        (Mount::FrontWheel, front, geometry.front_radius, front_width),
+        (Mount::RearWheel, rear, geometry.rear_radius, rear_width),
+    ] {
+        let mut round = tyre::mesh(radius, half_width, model.tyres).translated_by(axle);
+        round.asset_usage = RenderAssetUsages::default();
+        let round = parts.meshes.add(round);
+        parts.add_textured(mount, round, &materials.tyres);
     }
 }
 
 #[cfg(any(test, feature = "testing"))]
 pub mod tests {
     use super::*;
+    use crate::bike::model::tyre::Compound;
 
     /// The roster's models.
     pub fn roster_models(roster: &'static crate::bike::Roster) -> Vec<&'static Model> {
@@ -489,17 +543,25 @@ pub mod tests {
                 assert!(!model.steers, "a hover bike has no fork to turn");
                 continue;
             }
-            assert_eq!(
-                names,
-                [
-                    "chassis",
-                    "steering",
-                    "front_wheel",
-                    "rear_wheel",
-                    "exhaust"
-                ]
-            );
             assert!(pack.skeleton.is_empty());
+            // A motocross bike has no wheels in it, whole nor in bits: they
+            // are made in code. Its swingarm and its fork's legs come apart.
+            // (Its silencer may end out of sight, with no mouth.)
+            if let Some(gear) = &model.running_gear {
+                assert_eq!(names[..4], ["chassis", "steering", "swingarm", "fork_legs"]);
+                assert!(names.len() == 4 || names[4..] == ["exhaust"]);
+                assert_eq!(model.tyres, Compound::Knobby);
+                gear_fits(model, gear, &pack);
+                continue;
+            }
+            let parts = [
+                "chassis",
+                "steering",
+                "front_wheel",
+                "rear_wheel",
+                "exhaust",
+            ];
+            assert_eq!(names, parts);
             // Cada rueda está alrededor de su eje y toca el suelo.
             let geometry = &model.geometry;
             for (part, axle, radius) in [
@@ -525,6 +587,61 @@ pub mod tests {
         }
     }
 
+    /// A motocross bike's running gear is where its measures say, and
+    /// nothing else of the bike where its wheels are.
+    fn gear_fits(model: &Model, gear: &RunningGear, pack: &Pack) {
+        let geometry = &model.geometry;
+        let points = |name: &str| -> Vec<Vec3> {
+            let part = pack.meshes.iter().find(|part| part.name == name);
+            let mesh = &part.expect("it has it").mesh;
+            let Some(VertexAttributeValues::Float32x3(positions)) =
+                mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+            else {
+                panic!("sin posiciones");
+            };
+            positions.iter().map(|&p| Vec3::from(p)).collect()
+        };
+        let folder = model.folder;
+        // The wheels stand on the ground, sunk a little: they are knobbly.
+        for (axle, radius) in [
+            (geometry.front_axle, geometry.front_radius),
+            (geometry.rear_axle, geometry.rear_radius),
+        ] {
+            let sunk = radius - axle.y;
+            assert!((-0.045..0.045).contains(&sunk), "{folder}: {sunk}");
+            // Between the tyre and its hub, the wheel's alone, but for what
+            // goes with it: neither knobs nor spokes left behind.
+            for name in ["chassis", "steering"] {
+                for point in points(name) {
+                    let out = (point - axle).yz().length() / radius;
+                    assert!(
+                        out > 0.95 || point.x.abs() > 0.03,
+                        "{folder}: {point} of the {name} is in a wheel"
+                    );
+                }
+            }
+        }
+        // The arm goes from its pivot to the rear axle, clear of the tyre.
+        let length = (geometry.rear_axle - gear.pivot).length();
+        assert!((0.5..0.65).contains(&length), "{folder}: {length}");
+        let arm = points("swingarm");
+        let (front, back) = arm.iter().fold((f32::MAX, f32::MIN), |(low, high), p| {
+            (low.min(p.z), high.max(p.z))
+        });
+        assert!((front - gear.pivot.z).abs() < 0.02, "{folder}: {front}");
+        assert!(back > geometry.rear_axle.z, "{folder}: {back}");
+        // The legs, from the axle up to where the tubes begin.
+        let fork = gear.fork();
+        let up = |p: &Vec3| (*p - geometry.front_axle).dot(fork);
+        let legs = points("fork_legs");
+        assert!(
+            legs.iter().all(|p| up(p) < gear.tubes.from + 1e-3),
+            "{folder}"
+        );
+        assert!(legs.iter().any(|p| up(p) < 0.03), "{folder}: to the axle");
+        assert!((0.3..0.4).contains(&gear.tubes.from), "{folder}");
+    }
+
     #[test]
     fn bikes_have_their_parts_and_wheels_on_the_ground() {
         bikes_have_their_parts_and_wheels_on_the_ground_on(&crate::testing::DEMO_ROSTER);
@@ -537,7 +654,11 @@ pub mod tests {
             .filter(|model| model.hover.is_none())
         {
             let pack = read(model.bike());
-            let exhaust = &pack.meshes[4].mesh;
+            let Some(exhaust) = pack.meshes.iter().find(|part| part.name == "exhaust") else {
+                assert_eq!(model.tyres, Compound::Knobby, "no mouth");
+                continue;
+            };
+            let exhaust = &exhaust.mesh;
             let Some(VertexAttributeValues::Float32x3(positions)) =
                 exhaust.attribute(Mesh::ATTRIBUTE_POSITION)
             else {

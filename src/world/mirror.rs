@@ -41,6 +41,8 @@ const DEEP: Color = Color::srgb(0.06, 0.17, 0.22);
 const DEEP_IRON: Color = Color::srgb(0.24, 0.06, 0.04);
 /// High country's rivers and lakes: deep green and grey.
 const DEEP_RIVER: Color = Color::srgb(0.07, 0.18, 0.2);
+const DEEP_LAVA: Color = Color::srgb(0.12, 0.03, 0.02);
+const DEEP_CLOUDS: Color = Color::srgb(0.7, 0.74, 0.85);
 /// The ground as it is lit for the mirror: its colour times this much in
 /// the shade, and this much more facing the sun.
 const MIRROR_SHADE: f32 = 0.55;
@@ -101,6 +103,9 @@ pub struct MirrorLook {
     pub deep: Vec4,
     /// xyz: towards the sun; w: how bright its glint is.
     pub sun: Vec4,
+    /// How light what it mirrors but the sky is, over what it was as it was
+    /// mapped: less once the day goes by (see [`super::hours`]).
+    pub shores: Vec4,
 }
 
 impl MirrorLook {
@@ -112,6 +117,7 @@ impl MirrorLook {
         Self {
             deep: deep.to_linear().to_vec3().extend(power),
             sun: palette.sun_direction().extend(bright),
+            shores: Vec4::ONE,
         }
     }
 }
@@ -430,6 +436,9 @@ pub fn deep(water: Water) -> Color {
         Water::Sea => DEEP,
         Water::Iron => DEEP_IRON,
         Water::River => DEEP_RIVER,
+        // (It mirrors nothing: as dark as its crust.)
+        Water::Lava => DEEP_LAVA,
+        Water::Clouds => DEEP_CLOUDS,
     }
 }
 
@@ -448,7 +457,7 @@ pub fn prepare_mirror(
     deep: Color,
     threads: usize,
 ) -> PreparedMirror {
-    let palette = Palette::of(scenery.sky);
+    let palette = Palette::of(scenery.sky_over_the_sea());
     let sun = palette.sun_direction();
     let grass_average = textures.grass_color.to_linear();
     let (corner, size, highest, surroundings) = surroundings_map(
@@ -476,7 +485,7 @@ pub fn prepare_mirror(
 /// thread ([`prepare_mirror`]), and put in its material when it is (as a
 /// circuit is shown before all of it is ready).
 pub fn sky_mirror(scenery: &Scenery, reach: &Reach, deep: Color) -> PreparedMirror {
-    let palette = Palette::of(scenery.sky);
+    let palette = Palette::of(scenery.sky_over_the_sea());
     let size = reach.max - reach.min;
     PreparedMirror {
         area: reach.min.extend(size.x).extend(size.y),
@@ -622,9 +631,11 @@ fn texel(
         // `terrain::spawn_terrain`): a desert canyon's flat ground is dusty
         // earth, not grass.
         let texture = match (kind, terrain.soil()) {
+            (_, Soil::City) => [0.55; 3],
             (Ground::Grass, Soil::Mine) | (Ground::Sand, _) => SAND_AVERAGE,
             (Ground::Grass, _) => [grass_average.red, grass_average.green, grass_average.blue],
             (Ground::Rock, Soil::Checkered) => SOIL_AVERAGE,
+            (Ground::Rock, Soil::Ice | Soil::Basalt | Soil::Isles | Soil::Seabed) => [0.5; 3],
             (Ground::Rock, _) => ROCK_AVERAGE,
             (Ground::Snow, _) => [0.9, 0.92, 0.95],
         };
@@ -666,7 +677,7 @@ pub(super) fn from_half(bits: u16) -> f32 {
 /// The sky's colour each way, as it is drawn (see [`Palette`]): across,
 /// round the compass from the north (-Z) towards the east (+X); down, from
 /// overhead to the horizon.
-fn sky_map(palette: &Palette) -> Image {
+pub(super) fn sky_map(palette: &Palette) -> Image {
     let (width, height) = SKY_MAP;
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for j in 0..height {
@@ -834,6 +845,7 @@ pub mod tests {
             look: MirrorLook {
                 deep: Vec4::ONE,
                 sun: Vec4::new(0.0, 1.0, 0.0, 1.0),
+                shores: Vec4::ONE,
             },
             surroundings: map_image(
                 (10, 10),
@@ -943,6 +955,7 @@ pub mod tests {
             look: MirrorLook {
                 deep: Vec4::ONE,
                 sun: Vec4::new(0.0, 1.0, 0.0, 1.0),
+                shores: Vec4::ONE,
             },
             surroundings: map_image(
                 (10, 10),

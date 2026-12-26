@@ -1,14 +1,15 @@
 //! What the ground between the asphalt and the walls of each road is made
 //! of (see [`Track::set_shoulders`]): the concrete walkways of the tunnels,
-//! the decks of the bridges, the planks and gravel of a mine's excavation,
-//! and elsewhere the terrain drawn there: grass, sand or bare earth, or, on
+//! the decks of the bridges, a city's paved streets, the planks and gravel of
+//! a mine's excavation, and elsewhere the terrain drawn there: grass, sand or bare earth, or, on
 //! grass, the earth worn bare or the leaves fallen on it (see
 //! [`super::scenery::FlowerArea::Shoulders`]).
 
 use bevy::prelude::*;
 
+use super::afloat::is_afloat;
 use super::cavern::stone_at;
-use super::scenery::{FlowerKind, Scenery, Soil, Stone};
+use super::scenery::{BridgeStyle, FlowerKind, Paving, Scenery, Soil, Stone};
 use super::terrain::{Ground, Terrain};
 use crate::track::{CURB_WIDTH, Dust, Surface, Track};
 
@@ -51,20 +52,37 @@ fn road_shoulders(
             // tunnels are its excavation, which the branches through it share.
             let tunnel = scenery.tunnels.iter().any(in_span);
             let excavation = tunnel && scenery.excavation().is_some();
-            // A way off a skyway, where it is apart from it, is one too.
+            let on = |wanted: BridgeStyle| {
+                scenery
+                    .bridges
+                    .iter()
+                    .any(|bridge| bridge.style == wanted && in_span(&bridge.span))
+            };
+            // Over the water there is nothing else, from wall to wall.
+            if is_afloat(track, scenery, road, index) {
+                return [Surface::Water; 2];
+            }
+            // A way off a skyway, or off the water, where it is apart from
+            // it, is a skyway too.
             let skyway = road > 0
-                && line.apart_at(index) >= 1.0
-                && scenery.bridges.iter().any(|bridge| {
-                    bridge.style == super::scenery::BridgeStyle::Skyway && in_span(&bridge.span)
-                });
+                && line.apart_at(index) > 0.0
+                && (on(BridgeStyle::Skyway) || on(BridgeStyle::Water));
+            // Flagstones are laid from wall to wall, over whatever ground.
             let paved = skyway
+                || scenery.paving == Paving::Flagstones
                 || road == 0
                     && ((tunnel && !excavation)
-                        || scenery.bridges.iter().any(|bridge| in_span(&bridge.span)));
+                        || scenery.bridges.iter().any(|bridge| in_span(&bridge.span))
+                        || scenery.paved.iter().any(in_span));
+            if paved {
+                return [Surface::Paved; 2];
+            }
+            // Beaten earth too: past where the road is said to end it looks no
+            // different, and it is as firm.
+            if let Paving::Dirt(dust) = scenery.paving {
+                return [Surface::Trail(dust); 2];
+            }
             [1.0, -1.0].map(|side| {
-                if paved {
-                    return Surface::Paved;
-                }
                 let from = line.half_width_at(index) + CURB_WIDTH;
                 let to = line.wall_at(index) - WALL_MARGIN;
                 let seen = LOOKS.map(|look| {
@@ -73,9 +91,11 @@ fn road_shoulders(
                         stone_surface(stone_at(halls, lap, point, along))
                     } else {
                         match terrain.flowers_drawn(point) {
-                            Some(FlowerKind::BareEarth | FlowerKind::FallenLeaves) => {
-                                Surface::Dirt(Dust::Earth)
-                            }
+                            Some(
+                                FlowerKind::BareEarth
+                                | FlowerKind::FallenLeaves
+                                | FlowerKind::WoodFloor,
+                            ) => Surface::Dirt(Dust::Earth),
                             _ => terrain_surface(terrain.ground_drawn(point), terrain.soil()),
                         }
                     }
@@ -92,18 +112,27 @@ fn terrain_surface(ground: Ground, soil: Soil) -> Surface {
     match (soil, ground) {
         // Indoors, the floor: as firm as the road.
         (Soil::Floor, _) => Surface::Paved,
+        // And in a city, its pavements.
+        (Soil::City, _) => Surface::Paved,
         // In a desert canyon the flat ground is dry, red-brown earth, and
         // by the river damp sand.
         (Soil::Mine, Ground::Grass | Ground::Rock) => Surface::Dirt(Dust::Desert),
         // On the Moon all unpaved ground (classified as Sand or Rock) is grey
         // lunar regolith dust; the Earth portal sector has Ground::Grass.
         (Soil::Lunar, Ground::Sand | Ground::Rock) => Surface::Dirt(Dust::Slate),
+        // On a glacier, all of it is snow.
+        (Soil::Ice, _) => Surface::Dirt(Dust::Snow),
+        // In a volcano, ash and cinders.
+        (Soil::Basalt, _) => Surface::Dirt(Dust::Slate),
+        (Soil::Arena, _) => Surface::Dirt(Dust::Earth),
         (_, Ground::Sand) => Surface::Dirt(Dust::Sand),
         (_, Ground::Grass) => Surface::Grass,
-        (Soil::Rock | Soil::Granite, Ground::Rock) => Surface::Dirt(Dust::Sand),
+        (Soil::Rock | Soil::Granite | Soil::Isles | Soil::Seabed | Soil::Dunes, Ground::Rock) => {
+            Surface::Dirt(Dust::Sand)
+        }
         (Soil::Checkered, Ground::Rock) => Surface::Dirt(Dust::Earth),
-        // Only on the tallest mountains, never by a road.
-        (_, Ground::Snow) => Surface::Grass,
+        // On the tallest mountains, and at the top of a pass.
+        (_, Ground::Snow) => Surface::Dirt(Dust::Snow),
     }
 }
 
@@ -117,7 +146,8 @@ fn stone_surface(stone: Stone) -> Surface {
         Stone::Slate => Surface::Dirt(Dust::Slate),
         Stone::Clay => Surface::Dirt(Dust::Earth),
         Stone::Masonry => Surface::Paved,
-        Stone::Cave => Surface::Dirt(Dust::Slate),
+        Stone::Cave | Stone::Basalt => Surface::Dirt(Dust::Slate),
+        Stone::Ice => Surface::Dirt(Dust::Snow),
     }
 }
 
@@ -138,6 +168,91 @@ pub mod tests {
         let terrain = Terrain::new(&track, &circuit.scenery);
         let shoulders = track_shoulders(&track, &terrain, &circuit.scenery);
         (track, &circuit.scenery, shoulders)
+    }
+
+    /// The scenery of a street in the green.
+    fn street() -> Scenery {
+        const TEXT: &str = "(coast: Inland(rivers: []), hills: 5.0,
+              greens: Countryside, grass_shade: 0.5,
+              curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)],
+              houses: (max: 0, paints: [], style: Cottage),
+              soil: Rock, sky: Mediterranean, water: Sea)";
+        crate::circuits::data::parse::<Scenery>("street.ron", TEXT).expect("it is a scenery")
+    }
+
+    #[test]
+    fn a_street_of_flagstones_is_paved_from_wall_to_wall() {
+        let track = Track::new(&crate::testing::demo_circuit().layout);
+        let grassy = |scenery: &Scenery| {
+            let shoulders = track_shoulders(&track, &Terrain::new(&track, scenery), scenery);
+            (shoulders.iter().flatten().flatten())
+                .filter(|surface| surface.is_rough())
+                .count()
+        };
+        let mut scenery = street();
+        assert!(grassy(&scenery) > 0);
+        scenery.paving = Paving::Flagstones;
+        assert_eq!(grassy(&scenery), 0);
+        scenery.paving = Paving::Dirt(Dust::Earth);
+        assert_eq!(grassy(&scenery), 0);
+    }
+
+    /// Where the road goes on to the walls, looking the same all the way, it
+    /// is as firm all the way: no strip of it slows a bike down unseen.
+    pub fn a_road_laid_to_its_walls_never_slows_a_bike_on(
+        circuits: &'static crate::circuits::Circuits,
+    ) {
+        for circuit in circuits.iter() {
+            let (_, scenery, shoulders) = shoulders_of(circuits, circuit.name);
+            let sides = || shoulders.iter().flatten().flatten();
+            let rough = sides().filter(|surface| surface.is_rough()).count();
+            println!(
+                "{}: {:?}, {} % of its sides slow a bike",
+                circuit.name,
+                scenery.paving,
+                100 * rough / sides().count()
+            );
+            if matches!(scenery.paving, Paving::Dirt(_) | Paving::Flagstones) {
+                assert_eq!(rough, 0, "{}", circuit.name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_road_laid_to_its_walls_never_slows_a_bike() {
+        a_road_laid_to_its_walls_never_slows_a_bike_on(&crate::testing::DEMO);
+    }
+
+    #[test]
+    fn a_paved_street_is_paved_to_its_walls_and_nowhere_else() {
+        use super::super::scenery::span;
+        let mut scenery = street();
+        let track = Track::new(&crate::testing::demo_circuit().layout);
+        let shoulders =
+            |scenery: &Scenery| track_shoulders(&track, &Terrain::new(&track, scenery), scenery);
+        let before = shoulders(&scenery);
+        // A stretch of it that is grass on both sides.
+        let green = (0..track.sample_count() - 12)
+            .find(|&k| (k..k + 12).all(|k| before[0][k] == [Surface::Grass; 2]))
+            .expect("some grass");
+        let step = track.step_length();
+        let street = span((green as f32 + 1.5) * step, (green as f32 + 9.5) * step);
+        scenery.paved = Box::leak(Box::new([street]));
+        let after = shoulders(&scenery);
+        for (k, sides) in after[0].iter().enumerate().skip(green).take(12) {
+            let paved = (green + 2..=green + 9).contains(&k);
+            let wanted = if paved {
+                Surface::Paved
+            } else {
+                Surface::Grass
+            };
+            assert_eq!(*sides, [wanted; 2], "{}", k - green);
+        }
+        // What is drawn of it: a strip on either side, from the asphalt's edge
+        // to the wall, over the ground.
+        let strips = super::super::structures::pavement(&track, &[green + 2, green + 3]);
+        let count = |mesh: &Mesh| mesh.count_vertices();
+        assert_eq!(count(&strips.build()), 8);
     }
 
     /// The surfaces beside the lap over a span, both sides.
@@ -180,7 +295,11 @@ pub mod tests {
     ) {
         for circuit in circuits.iter() {
             let (track, scenery, shoulders) = shoulders_of(circuits, circuit.name);
-            let spans = scenery.bridges.iter().map(|bridge| bridge.span).chain(
+            let decks = scenery
+                .bridges
+                .iter()
+                .filter(|bridge| bridge.style != BridgeStyle::Water);
+            let spans = decks.map(|bridge| bridge.span).chain(
                 scenery
                     .tunnels
                     .iter()
