@@ -11,7 +11,7 @@
 use bevy::prelude::*;
 
 use super::lamps::Lamp;
-use super::mirror::{MirrorLook, MirrorMaterial, deep, sky_map};
+use super::mirror::{MirrorLook, MirrorMaterial, sky_map};
 use super::props::row_points;
 use super::realm::Gates;
 use super::scenery::{Scenery, SkyStyle};
@@ -146,7 +146,7 @@ fn light_the_sea(
         if let Some(mut material) = mirror.and_then(|mirror| materials.get_mut(mirror)) {
             material.look = MirrorLook {
                 shores: Vec4::splat(palette.brightness() / mapped.brightness()),
-                ..MirrorLook::under(&palette, deep(scenery.water))
+                ..MirrorLook::of(&palette, scenery.water)
             };
             material.sky = images.add(sky_map(&palette));
         }

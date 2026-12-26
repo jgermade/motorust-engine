@@ -165,12 +165,14 @@ pub fn structure_pieces(
                 perceptual_roughness: 0.9,
                 ..default()
             },
-            Soil::Granite | Soil::Isles | Soil::Seabed | Soil::City => StandardMaterial {
-                base_color: Color::srgb(0.78, 0.78, 0.8),
-                base_color_texture: Some(textures.granite.clone()),
-                perceptual_roughness: 0.9,
-                ..default()
-            },
+            Soil::Granite | Soil::Karst | Soil::Isles | Soil::Seabed | Soil::City => {
+                StandardMaterial {
+                    base_color: Color::srgb(0.78, 0.78, 0.8),
+                    base_color_texture: Some(textures.granite.clone()),
+                    perceptual_roughness: 0.9,
+                    ..default()
+                }
+            }
             Soil::Ice => StandardMaterial {
                 base_color: Color::srgb(0.78, 0.88, 0.97),
                 base_color_texture: Some(textures.granite.clone()),
@@ -212,6 +214,7 @@ pub fn structure_pieces(
             | Soil::Mine
             | Soil::Dunes
             | Soil::Granite
+            | Soil::Karst
             | Soil::Isles
             | Soil::Seabed
             | Soil::City
@@ -300,7 +303,9 @@ pub fn structure_pieces(
         };
         // Through granite, the frame is cut from it, as a gate in a mountain.
         let frame = match scenery.soil {
-            Soil::Granite | Soil::Isles | Soil::Seabed | Soil::Ice | Soil::Basalt => rock.clone(),
+            Soil::Granite | Soil::Karst | Soil::Isles | Soil::Seabed | Soil::Ice | Soil::Basalt => {
+                rock.clone()
+            }
             _ => concrete.clone(),
         };
         let (rock, grass, lining, frame, concrete) = match voxel {
@@ -1054,7 +1059,7 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
                 Some(_) => face.y > CLIFF_NORMAL_Y,
                 None => gentle,
             };
-            if matches!(soil, Soil::Rock | Soil::Granite | Soil::Isles) && grassy {
+            if matches!(soil, Soil::Rock | Soil::Granite | Soil::Karst | Soil::Isles) && grassy {
                 let center = corners.iter().map(|(p, _)| *p).sum::<Vec3>() / 4.0;
                 let corners = corners.map(|(p, _)| (p, Vec2::new(p.x, p.z) / GRASS_TILE));
                 // In a field of flowers, its flowers: the top is the hill

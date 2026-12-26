@@ -16,7 +16,7 @@
 
 use bevy::prelude::*;
 
-use super::mirror::{PreparedMirror, Reach, deep, prepare_mirror};
+use super::mirror::{PreparedMirror, Reach, prepare_mirror};
 use super::quads::MeshBuilder;
 use super::scenery::{Dam, Scenery, Span, span};
 use super::structures::indices;
@@ -393,7 +393,6 @@ pub fn prepare_lakes(
                 textures,
                 &lake_reach(shore, level),
                 &|_| false,
-                deep(scenery.water),
                 threads,
             ),
         })

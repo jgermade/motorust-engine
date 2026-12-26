@@ -38,6 +38,11 @@ const SKY_MAP: (u32, u32) = (64, 16);
 /// The water's own colour, deep down (sRGB): a reservoir's dark green-blue,
 /// the sea's too; and the wine red of a flooded pit rich in iron.
 const DEEP: Color = Color::srgb(0.06, 0.17, 0.22);
+/// A clear sea off a coast of limestone, and over its shallows; and how deep
+/// they go (m).
+const DEEP_CLEAR: Color = Color::srgb(0.03, 0.24, 0.36);
+const SHALLOW_CLEAR: Color = Color::srgb(0.2, 0.62, 0.6);
+const SHALLOWS: f32 = 7.0;
 const DEEP_IRON: Color = Color::srgb(0.24, 0.06, 0.04);
 /// High country's rivers and lakes: deep green and grey.
 const DEEP_RIVER: Color = Color::srgb(0.07, 0.18, 0.2);
@@ -106,9 +111,25 @@ pub struct MirrorLook {
     /// How light what it mirrors but the sky is, over what it was as it was
     /// mapped: less once the day goes by (see [`super::hours`]).
     pub shores: Vec4,
+    /// The water's colour where there is next to none of it (linear); w: how
+    /// deep it is where nothing is left of that (m), nought for a water of
+    /// one colour.
+    pub shallow: Vec4,
 }
 
 impl MirrorLook {
+    /// The look of `water` under the sky of `palette`.
+    pub fn of(palette: &Palette, water: Water) -> Self {
+        let shallow = match water {
+            Water::Clear => SHALLOW_CLEAR.to_linear().to_vec3().extend(SHALLOWS),
+            _ => Vec4::ZERO,
+        };
+        Self {
+            shallow,
+            ..Self::under(palette, deep(water))
+        }
+    }
+
     /// Water deep down `deep` (sRGB), under the sky of `palette` (in the
     /// sky's own colour of deep water, if it has one).
     pub fn under(palette: &Palette, deep: Color) -> Self {
@@ -118,6 +139,7 @@ impl MirrorLook {
             deep: deep.to_linear().to_vec3().extend(power),
             sun: palette.sun_direction().extend(bright),
             shores: Vec4::ONE,
+            shallow: Vec4::ZERO,
         }
     }
 }
@@ -434,6 +456,7 @@ fn nothing_standing() -> Vec<u8> {
 pub fn deep(water: Water) -> Color {
     match water {
         Water::Sea => DEEP,
+        Water::Clear => DEEP_CLEAR,
         Water::Iron => DEEP_IRON,
         Water::River => DEEP_RIVER,
         // (It mirrors nothing: as dark as its crust.)
@@ -444,8 +467,7 @@ pub fn deep(water: Water) -> Color {
 
 /// Water at `reach`'s level that mirrors what stands round it on `track`
 /// with `scenery` (the map worked out on `threads` threads, leaving out
-/// where `unseen` says no line of sight from the water ever gets), deep down
-/// `deep` (sRGB).
+/// where `unseen` says no line of sight from the water ever gets).
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_mirror(
     track: &Track,
@@ -454,7 +476,6 @@ pub fn prepare_mirror(
     textures: &WorldTextures,
     reach: &Reach,
     unseen: &(dyn Fn(Vec2) -> bool + Sync),
-    deep: Color,
     threads: usize,
 ) -> PreparedMirror {
     let palette = Palette::of(scenery.sky_over_the_sea());
@@ -473,24 +494,23 @@ pub fn prepare_mirror(
     PreparedMirror {
         area: corner.extend(size.x).extend(size.y),
         water: Vec4::new(reach.level, highest, reach.follow, 0.0),
-        look: MirrorLook::under(&palette, deep),
+        look: MirrorLook::of(&palette, scenery.water),
         surroundings,
         sky: sky_map(&palette),
         standing: None,
     }
 }
 
-/// Water at `reach`'s level that mirrors only the sky as yet, deep down
-/// `deep` (sRGB): what stands round it is mapped later, away from the main
+/// Water at `reach`'s level that mirrors only the sky as yet: what stands round it is mapped later, away from the main
 /// thread ([`prepare_mirror`]), and put in its material when it is (as a
 /// circuit is shown before all of it is ready).
-pub fn sky_mirror(scenery: &Scenery, reach: &Reach, deep: Color) -> PreparedMirror {
+pub fn sky_mirror(scenery: &Scenery, reach: &Reach) -> PreparedMirror {
     let palette = Palette::of(scenery.sky_over_the_sea());
     let size = reach.max - reach.min;
     PreparedMirror {
         area: reach.min.extend(size.x).extend(size.y),
         water: Vec4::new(reach.level, 0.0, reach.follow, 0.0),
-        look: MirrorLook::under(&palette, deep),
+        look: MirrorLook::of(&palette, scenery.water),
         // One texel of nothing, under the water, over the whole of it.
         surroundings: map_image(
             (1, 1),
@@ -635,7 +655,9 @@ fn texel(
             (Ground::Grass, Soil::Mine) | (Ground::Sand, _) => SAND_AVERAGE,
             (Ground::Grass, _) => [grass_average.red, grass_average.green, grass_average.blue],
             (Ground::Rock, Soil::Checkered) => SOIL_AVERAGE,
-            (Ground::Rock, Soil::Ice | Soil::Basalt | Soil::Isles | Soil::Seabed) => [0.5; 3],
+            (Ground::Rock, Soil::Ice | Soil::Basalt | Soil::Isles | Soil::Seabed | Soil::Karst) => {
+                [0.5; 3]
+            }
             (Ground::Rock, _) => ROCK_AVERAGE,
             (Ground::Snow, _) => [0.9, 0.92, 0.95],
         };
@@ -846,6 +868,7 @@ pub mod tests {
                 deep: Vec4::ONE,
                 sun: Vec4::new(0.0, 1.0, 0.0, 1.0),
                 shores: Vec4::ONE,
+                shallow: Vec4::ZERO,
             },
             surroundings: map_image(
                 (10, 10),
@@ -956,6 +979,7 @@ pub mod tests {
                 deep: Vec4::ONE,
                 sun: Vec4::new(0.0, 1.0, 0.0, 1.0),
                 shores: Vec4::ONE,
+                shallow: Vec4::ZERO,
             },
             surroundings: map_image(
                 (10, 10),
@@ -989,5 +1013,9 @@ pub mod tests {
         assert_eq!(deep(Water::Sea), DEEP);
         let iron = deep(Water::Iron).to_srgba();
         assert!(iron.red > 2.0 * iron.green && iron.red > 2.0 * iron.blue);
+        // Only a clear sea has a colour of its own over its shallows.
+        let palette = Palette::of(crate::world::scenery::SkyStyle::Day);
+        assert!(MirrorLook::of(&palette, Water::Clear).shallow.w > 0.0);
+        assert_eq!(MirrorLook::of(&palette, Water::Sea).shallow, Vec4::ZERO);
     }
 }

@@ -280,6 +280,10 @@ pub enum Soil {
     /// Grey granite and schist, bare and hard: the rock of high,
     /// mountainous country.
     Granite,
+    /// Bare karst, as on the coast of Dalmatia: pale grey limestone, its
+    /// ledges grown with scrub, which also breaks out of the gentler slopes
+    /// in patches; and beaches of pale shingle.
+    Karst,
     /// Grey lunar regolith and basaltic crater rock; its tunnels are
     /// pressurized space-station corridors lit by cool white-cyan strips.
     Lunar,
@@ -404,6 +408,9 @@ pub enum SkyStyle {
 pub enum Water {
     Sea,
     Iron,
+    /// A clear sea over pale rock and shingle: a strong blue where it is deep,
+    /// turquoise over its shallows.
+    Clear,
     /// The rivers and lakes of high country: deep green and grey, clearer
     /// over the shallows.
     River,

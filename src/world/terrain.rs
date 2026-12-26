@@ -945,6 +945,7 @@ impl Terrain {
             (Soil::Dunes, Ground::Sand | Ground::Rock) => sand_color(p, normal, dampness(p)),
             (Soil::Lunar, _) if !earth => lunar_vertex_color(ground, p, normal),
             (Soil::Checkered, Ground::Rock) => soil_vertex_color(p, normal),
+            (Soil::Karst, Ground::Rock | Ground::Sand) => karst_vertex_color(ground, p, normal),
             (_, Ground::Grass) => self.grass_color(p, normal),
             _ => dried(
                 ground_vertex_color(ground, p, normal),
@@ -958,6 +959,12 @@ impl Terrain {
     /// The tint of the grass at `p`, `wild` as it is far from the roads
     /// (see [`grass_tint`]), by the circuit's greens.
     fn grass_tint(&self, p: Vec3, normal: Vec3, wild: f32) -> Color {
+        // (On karst the rain is gone down into the rock: its grass is no
+        // fresher by the sea.)
+        let p = match self.soil {
+            Soil::Karst => p.with_y(p.y.max(BEACH_HEIGHT + 6.0)),
+            _ => p,
+        };
         greens_tint(self.greens, p, normal, wild)
     }
 
@@ -1148,6 +1155,9 @@ impl Terrain {
                                         .x;
                                         let color = granite_vertex_color(p, normal, turf);
                                         tinted(color, p, self.rock_tints)
+                                    }
+                                    (Soil::Karst, Ground::Rock | Ground::Sand, _) => {
+                                        karst_vertex_color(ground_type, p, normal)
                                     }
                                     (Soil::Lunar, ..) if !earth => {
                                         lunar_vertex_color(ground_type, p, normal)
@@ -1354,7 +1364,7 @@ impl Terrain {
             Vec3::new(color.red, color.green, color.blue)
         };
         let rock = match soil {
-            Soil::Granite | Soil::Isles | Soil::Seabed => colors.granite,
+            Soil::Granite | Soil::Karst | Soil::Isles | Soil::Seabed => colors.granite,
             Soil::Checkered => colors.soil,
             _ => colors.rock,
         };
@@ -1719,7 +1729,7 @@ pub fn ground_look(
             Soil::Rock | Soil::Mine | Soil::Dunes | Soil::Lunar | Soil::Floor | Soil::Arena,
         ) => (Some(&textures.rock), 0.78, 0.42),
         (Ground::Rock, Soil::Checkered) => (Some(&textures.soil), 0.92, 0.2),
-        (Ground::Rock, Soil::Granite | Soil::Isles | Soil::Seabed) => {
+        (Ground::Rock, Soil::Granite | Soil::Karst | Soil::Isles | Soil::Seabed) => {
             (Some(&textures.granite), 0.82, 0.4)
         }
         // A glacier's ice, over a grey rock's grain, and shining.
@@ -2887,6 +2897,47 @@ fn granite_vertex_color(p: Vec3, normal: Vec3, turf: f32) -> [f32; 4] {
     [r, g, b, a]
 }
 
+/// How level karst (`Soil::Karst`) may be round `point` and still be bare
+/// rock (the up part of its normal): here only its faces, there its gentle
+/// slopes too, in patches some tens of metres across.
+fn outcrop(point: Vec2) -> f32 {
+    let bare = smoothstep(0.44, 0.62, fbm(point / 24.0 + Vec2::splat(61.0), 3));
+    CLIFF_NORMAL_Y + (0.965 - CLIFF_NORMAL_Y) * bare
+}
+
+/// The colours of karst at `p`: pale grey limestone, bleached, in beds,
+/// darker and grey where water runs down it, rusty here and there, scrub on
+/// its ledges; and its shingle, wet by the sea.
+fn karst_vertex_color(ground: Ground, p: Vec3, normal: Vec3) -> [f32; 4] {
+    let at = Vec2::new(p.x, p.z);
+    if ground == Ground::Sand {
+        let pebbles = value_noise(at * 0.21);
+        // (Over a yellow sand's texture.)
+        return Color::srgb(0.99, 1.04, 1.13)
+            .mix(&Color::srgb(0.84, 0.88, 0.95), pebbles)
+            .mix(&Color::srgb(0.72, 0.77, 0.86), dampness(p))
+            .to_linear()
+            .to_f32_array();
+    }
+    // (Over the grey of the granite's texture.)
+    const BLEACHED: Vec3 = Vec3::new(1.62, 1.55, 1.4);
+    const STAINED: Vec3 = Vec3::new(0.82, 0.82, 0.8);
+    const RUSTY: Vec3 = Vec3::new(1.32, 0.98, 0.68);
+    const SCRUB: Vec3 = Vec3::new(0.36, 0.42, 0.2);
+    let beds = value_noise(Vec2::new(p.y * 0.55 + 3.0 * fbm(at / 30.0, 2), 7.0));
+    let runs = fbm(Vec2::new((p.x + p.z) / 5.0, p.y / 26.0), 3);
+    let rust = fbm(Vec2::new((p.x - p.z) / 17.0 + 9.0, p.y / 9.0), 3);
+    let grown = fbm(at / 11.0 + Vec2::splat(19.0), 3) + 0.22 * normal.y.max(0.0);
+    let shade = 0.72 + 0.28 * normal.y.max(0.0) + 0.16 * (beds - 0.5);
+    let [r, g, b] = BLEACHED
+        .lerp(STAINED, 0.8 * smoothstep(0.48, 0.7, runs))
+        .lerp(RUSTY, 0.55 * smoothstep(0.58, 0.72, rust))
+        .lerp(SCRUB, 0.85 * smoothstep(0.62, 0.74, grown))
+        .map(|c| c * shade)
+        .to_array();
+    [r, g, b, 1.0]
+}
+
 /// Granite's `color` at `p`, of the colour of the tints it is in (see
 /// [`RockTint`]): as light, of their colour, fading back into it over their
 /// outer quarter.
@@ -3339,6 +3390,9 @@ fn laid(soil: Soil, waters: Option<Waters>, p: Vec3, mountain: f32, up: f32) -> 
             true => Ground::Rock,
             false => Ground::Sand,
         });
+    }
+    if soil == Soil::Karst && p.y > BEACH_HEIGHT && up < outcrop(Vec2::new(p.x, p.z)) {
+        return Some(Ground::Rock);
     }
     if soil == Soil::Isles {
         return Some(match up < ICE_FACE {
@@ -4379,6 +4433,22 @@ pub mod tests {
             mossy_faces > 100 && bare_faces > 40,
             "{mossy_faces} {bare_faces}"
         );
+    }
+
+    #[test]
+    fn karst_is_pale_rock_on_its_faces_and_in_patches_on_its_slopes() {
+        let at = |k: usize| Vec3::new(k as f32 * 7.3, 30.0, k as f32 * -4.9);
+        let ground = |p: Vec3, up: f32| laid(Soil::Karst, None, p, 0.0, up);
+        let bare = (0..400).filter(|&k| ground(at(k), 0.9).is_some()).count();
+        assert!((40..360).contains(&bare), "{bare} of 400");
+        for k in 0..400 {
+            // Its faces are rock everywhere; its level ground, nowhere.
+            assert_eq!(ground(at(k), 0.5), Some(Ground::Rock));
+            assert_eq!(ground(at(k), 1.0), None);
+            // Neither ochre nor blue, but where scrub grows on it.
+            let [r, _, b, _] = karst_vertex_color(Ground::Rock, at(k), Vec3::X);
+            assert!((0.95..2.2).contains(&(r / b)), "{r} {b}");
+        }
     }
 
     #[test]

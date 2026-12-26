@@ -39,7 +39,7 @@ impl Liquid {
             (Some(circuits), Some(current)) => match circuits.get(*current).scenery.water {
                 Water::Lava => Self::Lava,
                 Water::Clouds => Self::Clouds,
-                Water::Sea | Water::Iron | Water::River => Self::Water,
+                Water::Sea | Water::Clear | Water::Iron | Water::River => Self::Water,
             },
             _ => Self::Water,
         }

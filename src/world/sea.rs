@@ -157,6 +157,13 @@ impl SeaColors {
                 shallow: rgb(0.25, 0.72, 0.93),
                 foam: rgb(0.97, 0.99, 1.0),
             },
+            // The same, going to turquoise over pale stones.
+            Water::Clear => Self {
+                deep: rgb(0.04, 0.25, 0.55),
+                open: rgb(0.06, 0.4, 0.66),
+                shallow: rgb(0.3, 0.78, 0.76),
+                foam: rgb(0.97, 0.99, 1.0),
+            },
             // Wine red where it is deep, rust and orange ochre by the
             // shore, and a pale yellow scum.
             Water::Iron => Self {
@@ -784,9 +791,10 @@ pub mod tests {
         rivers: &[&str],
     ) {
         let sea = SeaColors::of(Water::Sea);
+        let clear = SeaColors::of(Water::Clear);
         let iron = SeaColors::of(Water::Iron);
         let river = SeaColors::of(Water::River);
-        for color in [sea.deep, sea.open, sea.shallow] {
+        for color in [sea.deep, sea.open, sea.shallow, clear.deep, clear.open] {
             assert!(color.z > color.x && color.z > color.y);
         }
         for color in [iron.deep, iron.open, iron.shallow] {
@@ -798,7 +806,7 @@ pub mod tests {
             assert!(color.z - color.x < 0.2);
         }
         // A mine's lake and river are red, a volcano's lava, clouds under
-        // islands in the sky, the named
+        // islands in the sky, a limestone coast's sea clear, the named
         // circuits' rivers and lakes green-grey, every other track's sea
         // blue.
         for circuit in circuits.iter() {
@@ -808,6 +816,8 @@ pub mod tests {
                 Water::Lava
             } else if circuit.scenery.soil == crate::world::scenery::Soil::Isles {
                 Water::Clouds
+            } else if circuit.scenery.soil == crate::world::scenery::Soil::Karst {
+                Water::Clear
             } else if rivers.contains(&circuit.name) {
                 Water::River
             } else {

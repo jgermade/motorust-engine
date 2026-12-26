@@ -400,13 +400,9 @@ fn prepare(
         }
     }
     let lakes = dam::prepare_lakes(&track, &terrain, scenery, textures, pace.threads());
-    let sea_mirror = scenery.mirrors().then(|| {
-        mirror::sky_mirror(
-            scenery,
-            &sea::mirror_reach(&track),
-            mirror::deep(scenery.water),
-        )
-    });
+    let sea_mirror = scenery
+        .mirrors()
+        .then(|| mirror::sky_mirror(scenery, &sea::mirror_reach(&track)));
     let meadows = foliage::meadows(
         ground.iter().filter_map(|ground| ground.flowers),
         &textures.lawn,
@@ -460,7 +456,6 @@ fn prepare_rest(basis: &Basis, textures: &textures::WorldTextures, pace: &Pace) 
                     textures,
                     &sea::mirror_reach(track),
                     &|at| shore.distance_at(at) < -sea::MIRROR_INLAND,
-                    mirror::deep(scenery.water),
                     pace.threads(),
                 )
             })

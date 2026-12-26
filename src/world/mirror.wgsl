@@ -35,6 +35,10 @@ struct LakeLook {
     // How light what it mirrors but the sky is, over what it was as it was
     // mapped.
     shores: vec4<f32>,
+    // The water's colour where there is next to none of it (linear); w: how
+    // deep it is where nothing is left of that (m), nought for a water of one
+    // colour.
+    shallow: vec4<f32>,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var<uniform> look: LakeLook;
 // What stands on the ground round the water, apart from it (buildings,
@@ -200,7 +204,16 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     // lower one looks across it (Schlick's Fresnel).
     let facing = clamp(dot(v, n), 0.0, 1.0);
     let fresnel = 0.02 + 0.98 * pow(1.0 - facing, 5.0);
-    let color = mix(look.deep.rgb, reflected, fresnel);
+    // Over its shallows a clear water is of the colour of what is under it.
+    var body = look.deep.rgb;
+    if look.shallow.w > 0.0 {
+        let depth = -surroundings_at(p.xz).a;
+        let uneven = 0.75 + 0.5 * noise(p.xz / 9.0);
+        let clear = exp(-3.0 * max(depth, 0.0) * uneven / look.shallow.w);
+        let on_map = depth != 0.0;
+        body = mix(body, look.shallow.rgb, select(0.0, clear, on_map));
+    }
+    let color = mix(body, reflected, fresnel);
 
     // Fog and tone mapping like everything else, with no lighting: what it
     // mirrors is lit already.
