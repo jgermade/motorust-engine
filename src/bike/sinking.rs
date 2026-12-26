@@ -92,7 +92,7 @@ impl Liquid {
     /// How burnt they are, from 0 to 1.
     pub fn char(self, time: f32) -> f32 {
         match self {
-            Self::Lava => smoothstep(0.0, 1.7, time),
+            Self::Lava => smoothstep(0.0, 1.3, time),
             Self::Water | Self::Clouds => 0.0,
         }
     }
@@ -152,11 +152,11 @@ impl Plugin for SinkingPlugin {
 /// How many steps the charring goes through: each is an upload of the bike's
 /// materials.
 const CHAR_STEPS: f32 = 24.0;
-/// The colour of what is burnt (linear), and of its embers at their
-/// brightest and once it is burnt out.
+/// The colour of what is burnt (linear), and of its embers as it catches fire
+/// and, hardly any, once it is burnt out: it is to go black, not to shine.
 const CHARCOAL: Vec3 = Vec3::new(0.012, 0.0105, 0.01);
-const EMBERS: LinearRgba = LinearRgba::rgb(5.0, 0.85, 0.08);
-const EMBERS_LEFT: f32 = 0.05;
+const EMBERS: LinearRgba = LinearRgba::rgb(0.42, 0.06, 0.006);
+const EMBERS_LEFT: LinearRgba = LinearRgba::rgb(0.02, 0.003, 0.0004);
 
 /// On a bike that burns: the materials its pieces had, and the ones they
 /// have meanwhile, with what they were made from.
@@ -186,8 +186,8 @@ fn burn(material: &mut StandardMaterial, color: LinearRgba, burnt: f32) {
     material.perceptual_roughness = material.perceptual_roughness.lerp(0.97, burnt);
     material.metallic *= 1.0 - burnt;
     material.reflectance = material.reflectance.lerp(0.1, burnt);
-    let glow = (4.0 * burnt * (1.0 - burnt)).max(0.0) * 0.4 + EMBERS_LEFT * burnt;
-    material.emissive = EMBERS * glow;
+    let glow = smoothstep(0.0, 0.15, burnt) * (1.0 - smoothstep(0.15, 0.7, burnt));
+    material.emissive = EMBERS * glow + EMBERS_LEFT * burnt;
 }
 
 /// Chars the bikes and riders that sink into lava, piece by piece of their
