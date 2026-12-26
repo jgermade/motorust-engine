@@ -1903,10 +1903,9 @@ fn brake_marker_image(marker: &BrakeMarker) -> Image {
 /// Draws the signs of `scenery` ahead (see [`sign_image`]), its arches'
 /// over a road whose walls stand `wall` metres from its centre line: on the
 /// threads that prepare the circuits, so the main thread only copies them.
-pub fn draw_signs(scenery: &Scenery, wall: f32) {
-    let span = super::road::gantry_span(wall);
+pub fn draw_signs(scenery: &Scenery, track: &Track) {
     for gantry in scenery.gantries.iter().filter(|gantry| gantry.drawn) {
-        super::road::gantry_image(gantry, span);
+        super::road::gantry_image(gantry, super::road::gantry_span(track, gantry));
     }
     for billboard in scenery.billboards {
         billboard_image(billboard);

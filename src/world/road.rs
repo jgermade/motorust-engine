@@ -516,7 +516,7 @@ pub fn road_pieces(
     // (not on a toy's clean plastic, indoors).
     if scenery.soil != Soil::Floor
         && scenery.paving == Paving::Asphalt
-        && let Some(skids) = skid_marks(track)
+        && let Some(skids) = skid_marks(track, scenery)
     {
         spawn(
             skids,
@@ -2551,10 +2551,10 @@ fn finish_line(track: &Track) -> Mesh {
     mesh.build()
 }
 
-/// How far either side of the centre line the posts of an arch over a road
-/// whose walls stand `wall` metres from it stand (m): just past them.
-pub fn gantry_span(wall: f32) -> f32 {
-    wall + 1.2
+/// How far either side of the centre line the posts of `gantry` stand (m):
+/// just past the walls where it is.
+pub fn gantry_span(track: &Track, gantry: &Gantry) -> f32 {
+    track.wall_at(track.index_at(gantry.along)) + 1.2
 }
 
 /// Arco sobre la carretera, con un tablero de ajedrez o un rótulo por
@@ -2583,7 +2583,7 @@ fn spawn_gantry(
     let index = track.index_at(gantry.along);
     let (point, heading) = track.pose_at(index);
     let ground = track.surface_point(index, 0.0).y;
-    let span = gantry_span(track.wall());
+    let span = gantry_span(track, gantry);
     let paint = assets.materials.add(StandardMaterial {
         base_color: gantry.color,
         perceptual_roughness: 0.5,
@@ -2781,14 +2781,19 @@ fn starting_grid(track: &Track) -> Mesh {
 }
 
 /// Huellas de neumático en las curvas para dar sensación de carrera.
-fn skid_marks(track: &Track) -> Option<Mesh> {
+/// (Not where something else carries the lap: that is not asphalt.)
+fn skid_marks(track: &Track, scenery: &Scenery) -> Option<Mesh> {
     let mut mesh = MeshBuilder::default();
     let n = track.sample_count();
     let step = track.step_length();
     let lift = SURFACE_Y + 0.5 * PAINT_LIFT;
     for i in 0..n {
         let curv = track.smoothed_curvature(i, 4);
-        if curv <= 1.0 / CURB_RADIUS {
+        let along = i as f32 * step;
+        let carried = scenery.bridges.iter().any(|bridge| {
+            bridge.style == BridgeStyle::Aloft && bridge.span.contains(along, track.lap_length())
+        });
+        if curv <= 1.0 / CURB_RADIUS || carried {
             continue;
         }
         let next = (i + 1) % n;

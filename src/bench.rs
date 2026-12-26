@@ -1599,7 +1599,10 @@ pub mod tests {
         let minutes = minutes(circuits, &all, &laps, MEASURE);
         // Bahía's two laps: a couple of minutes, not ten.
         assert!((2..=7).contains(&minutes), "{minutes}");
-        assert!(rough_length(&circuits[0]) > 1000.0 && rough_length(&circuits[0]) < 2000.0);
+        // (Between its control points, a little shorter than it is.)
+        let lap = crate::track::Track::new(&circuits[0].layout).lap_length();
+        let rough = rough_length(&circuits[0]) / lap;
+        assert!((0.75..=1.05).contains(&rough), "{rough}");
     }
 
     #[test]

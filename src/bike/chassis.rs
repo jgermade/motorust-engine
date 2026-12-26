@@ -127,9 +127,10 @@ impl Suspension {
     }
 
     /// How far down it can go, pitched by `squat` (rad): one of the wheels
-    /// has given some already.
+    /// has given some already (pitched by a hard landing further than there
+    /// is to give, it stays at rest height).
     fn bottom(&self, squat: f32) -> f32 {
-        -(self.compression - squat.abs() * self.ends)
+        -(self.compression - squat.abs() * self.ends).max(0.0)
     }
 }
 
@@ -478,6 +479,18 @@ mod tests {
         // A big one, not on its way down, takes it nearly to its end.
         let (deep, _) = landed(dirt, 9.0, &MOTOCROSS);
         assert!((-MOTOCROSS.compression..-0.16).contains(&deep), "{deep}");
+    }
+
+    /// Off a great jump, or down a cliff: it goes to its end and comes back.
+    #[test]
+    fn no_landing_is_too_hard_for_the_suspension() {
+        for suspension in [&ROAD, &MOTOCROSS] {
+            for speed in [15.0, 25.0, 40.0, 80.0] {
+                let (deep, after) = landed(Chassis::default(), speed, suspension);
+                assert!(deep >= -suspension.compression, "{speed} m/s: {deep}");
+                assert!(after.heave.abs() < 0.1, "{speed} m/s: {after:?}");
+            }
+        }
     }
 
     #[test]

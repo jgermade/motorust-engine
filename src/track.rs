@@ -3494,8 +3494,8 @@ pub mod tests {
         }) {
             let track = Track::new(layout);
             let middle = track.index_at((narrow.from + narrow.to) / 2.0);
-            // Narrower than the asphalt, and the road ends short of them.
-            assert!(narrow.wall < TRACK_WIDTH / 2.0);
+            // Narrower than the rest, and the road ends short of them.
+            assert!(narrow.wall < track.wall());
             assert!((track.wall_at(middle) - narrow.wall).abs() < 1e-4);
             assert!(track.half_width_at(middle) < narrow.wall);
             // Closed in all the way from where it begins (from the first point

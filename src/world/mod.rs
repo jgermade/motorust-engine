@@ -411,7 +411,7 @@ fn prepare(
         ground.iter().filter_map(|ground| ground.flowers),
         &textures.lawn,
     );
-    structures::draw_signs(scenery, track.wall());
+    structures::draw_signs(scenery, &track);
     Some(Prepared {
         basis: Basis {
             index,

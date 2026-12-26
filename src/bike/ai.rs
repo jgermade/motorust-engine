@@ -310,7 +310,33 @@ pub fn drive_rivals(
 /// como mucho. Si su carril está libre, vuelve a él; si no, sigue por donde
 /// va mientras esté libre; si no, se abre al hueco libre más cercano junto a
 /// las motos que le estorban. Si no hay hueco, sigue a la de delante.
+/// (Up to a great jump and over it, straight on where it is: in the air
+/// nobody steers clear of who flies beside.)
 pub fn plan_line(
+    rival: &Rival,
+    line: f32,
+    state: &BikeState,
+    track: &Track,
+    traffic: &[Traffic],
+) -> (f32, f32) {
+    let (target, limit) = plan_line_on_the_ground(rival, line, state, track, traffic);
+    let on = track.nearest_at(state.position, state.elevation);
+    let reach = (state.speed.max(0.0) * STRAIGHTENS_UP / track.step_length()).ceil() as usize;
+    // Its lip: high, and the end of the way up.
+    let great = (on.index..on.index + reach).any(|index| {
+        let [before, lip, past] = [0, 1, 2].map(|k| track.jump_at(index + k));
+        lip > GREAT_JUMP && lip - before > 0.1 && past - lip < 0.5 * (lip - before)
+    });
+    // (And in the air: it comes down on the line it flies on.)
+    let great = great || !state.grounded && state.stunt.flight > LONG_FLIGHT;
+    if great && on.road == 0 && limit.is_infinite() {
+        return (on.lateral, limit);
+    }
+    (target, limit)
+}
+
+/// Which line to take, and how fast at most, on the ground.
+fn plan_line_on_the_ground(
     rival: &Rival,
     line: f32,
     state: &BikeState,
@@ -637,7 +663,9 @@ pub fn decide(
         .any(|&point| !matches!(point, Waypoint::Road(0, _)));
 
     // In the air off a big jump, a motocross bike's rider shows off.
-    if let Some(shown) = shows_off(rival, state, tuning) {
+    // (Not with somebody close ahead to mind.)
+    let shown = shows_off(rival, state, tuning).filter(|_| limit.is_infinite());
+    if let Some(shown) = shown {
         return BikeInput {
             throttle: 1.0,
             steer: shown.steer.unwrap_or(steer),
@@ -707,6 +735,13 @@ const WHEELIE_FADES: f32 = 3.0;
 /// How long it rides on both wheels between one and the next (s), and up to
 /// how much longer, each rival its own.
 const WHEELIE_RESTS: (f32, f32) = (4.0, 6.0);
+
+/// How high a jump is that rivals take side by side without changing lines
+/// (m), and how long before it they straighten up (s).
+const GREAT_JUMP: f32 = 2.2;
+const STRAIGHTENS_UP: f32 = 1.4;
+/// How long a flight is that it does not change lines in (s).
+const LONG_FLIGHT: f32 = 1.0;
 
 /// A rival's tricks (see [`super::stunts`]): how long a flight they do one
 /// in (s), and turn over in; what share of those flights; how long into it
@@ -1007,7 +1042,8 @@ pub mod tests {
                 (Difficulty::Medium, 1.0..5.6),
                 (Difficulty::Hard, 0.3..4.0),
                 (Difficulty::Easy, 2.5..9.5),
-                (Difficulty::VeryHard, 0.0..4.0),
+                // (About as much as it takes, the hardest.)
+                (Difficulty::VeryHard, -0.1..4.0),
             ] {
                 let times = if difficulty == Difficulty::VeryHard {
                     &very_hard

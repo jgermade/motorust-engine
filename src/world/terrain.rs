@@ -56,6 +56,9 @@ pub fn sculpt_reach(distance: f32) -> f32 {
 const BRIDGE_REACH: (f32, f32) = (FLAT + 12.0, FLAT + 22.0);
 /// Lo que queda el terreno por debajo de la carretera, para que no asome.
 const UNDER_ROAD: f32 = 0.03;
+/// How far under the lap the ground lies at least where something else
+/// carries it (m).
+const UNDER_ALOFT: f32 = 0.3;
 const FINE_SPACING: f32 = 3.5;
 /// Margen alrededor del circuito con rejilla fina.
 pub const FINE_MARGIN: f32 = 260.0;
@@ -517,7 +520,8 @@ impl Terrain {
                     {
                         return track.height_beside(&tunnel) - UNDER_ROAD;
                     }
-                    shaper.height_at(point, Some(&shaper.nearest(point)))
+                    let height = shaper.height_at(point, Some(&shaper.nearest(point)));
+                    height.min(shaper.highest_under_what_carries_the_lap(point))
                 })
                 .collect::<Vec<_>>()
         };
@@ -2214,6 +2218,23 @@ impl<'a> Shaper<'a> {
         self.track
             .nearest_of(point, |here| !aloft(here))
             .unwrap_or(nearest)
+    }
+
+    /// As high as the ground may be at `point` for it not to come out through
+    /// what carries the lap where the ground does not follow it
+    /// ([`BridgeStyle::Aloft`]): just past where it leaves the ground, that is
+    /// as high as there still, and the lap may be on its way down.
+    fn highest_under_what_carries_the_lap(&self, point: Vec2) -> f32 {
+        let carried = |bridge: &Bridge| bridge.style == BridgeStyle::Aloft;
+        if !self.scenery.bridges.iter().any(carried) {
+            return f32::MAX;
+        }
+        let nearest = self.track.nearest(point);
+        if !aloft(self.scenery.bridges, self.track.along(&nearest), self.lap) {
+            return f32::MAX;
+        }
+        let past = (nearest.distance - self.track.wall_at(nearest.index) - 3.0).max(0.0);
+        self.track.height_beside(&nearest) - UNDER_ALOFT + past
     }
 
     /// Altura del terreno en un punto. `nearest` es la carretera más cercana,

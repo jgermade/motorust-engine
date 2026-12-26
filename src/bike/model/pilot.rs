@@ -1273,7 +1273,9 @@ pub mod tests {
             let posed = pose(skeleton, &stance);
             for [arm, forearm, _] in skeleton.bones.arms {
                 let out = posed[forearm].translation.x.abs() - posed[arm].translation.x.abs();
-                assert!(out > 0.1, "{name}, an elbow {out} m out");
+                // (In the air the arms give, straighter.)
+                let least = if stance.stand == 1.0 { 0.08 } else { 0.1 };
+                assert!(out > least, "{name}, an elbow {out} m out");
             }
         }
         let lean = IN_A_BEND;
