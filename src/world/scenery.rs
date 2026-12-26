@@ -896,6 +896,11 @@ pub struct Scenery {
     /// the same one.
     #[serde(default)]
     pub earth_sky: Option<SkyStyle>,
+    /// The skies the Earth of a split circuit goes through as a race goes
+    /// on, after that one: the last of them over the whole of the last lap
+    /// (see [`super::hours`]).
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub earth_hours: &'static [SkyStyle],
     /// The colour of the sea, the lakes and the rivers.
     pub water: Water,
     /// Whether the sea is always drawn as a cartoon, flat cartoon

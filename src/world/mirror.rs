@@ -103,6 +103,9 @@ pub struct MirrorLook {
     pub deep: Vec4,
     /// xyz: towards the sun; w: how bright its glint is.
     pub sun: Vec4,
+    /// How light what it mirrors but the sky is, over what it was as it was
+    /// mapped: less once the day goes by (see [`super::hours`]).
+    pub shores: Vec4,
 }
 
 impl MirrorLook {
@@ -114,6 +117,7 @@ impl MirrorLook {
         Self {
             deep: deep.to_linear().to_vec3().extend(power),
             sun: palette.sun_direction().extend(bright),
+            shores: Vec4::ONE,
         }
     }
 }
@@ -673,7 +677,7 @@ pub(super) fn from_half(bits: u16) -> f32 {
 /// The sky's colour each way, as it is drawn (see [`Palette`]): across,
 /// round the compass from the north (-Z) towards the east (+X); down, from
 /// overhead to the horizon.
-fn sky_map(palette: &Palette) -> Image {
+pub(super) fn sky_map(palette: &Palette) -> Image {
     let (width, height) = SKY_MAP;
     let mut data = Vec::with_capacity((width * height * 4) as usize);
     for j in 0..height {
@@ -841,6 +845,7 @@ pub mod tests {
             look: MirrorLook {
                 deep: Vec4::ONE,
                 sun: Vec4::new(0.0, 1.0, 0.0, 1.0),
+                shores: Vec4::ONE,
             },
             surroundings: map_image(
                 (10, 10),
@@ -950,6 +955,7 @@ pub mod tests {
             look: MirrorLook {
                 deep: Vec4::ONE,
                 sun: Vec4::new(0.0, 1.0, 0.0, 1.0),
+                shores: Vec4::ONE,
             },
             surroundings: map_image(
                 (10, 10),

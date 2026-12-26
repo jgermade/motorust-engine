@@ -25,7 +25,8 @@ use bevy::{
 
 use super::aurora::hang_aurora;
 use super::generate_mipmaps;
-use super::realm::{MOON_LAYER, Realm};
+use super::hours::EarthHour;
+use super::realm::{EARTH_LAYER, MOON_LAYER, Realm};
 use super::scenery::SkyStyle;
 use crate::camera::CameraPlayer;
 use crate::circuits::{Circuits, CurrentCircuit};
@@ -150,6 +151,12 @@ impl Grade {
 }
 
 impl Palette {
+    /// How much light falls under this sky, all of it together: only to
+    /// compare one with another.
+    pub fn brightness(&self) -> f32 {
+        self.sunlight_strength + self.ambient_brightness / 2000.0
+    }
+
     /// The colours of the sky overhead, over the horizon and at it, a little
     /// darker than it is: for a sheet to be drawn over the view in.
     pub fn veil(&self) -> [Color; 3] {
@@ -1250,8 +1257,7 @@ fn lit_from_the_sun(at: Vec3, size: Vec2, sun: Vec3) -> Transform {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn light_the_sky(
     mut commands: Commands,
-    current: Res<CurrentCircuit>,
-    circuits: Res<Circuits>,
+    (current, circuits, hour): (Res<CurrentCircuit>, Res<Circuits>, Res<EarthHour>),
     parts: Option<Res<SkyParts>>,
     mut fogs: Query<&mut DistanceFog>,
     mut gradings: Query<&mut ColorGrading>,
@@ -1271,8 +1277,10 @@ pub fn light_the_sky(
     let scenery = &circuits.get(*current).scenery;
     let style = scenery.sky;
     let palette = Palette::of(style);
-    let earth = scenery.split_sky().map(Palette::of);
-    let changed = current.is_changed() || parts.is_added();
+    let earth_style = hour.over(scenery);
+    let earth = earth_style.map(Palette::of);
+    let earth_by_night = earth_style == Some(SkyStyle::Night);
+    let changed = current.is_changed() || parts.is_added() || hour.is_changed();
     for mut fog in &mut fogs {
         if changed || fog.is_added() {
             fog.color = palette.horizon;
@@ -1345,14 +1353,25 @@ pub fn light_the_sky(
         Some(_) => RenderLayers::layer(MOON_LAYER),
         None => RenderLayers::default(),
     };
-    for entity in skies.iter().chain([parts.sun]).chain(parts.stars) {
+    for entity in skies.iter().chain([parts.sun]) {
         commands.entity(entity).insert(own.clone());
     }
-    for entity in [parts.earth_dome.0, parts.earth_sun] {
+    // (The Moon's stars are the Earth's too, by night.)
+    let starry = match earth_by_night {
+        true => RenderLayers::from_layers(&[MOON_LAYER, EARTH_LAYER]),
+        false => own.clone(),
+    };
+    for entity in parts.stars {
+        commands.entity(entity).insert(starry.clone());
+    }
+    for (entity, seen) in [
+        (parts.earth_dome.0, earth.is_some()),
+        (parts.earth_sun, earth.is_some() && !earth_by_night),
+    ] {
         if let Ok(mut visibility) = visibilities.get_mut(entity) {
-            *visibility = match earth {
-                Some(_) => Visibility::Inherited,
-                None => Visibility::Hidden,
+            *visibility = match seen {
+                true => Visibility::Inherited,
+                false => Visibility::Hidden,
             };
         }
     }
@@ -1369,8 +1388,8 @@ pub fn light_the_sky(
     // is the blue of the sky.
     if let Some(mut material) = materials.get_mut(&parts.moon_material) {
         (material.alpha_mode, material.base_color) = match earth {
-            Some(_) => (AlphaMode::Add, Color::srgb(0.6, 0.6, 0.6)),
-            None => (AlphaMode::Opaque, Color::WHITE),
+            Some(_) if !earth_by_night => (AlphaMode::Add, Color::srgb(0.6, 0.6, 0.6)),
+            _ => (AlphaMode::Opaque, Color::WHITE),
         };
     }
     // The clouds are the Earth's.

@@ -25,6 +25,7 @@ use bevy::render::render_resource::{AsBindGroup, TextureFormat};
 use bevy::shader::ShaderRef;
 use bevy::transform::TransformSystems;
 
+use super::hours::EarthHour;
 use super::quads::MeshBuilder;
 use super::scenery::{Scenery, Soil};
 use super::sky::{EarthSunlight, Palette, Sunlight};
@@ -170,9 +171,22 @@ struct Gate {
 
 /// The portals of the circuit in use, if it is split.
 #[derive(Resource, Default)]
-struct Gates(Vec<Gate>);
+pub(super) struct Gates(Vec<Gate>);
 
 impl Gates {
+    /// The portals of a circuit.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn of(track: &Track, scenery: &Scenery) -> Self {
+        Self(gates(track, scenery))
+    }
+
+    /// Whether what stands at `point` is on the Moon, with no portal in
+    /// sight.
+    pub(super) fn far_from_the_earth(&self, point: Vec3) -> bool {
+        self.realm_at(point) == Realm::Moon
+            && (self.0.iter()).all(|gate| gate.middle.distance(point) > PORTAL_SIGHT)
+    }
+
     /// The realm a point is in: near a portal, the side of its curtain it is
     /// on, so that one goes from one realm to the other just as one passes
     /// through it; elsewhere, that of the map.
@@ -495,6 +509,7 @@ fn breathe_the_realms_air(
     mut commands: Commands,
     current: Res<CurrentCircuit>,
     circuits: Res<Circuits>,
+    hour: Res<EarthHour>,
     cameras: Query<
         (
             Entity,
@@ -506,7 +521,7 @@ fn breathe_the_realms_air(
     >,
 ) {
     let scenery = &circuits.get(*current).scenery;
-    let earth = scenery.split_sky();
+    let earth = hour.over(scenery);
     for (camera, seen, fog, ambient) in &cameras {
         let Some(earth) = earth else {
             // (The world's, again.)
@@ -827,6 +842,7 @@ pub mod tests {
         let mut app = App::new();
         app.insert_resource(*circuits)
             .insert_resource(CurrentCircuit(apart(true)))
+            .init_resource::<EarthHour>()
             .add_systems(Update, breathe_the_realms_air);
         let mut camera = |layers: RenderLayers| {
             app.world_mut()

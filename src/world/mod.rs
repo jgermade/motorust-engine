@@ -13,6 +13,7 @@ pub mod detail;
 pub mod dunes;
 pub mod flowers;
 mod foliage;
+pub mod hours;
 mod lamps;
 pub mod landmarks;
 pub mod lava;
@@ -128,6 +129,7 @@ impl Plugin for WorldPlugin {
             shadow_fade::ShadowFadePlugin,
             steady_shadows::SteadyShadowsPlugin,
             realm::RealmPlugin,
+            hours::HoursPlugin,
             relief::ReliefPlugin,
             lawn::LawnPlugin,
             sprites::SpritesPlugin,
@@ -673,7 +675,10 @@ fn build(
     let root = commands
         .spawn((
             WorldRoot(basis.index),
-            lamps::Lamps(lamps),
+            lamps::Lamps {
+                always: lamps,
+                by_night: hours::street_lamps(&basis.track, &basis.terrain, scenery),
+            },
             Transform::default(),
             visibility,
         ))

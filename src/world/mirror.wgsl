@@ -32,6 +32,9 @@ struct LakeLook {
     deep: vec4<f32>,
     // xyz: towards the sun; w: how bright its glint is.
     sun: vec4<f32>,
+    // How light what it mirrors but the sky is, over what it was as it was
+    // mapped.
+    shores: vec4<f32>,
 }
 @group(#{MATERIAL_BIND_GROUP}) @binding(6) var<uniform> look: LakeLook;
 // What stands on the ground round the water, apart from it (buildings,
@@ -182,7 +185,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         far = select(far, t, below);
         near = select(t, near, below);
     }
-    let ground = surroundings_at((p + r * far).xz).rgb;
+    let ground = surroundings_at((p + r * far).xz).rgb * look.shores.rgb;
 
     let elevation = asin(clamp(r.y, 0.0, 1.0));
     let azimuth = atan2(r.x, -r.z);
@@ -191,7 +194,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let glint = pow(max(dot(r, look.sun.xyz), 0.0), max(look.deep.w, 1.0)) * look.sun.w;
     var reflected = select(sky_color + vec3(glint), ground, hit);
     // What stands shows faintly over what is behind it, broken up.
-    reflected = mix(reflected, stands.rgb, STANDING_SEEN * stands.a * unbroken(p.xz, globals.time));
+    reflected = mix(reflected, stands.rgb * look.shores.rgb, STANDING_SEEN * stands.a * unbroken(p.xz, globals.time));
 
     // Water reflects little looking down into it and more and more the
     // lower one looks across it (Schlick's Fresnel).
