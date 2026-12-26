@@ -8,6 +8,8 @@
 //! full-size image has (see [`keep_coverage`]), so the grass does not thin
 //! out and vanish in the distance.
 
+use std::sync::Mutex;
+
 use bevy::{
     asset::RenderAssetUsages,
     image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor},
@@ -395,7 +397,7 @@ const FLOWER_MARGIN: f32 = 6.0;
 const FLOWER_GROUND: f32 = FLOWER_CELL as f32 - 2.0;
 /// Every kind of flower, in the order of their cells in the atlas and of
 /// their meadows (see [`meadow`]).
-pub const FLOWER_KINDS: [FlowerKind; 8] = [
+pub const FLOWER_KINDS: [FlowerKind; 9] = [
     FlowerKind::SpiderLily,
     FlowerKind::White,
     FlowerKind::Yellow,
@@ -404,15 +406,19 @@ pub const FLOWER_KINDS: [FlowerKind; 8] = [
     FlowerKind::Phlox,
     FlowerKind::BareEarth,
     FlowerKind::FallenLeaves,
+    FlowerKind::WoodFloor,
 ];
 
 /// Whether `kind` hugs the ground, a carpet with no clumps standing up out
-/// of it (and no cells in the flowers' atlas): moss phlox, bare earth and
-/// fallen leaves.
+/// of it (and no cells in the flowers' atlas): moss phlox, bare earth,
+/// fallen leaves and the floor of a wood.
 pub fn hugs_the_ground(kind: FlowerKind) -> bool {
     matches!(
         kind,
-        FlowerKind::Phlox | FlowerKind::BareEarth | FlowerKind::FallenLeaves
+        FlowerKind::Phlox
+            | FlowerKind::BareEarth
+            | FlowerKind::FallenLeaves
+            | FlowerKind::WoodFloor
     )
 }
 
@@ -484,6 +490,27 @@ pub fn flowers() -> Image {
         paint_from_above(&mut canvas, kind, Vec2::new(above.0, above.1), seed + 1);
     }
     canvas.image(true)
+}
+
+/// One meadow (see [`meadow`]) for each kind of flower in `kinds`, each
+/// painted only once: they are the same for every circuit, and it takes a
+/// tenth of a second or so.
+pub fn meadows(kinds: impl Iterator<Item = FlowerKind>, lawn: &Image) -> Vec<(FlowerKind, Image)> {
+    static MADE: Mutex<Vec<(FlowerKind, Image)>> = Mutex::new(Vec::new());
+    let mut meadows: Vec<(FlowerKind, Image)> = Vec::new();
+    for kind in kinds {
+        if meadows.iter().any(|(there, _)| *there == kind) {
+            continue;
+        }
+        let mut made = MADE.lock().expect("the meadows are not poisoned");
+        let found = made.iter().find(|(made, _)| *made == kind).cloned();
+        meadows.push(found.unwrap_or_else(|| {
+            let new = (kind, meadow(lawn, kind));
+            made.push(new.clone());
+            new
+        }));
+    }
+    meadows
 }
 
 /// The lawn (see [`lawn`]) in flower, as seen from above: covered in
@@ -720,6 +747,45 @@ pub fn meadow(lawn: &Image, kind: FlowerKind) -> Image {
                     vein,
                     vein,
                 );
+            }
+        }
+        FlowerKind::WoodFloor => {
+            // Earth and moss in blotches over most of it, dark, and on them
+            // twigs, and leaves gone brown, one in many still red or gold.
+            let ground = [
+                paint(0.17, 0.15, 0.09),
+                paint(0.21, 0.2, 0.1),
+                paint(0.16, 0.2, 0.09),
+                paint(0.24, 0.27, 0.12),
+                paint(0.25, 0.19, 0.12),
+            ];
+            for n in 0..count(4200.0) {
+                let r = |k: u32| rand(seed, n, k);
+                let earth = ground[(r(2) * 5.0) as usize % 5] * (0.85 + 0.3 * r(3));
+                dot(&mut canvas, spot(&r), (4.0 + 11.0 * r(4)) * scale, earth);
+            }
+            let leaves = [
+                paint(0.3, 0.2, 0.11),
+                paint(0.38, 0.25, 0.13),
+                paint(0.24, 0.16, 0.09),
+                paint(0.46, 0.33, 0.16),
+                paint(0.34, 0.22, 0.12),
+                paint(0.45, 0.17, 0.09),
+            ];
+            for n in 0..count(5200.0) {
+                let r = |k: u32| rand(seed, n + 30_000, k);
+                let at = spot(&r);
+                let colour = leaves[(r(2) * 6.0) as usize % 6] * (0.75 + 0.4 * r(3));
+                let half = Vec2::from_angle(r(4) * tau) * (2.6 + 3.0 * r(5)) * scale;
+                let width = (2.0 + 1.8 * r(6)) * scale;
+                canvas.stroke(at - half, at + half, (width, width * 0.4), colour, colour);
+            }
+            let twig = paint(0.2, 0.14, 0.09);
+            for n in 0..count(420.0) {
+                let r = |k: u32| rand(seed, n + 60_000, k);
+                let at = spot(&r);
+                let to = at + Vec2::from_angle(r(2) * tau) * (8.0 + 16.0 * r(3)) * scale;
+                canvas.stroke(at, to, (1.3 * scale, 0.6 * scale), twig, twig);
             }
         }
     }
@@ -999,7 +1065,10 @@ fn paint_side(canvas: &mut Canvas, kind: FlowerKind, origin: Vec2, seed: u32) {
                 }
             }
         }
-        FlowerKind::Phlox | FlowerKind::BareEarth | FlowerKind::FallenLeaves => {}
+        FlowerKind::Phlox
+        | FlowerKind::BareEarth
+        | FlowerKind::FallenLeaves
+        | FlowerKind::WoodFloor => {}
     }
 }
 
@@ -1114,7 +1183,10 @@ fn paint_from_above(canvas: &mut Canvas, kind: FlowerKind, origin: Vec2, seed: u
                 }
             }
         }
-        FlowerKind::Phlox | FlowerKind::BareEarth | FlowerKind::FallenLeaves => {}
+        FlowerKind::Phlox
+        | FlowerKind::BareEarth
+        | FlowerKind::FallenLeaves
+        | FlowerKind::WoodFloor => {}
     }
 }
 

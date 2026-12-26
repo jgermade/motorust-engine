@@ -18,6 +18,7 @@ use crate::bike::curves::{
     CurveKind, CurveProbe, CurveShape, KeyboardCurves, KeyboardMode, KeyboardShapes, Phase,
     STICK_CURVE_KINDS,
 };
+use crate::bike::hands::StickMode;
 use crate::bike::learning::{LearningLog, Side};
 use crate::hud::UiFont;
 use crate::locale::Language;
@@ -132,7 +133,7 @@ fn shown_stick(settings: &Settings, menu: &OptionsMenu, probe: &CurveProbe, game
     }
     let (keys, stick) = (
         settings.keyboard_mode == KeyboardMode::Bezier,
-        settings.stick_mode == KeyboardMode::Bezier,
+        settings.stick_handling == StickMode::Bezier,
     );
     if gamepad {
         stick || !keys
@@ -758,7 +759,7 @@ mod tests {
         assert!(!shown_stick(&settings, &menu, &idle, false));
         assert!(shown_stick(&settings, &menu, &idle, true));
         // Only the stick does: its, whatever the device.
-        settings.stick_mode = KeyboardMode::Bezier;
+        settings.stick_handling = StickMode::Bezier;
         assert!(shown_stick(&settings, &menu, &idle, false));
         // Both: the device's.
         settings.keyboard_mode = KeyboardMode::Bezier;

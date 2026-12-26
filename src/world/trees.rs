@@ -20,6 +20,7 @@ use super::detail::Detail;
 use super::lod;
 use super::scenery::Species;
 use crate::bike::model::imported::{read, texture};
+use crate::geometry::smoothstep;
 use crate::settings::Settings;
 
 /// How many meshes each look of a tree has: the full one and two lighter.
@@ -39,12 +40,35 @@ pub fn lighter(full: &Mesh) -> [Mesh; 2] {
     ]
 }
 
+/// A tree painted in its vertices (`tree`) with snow lying on it: white
+/// where it faces up.
+pub fn under_snow(tree: &Mesh) -> Mesh {
+    use bevy::mesh::VertexAttributeValues::{Float32x3, Float32x4};
+    let mut tree = tree.clone();
+    let normals = match tree.attribute(Mesh::ATTRIBUTE_NORMAL) {
+        Some(Float32x3(normals)) => normals.clone(),
+        _ => return tree,
+    };
+    if let Some(Float32x4(colors)) = tree.attribute_mut(Mesh::ATTRIBUTE_COLOR) {
+        for (color, normal) in colors.iter_mut().zip(normals) {
+            let snow = 0.92 * smoothstep(0.12, 0.6, normal[1]);
+            *color = Vec4::from(*color)
+                .lerp(Vec4::new(0.86, 0.9, 0.97, 1.0), snow)
+                .to_array();
+        }
+    }
+    tree
+}
+
 /// A modelled tree: one for each species, and the fir.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TreeModel {
     Of(Species),
     /// A fir, in the forests with the tall trees.
     Fir,
+    /// The same, laden with snow: made of the fir's (see [`under_snow`]), so
+    /// not one of [`MODELS`], but after them all.
+    SnowyFir,
 }
 
 /// Every model, in the order of their indices (and of their cells in the
@@ -74,10 +98,13 @@ const MODELS: [TreeModel; 18] = [
 const COLUMNS: usize = 4;
 
 impl TreeModel {
-    /// The model of a tree of `kind` planted with `chance` (0 to 1): half
-    /// the tall trees of the forests are firs.
+    /// The model of a tree of `kind` planted with `chance` (0 to 1): the
+    /// fir's is one, whether asked for or among the tall trees of the
+    /// forests, half of which are firs.
     pub fn of(kind: Species, chance: f32) -> Self {
-        if kind == Species::Tall && chance < 0.5 {
+        if kind == Species::SnowyFir {
+            TreeModel::SnowyFir
+        } else if kind == Species::Fir || kind == Species::Tall && chance < 0.5 {
             TreeModel::Fir
         } else {
             TreeModel::Of(kind)
@@ -95,7 +122,9 @@ impl TreeModel {
             TreeModel::Of(Species::MaritimePine) => "maritime_pine",
             TreeModel::Of(Species::Poplar) => "poplar",
             TreeModel::Of(Species::Almond) => "almond",
-            TreeModel::Fir => "fir",
+            TreeModel::Fir
+            | TreeModel::SnowyFir
+            | TreeModel::Of(Species::Fir | Species::SnowyFir) => "fir",
             TreeModel::Of(Species::Momiji) => "momiji",
             TreeModel::Of(Species::Ginkgo) => "ginkgo",
             TreeModel::Of(Species::Sakura) => "sakura",
@@ -109,6 +138,9 @@ impl TreeModel {
     }
 
     fn index(self) -> usize {
+        if self == TreeModel::SnowyFir {
+            return MODELS.len();
+        }
         MODELS
             .iter()
             .position(|&model| model == self)
@@ -131,7 +163,9 @@ impl FromWorld for ModelledTrees {
     fn from_world(world: &mut World) -> Self {
         let mut pack = read(crate::content::file("models/trees/trees.bin"));
         let atlas = texture(crate::content::file("models/trees/color.jpg"), true);
-        let models: Vec<(Mesh, [Mesh; 2])> = MODELS
+        // (The fir's again, with snow on it.)
+        let mut snowy = None;
+        let mut models: Vec<(Mesh, [Mesh; 2])> = MODELS
             .iter()
             .map(|model| {
                 let index = pack
@@ -141,9 +175,13 @@ impl FromWorld for ModelledTrees {
                     .unwrap_or_else(|| panic!("no {} in trees.bin", model.name()));
                 let full = pack.meshes.swap_remove(index).mesh;
                 let painted = lod::paint_from_texture(&full, &atlas, PAINT_MIP);
+                if *model == TreeModel::Fir {
+                    snowy = Some((under_snow(&painted), lighter(&under_snow(&painted))));
+                }
                 (full, lighter(&painted))
             })
             .collect();
+        models.extend(snowy);
         let bounds = models
             .iter()
             .map(|(full, _)| full.compute_aabb().expect("a tree has vertices"))
@@ -267,7 +305,7 @@ pub fn dress_trees(
             let (look, paint, look_bounds) =
                 if let Some(modelled) = modelled.as_deref().filter(|_| wanted) {
                     let model = tree.model.index();
-                    let paint = if level == 0 {
+                    let paint = if level == 0 && tree.model != TreeModel::SnowyFir {
                         &modelled.material
                     } else {
                         &modelled.painted
@@ -394,7 +432,10 @@ pub mod tests {
                 "{model:?} in its cell"
             );
         }
-        // Firs only among the tall trees of the forests.
+        // Firs where they are asked for, and among the tall trees of the
+        // forests.
+        assert_eq!(TreeModel::of(Species::Fir, 0.8), TreeModel::Fir);
+        assert_eq!(TreeModel::of(Species::SnowyFir, 0.2), TreeModel::SnowyFir);
         assert_eq!(TreeModel::of(Species::Tall, 0.2), TreeModel::Fir);
         assert_eq!(
             TreeModel::of(Species::Tall, 0.8),

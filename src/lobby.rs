@@ -93,10 +93,10 @@ impl ControllerBinding {
             },
             ControllerBinding::Gamepad(_) => match lang {
                 Language::Spanish => {
-                    "Gatillo R / A: Acelerar   ·   Gatillo L / X: Frenar\nStick / Cruceta: Girar   ·   B: Caballito"
+                    "Gatillo R: Acelerar   ·   Gatillo L: Frenar\nStick / Cruceta: Girar   ·   A: Caballito"
                 }
                 Language::English => {
-                    "R Trigger / A: Throttle   ·   L Trigger / X: Brake\nStick / D-Pad: Steer   ·   B: Wheelie"
+                    "R Trigger: Throttle   ·   L Trigger: Brake\nStick / D-Pad: Steer   ·   A: Wheelie"
                 }
             },
         }

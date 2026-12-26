@@ -15,6 +15,7 @@
 pub mod hud;
 pub mod lights;
 pub mod results;
+mod style;
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -542,6 +543,7 @@ impl Plugin for RacePlugin {
             .add_message::<RaceCue>()
             .add_plugins((
                 hud::RaceHudPlugin,
+                style::StylePlugin,
                 lights::StartLightsPlugin,
                 results::ResultsPlugin,
             ))

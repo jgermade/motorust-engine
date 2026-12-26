@@ -36,6 +36,71 @@ pub fn level_at(distance: f32, current: usize, bounds: &[f32]) -> usize {
     current.clamp(coarser, finer)
 }
 
+/// At how many points of a mesh, at most, it is measured how far another
+/// strays from it, and which share of them it is no farther at.
+const STRAY_POINTS: usize = 500;
+const STRAY_SHARE: f32 = 0.95;
+
+/// How far (m) `light`, a mesh with fewer triangles, strays from the `full`
+/// one it stands for: the distance to it that all but a few points of the
+/// full one's faces are within.
+pub fn strays(full: &Mesh, light: &Mesh) -> f32 {
+    let triangles = |mesh: &Mesh| -> Vec<[Vec3; 3]> {
+        let points = mesh
+            .attribute(Mesh::ATTRIBUTE_POSITION)
+            .and_then(VertexAttributeValues::as_float3)
+            .expect("a mesh has positions");
+        let indices: Vec<usize> = mesh.indices().expect("and its triangles").iter().collect();
+        indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|corners| corners.map(|k| points[k].into()))
+            .collect()
+    };
+    let (full, light) = (triangles(full), triangles(light));
+    let step = full.len().div_ceil(STRAY_POINTS / 2).max(1);
+    let mut away: Vec<f32> = full
+        .iter()
+        .step_by(step)
+        .flat_map(|&[a, b, c]| [a, (a + b + c) / 3.0])
+        .map(|point| {
+            light
+                .iter()
+                .map(|&triangle| on_triangle(point, triangle).distance_squared(point))
+                .fold(f32::MAX, f32::min)
+                .sqrt()
+        })
+        .collect();
+    if away.is_empty() {
+        return 0.0;
+    }
+    away.sort_by(f32::total_cmp);
+    away[((away.len() - 1) as f32 * STRAY_SHARE) as usize]
+}
+
+/// The point of a triangle nearest to `point`.
+fn on_triangle(point: Vec3, [a, b, c]: [Vec3; 3]) -> Vec3 {
+    let normal = (b - a).cross(c - a);
+    let inside = |from: Vec3, to: Vec3| (to - from).cross(point - from).dot(normal) >= 0.0;
+    if normal.length_squared() > 0.0 && inside(a, b) && inside(b, c) && inside(c, a) {
+        return point - normal * ((point - a).dot(normal) / normal.length_squared());
+    }
+    let on_edge = |from: Vec3, to: Vec3| {
+        let edge = to - from;
+        from + edge
+            * ((point - from).dot(edge) / edge.length_squared().max(f32::MIN_POSITIVE))
+                .clamp(0.0, 1.0)
+    };
+    [on_edge(a, b), on_edge(b, c), on_edge(c, a)]
+        .into_iter()
+        .min_by(|p, q| {
+            p.distance_squared(point)
+                .total_cmp(&q.distance_squared(point))
+        })
+        .unwrap_or(a)
+}
+
 /// `mesh` (a list of triangles with positions, and colours in linear RGBA
 /// if it has them) as at most `target` triangles, or as few as it can
 /// without turning faces over. It keeps the colours, averaged, and its

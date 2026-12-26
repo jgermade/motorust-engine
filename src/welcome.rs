@@ -38,8 +38,7 @@ use crate::world::scenery::{Scenery, span};
 /// campo de visión (rad).
 const FLYBY_SPEED: f32 = 22.0;
 /// How far before the line the flight over a track sets off (m), whenever
-/// another track is chosen: its start is always seen first, which can be
-/// shown before the rest of it is ready (see `crate::world::preview`).
+/// another track is chosen: its start is always seen first.
 const FLYBY_RUN_UP: f32 = 90.0;
 const FLYBY_SIDE: f32 = -4.0;
 const FLYBY_HEIGHT: f32 = 6.0;
@@ -948,10 +947,6 @@ pub mod tests {
                 "{}",
                 circuit.name
             );
-            // Within the look at the start a track not yet ready is shown
-            // with, the line ahead.
-            let stretch = crate::world::preview_stretch(lap);
-            assert!(stretch.contains(start, lap), "{}", circuit.name);
         }
     }
 

@@ -10,6 +10,9 @@
 //! come in ([`Watching`]), and then the shots of them riding on, cutting
 //! from one to the next, over the whole screen in split screen too.
 
+pub mod dapple;
+pub mod ink;
+mod picture_pass;
 pub mod speed_blur;
 pub mod warm_up;
 
@@ -20,13 +23,14 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::bike::curves::KeyboardMode;
-use crate::bike::{BikeState, BikeTuning, CrashState, Knock, LocalPlayer, Player};
+use crate::bike::{BikeState, BikeTuning, CrashState, Knock, LocalPlayer, Machines, Player};
 use crate::geometry::{approach, smoothstep, wrap_angle};
 use crate::lobby::{ControllerBinding, LocalPlayersConfig};
 use crate::menu::GameState;
 use crate::race::Watching;
 use crate::render_scale::{NativeShare, drawn_size, render_percent};
 use crate::settings::Settings;
+use crate::track::{LOOP_HALF_WIDTH, Track};
 use crate::welcome::GameMode;
 use crate::world::detail::Detail;
 // The fog is the colour of the sky at the horizon: far away, the land melts
@@ -41,9 +45,26 @@ const HEIGHT: f32 = 1.55;
 /// La cámara mira a un punto por delante de la moto, no a la moto.
 const LOOK_AHEAD: f32 = 5.0;
 const LOOK_HEIGHT: f32 = 1.0;
+/// Down a slope the road behind the bike is higher than under it, and what
+/// comes hides behind the bike: the camera goes up by as much as the road
+/// does and this much more (m, for each metre down in one along), and looks
+/// that much of the slope down ahead. How steep it reckons with at most, and
+/// how fast it goes up and comes back (1/s).
+const DOWNHILL_RAISES: f32 = 2.4;
+const DOWNHILL_LOOKS: f32 = 0.6;
+const STEEPEST_DOWNHILL: f32 = 0.45;
+const DOWNHILL_RESPONSE: f32 = 2.5;
 /// Campo de visión vertical: parada .. a toda velocidad. Abrirlo con la
 /// velocidad exagera la sensación de rapidez.
 const FOV: Range<f32> = 1.05..1.35;
+/// How much wider still it opens flat out for bikes that are not road ones
+/// (rad): those that hover are twice as fast, those of motocross not as
+/// fast but nearer to what goes by; and while a boost drives a bike on.
+const HOVER_WIDER: f32 = 0.12;
+const MOTOCROSS_WIDER: f32 = 0.08;
+const BOOST_WIDER: f32 = 0.09;
+/// How fast it opens as a boost begins, and closes after it (1/s).
+const BOOST_WIDER_RESPONSE: f32 = 5.0;
 /// Rapidez con la que la cámara se pone detrás de la moto al girar (1/s).
 const YAW_RESPONSE: f32 = 5.0;
 /// Como si la cámara también tuviera inercia, se queda atrás al acelerar y se
@@ -105,7 +126,12 @@ impl Plugin for ChaseCameraPlugin {
                 start_glide,
             );
         }
-        app.add_plugins((speed_blur::SpeedBlurPlugin, warm_up::WarmUpPlugin));
+        app.add_plugins((
+            speed_blur::SpeedBlurPlugin,
+            dapple::DapplePlugin,
+            ink::InkPlugin,
+            warm_up::WarmUpPlugin,
+        ));
         app.insert_resource(ClearColor(HORIZON))
             .add_systems(Startup, spawn_camera)
             .add_systems(PostUpdate, follow_window_size.before(CameraUpdateSystems))
@@ -139,12 +165,17 @@ fn road_up(forward: Vec3) -> Vec3 {
 pub struct CameraPlayer(pub usize);
 
 #[derive(Component, Default)]
-#[require(speed_blur::SpeedBlur)]
+#[require(speed_blur::SpeedBlur, ink::Ink, dapple::Dapple)]
 struct ChaseCamera {
     /// Orientación actual de la cámara; `None` hasta el primer fotograma.
     yaw: Option<f32>,
     /// Distancia extra por la inercia (m).
     surge: f32,
+    /// How steep the road goes down under the bike (metres down for each
+    /// along; nought up or level), smoothed: see [`DOWNHILL_RAISES`].
+    downhill: f32,
+    /// How much wider it sees for a boost (rad, see [`BOOST_WIDER`]).
+    wider: f32,
     /// Hacia dónde mira respecto a la moto (rad, positivo a la izquierda),
     /// ya suavizado.
     look: f32,
@@ -170,6 +201,10 @@ struct ChaseCamera {
     /// its slope, or round a loop or a tube the camera's own up. What stands
     /// over the road there stays sharp (see [`speed_blur`]).
     road_up: Vec3,
+    /// Round a loop, the running surface under the bike: how far it goes to
+    /// the left and to the right of it, and how tight the loop is (its
+    /// radius; m).
+    looped: Option<([f32; 2], f32)>,
 }
 
 /// El stick derecho del mando que más se esté moviendo (x a la derecha, y
@@ -486,6 +521,16 @@ fn tilted_chase_view(target: Vec3, heading: f32, distance: f32, tilt: Quat) -> (
     )
 }
 
+/// The view (where from, and at what) raised for a road that goes down
+/// `downhill` metres for each along, from `distance` behind.
+fn raised_downhill(view: (Vec3, Vec3), distance: f32, downhill: f32) -> (Vec3, Vec3) {
+    let (position, look_at) = view;
+    (
+        position + Vec3::Y * downhill * (distance + DOWNHILL_RAISES),
+        look_at - Vec3::Y * downhill * LOOK_AHEAD * DOWNHILL_LOOKS,
+    )
+}
+
 /// The tilt (see [`tilted_chase_view`]) of the camera facing `yaw` behind a
 /// bike turned `rotation` round a loop: turned over with the bike, and on
 /// the running surface turned as far as the camera has followed it there,
@@ -526,6 +571,7 @@ fn follow_player(
         (&Transform, &BikeState, Option<(&Knock, &CrashState)>),
         Without<ChaseCamera>,
     >,
+    track: Option<Res<Track>>,
     watching: Option<Res<Watching>>,
     mut cameras: Query<(
         &mut Transform,
@@ -536,7 +582,7 @@ fn follow_player(
 ) {
     let watched = watching.map(|watching| watching.bike);
     let curves_steer = settings.keyboard_mode == KeyboardMode::Bezier
-        || settings.stick_mode == KeyboardMode::Bezier;
+        || settings.stick_handling == crate::bike::hands::StickMode::Bezier;
     for (mut transform, mut projection, mut chase, cam_player) in &mut cameras {
         // Watching another bike, or back on the player's: a cut, the camera
         // right behind it.
@@ -629,6 +675,8 @@ fn follow_player(
         let speed_factor = (speed / tuning.max_speed).clamp(0.0, 1.0);
         let surge = (state.accel * SURGE_PER_ACCEL).clamp(SURGE.start, SURGE.end);
         chase.surge = approach(chase.surge, surge, SURGE_RESPONSE, dt);
+        let wider = if state.boost > 0.0 { BOOST_WIDER } else { 0.0 };
+        chase.wider = approach(chase.wider, wider, BOOST_WIDER_RESPONSE, dt);
         let distance = DISTANCE.start.lerp(DISTANCE.end, speed_factor) + chase.surge;
         // Round a loop the camera turns over with the bike, behind and above
         // it in its own frame; off it, it comes back upright.
@@ -649,6 +697,17 @@ fn follow_player(
             distance,
             chase.tilt.unwrap_or(Quat::IDENTITY),
         );
+        // Down a slope, from higher up; not looking back or aside, nor over
+        // a loop or a tube.
+        let downhill = if down || chase.tilt.is_some() {
+            0.0
+        } else {
+            let ahead = bike_transform.forward().as_vec3();
+            let slope = -ahead.y / ahead.xz().length().max(0.2);
+            slope.clamp(0.0, STEEPEST_DOWNHILL) * chase.look.cos().max(0.0)
+        };
+        chase.downhill = approach(chase.downhill, downhill, DOWNHILL_RESPONSE, dt);
+        let (position, look_at) = raised_downhill((position, look_at), distance, chase.downhill);
         transform.translation = position;
         transform.look_at(look_at, up);
         // The way ahead: where it looks, but level with the bike's road.
@@ -657,6 +716,13 @@ fn follow_player(
         chase.ahead = (toward - up * toward.dot(up)).normalize_or_zero();
         chase.bike = bike_transform.translation;
         chase.speed = speed / tuning.max_speed;
+        chase.looped = state.ride.zip(track.as_ref()).map(|(ride, track)| {
+            let edges = [
+                LOOP_HALF_WIDTH - ride.lateral,
+                LOOP_HALF_WIDTH + ride.lateral,
+            ];
+            (edges, track.loops()[ride.index].radius)
+        });
         chase.road_up = if chase.tilt.is_some() {
             up
         } else {
@@ -664,9 +730,20 @@ fn follow_player(
         };
 
         if let Projection::Perspective(perspective) = projection.as_mut() {
-            perspective.fov = FOV.start.lerp(FOV.end, speed_factor);
+            perspective.fov = field_of_view(tuning.machines(), speed_factor) + chase.wider;
         }
     }
+}
+
+/// How wide the camera sees behind one of these `machines` at `share` of
+/// its top speed (rad).
+fn field_of_view(machines: Machines, share: f32) -> f32 {
+    let wider = match machines {
+        Machines::Road => 0.0,
+        Machines::Hover => HOVER_WIDER,
+        Machines::Motocross => MOTOCROSS_WIDER,
+    };
+    FOV.start.lerp(FOV.end + wider, share)
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -674,6 +751,25 @@ mod tests {
     use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
     use super::*;
+
+    #[test]
+    fn down_a_slope_the_camera_is_as_high_over_the_road_as_on_the_level_and_more() {
+        let distance = DISTANCE.end;
+        let view = chase_view(Vec3::ZERO, 0.0, distance);
+        assert_eq!(raised_downhill(view, distance, 0.0), view);
+        for slope in [0.1, 0.2, 0.4] {
+            let (position, look_at) = raised_downhill(view, distance, slope);
+            let over_the_road = position.y - position.z * slope;
+            assert!(over_the_road > HEIGHT + slope, "{over_the_road} at {slope}");
+            // Looking further down, but not more than the slope goes.
+            let down = |from: Vec3, to: Vec3| (from.y - to.y) / (from.z - to.z);
+            let more = down(position, look_at) - down(view.0, view.1);
+            assert!(
+                (0.5 * slope..1.1 * slope).contains(&more),
+                "{more} at {slope}"
+            );
+        }
+    }
 
     #[test]
     fn up_off_the_road_is_square_to_its_slope_and_level_across_it() {
@@ -692,6 +788,20 @@ mod tests {
             up.dot(down).abs() < 1e-5 && up.z.abs() < 1e-5 && up.y > 0.9,
             "{up}"
         );
+    }
+
+    #[test]
+    fn the_faster_the_bike_seems_the_wider_the_camera_sees() {
+        let machines = [Machines::Road, Machines::Motocross, Machines::Hover];
+        for machines in machines {
+            // Stopped, all alike.
+            assert_eq!(field_of_view(machines, 0.0), FOV.start);
+        }
+        let [road, motocross, hover] = machines.map(|machines| field_of_view(machines, 1.0));
+        assert_eq!(road, FOV.end, "as it always was on the road");
+        assert!(road < motocross && motocross < hover);
+        // Never so wide that it bends the picture out of shape.
+        assert!(hover + BOOST_WIDER < 1.6);
     }
 
     #[test]

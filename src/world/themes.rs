@@ -29,7 +29,7 @@ use serde::de::{DeserializeOwned, DeserializeSeed, Deserializer, Error, MapAcces
 
 use super::Assets3d;
 use super::props::{Footprint, House};
-use super::scenery::{Scenery, Side, Span};
+use super::scenery::{Scenery, Side};
 use super::terrain::Terrain;
 use super::textures::WorldTextures;
 use crate::track::Track;
@@ -82,18 +82,15 @@ pub trait Theme: Any + Send + Sync {
     }
 
     /// What it builds of the circuit's structures, worked out with the rest
-    /// of them on the thread that prepares the circuit (of its roads, those
-    /// `within` a stretch of the lap, if only those are wanted): meshes
-    /// each with its material, put in the world with the circuit's first
-    /// part.
+    /// of them on the thread that prepares the circuit: meshes each with
+    /// its material, put in the world with the circuit's first part.
     fn pieces(
         &self,
         track: &Track,
         scenery: &Scenery,
-        within: Option<Span>,
         textures: &WorldTextures,
     ) -> Vec<(Mesh, StandardMaterial)> {
-        let _ = (track, scenery, within, textures);
+        let _ = (track, scenery, textures);
         Vec::new()
     }
 

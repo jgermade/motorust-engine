@@ -12,9 +12,10 @@ use std::f32::consts::{FRAC_PI_2, TAU};
 use bevy::{math::Affine2, prelude::*};
 
 use super::Assets3d;
+use super::lava::LavaMaterial;
 use super::props::{Footprint, row_points};
 use super::quads::MeshBuilder;
-use super::scenery::{Loop, Rings, Row, Totem, Waterfall};
+use super::scenery::{Loop, Rings, Row, Scenery, Totem, Water, Waterfall};
 use super::terrain::{Ground, SEA_LEVEL, Terrain};
 use crate::geometry::{forward, random01};
 use crate::track::{CURB_WIDTH, LOOP_HALF_WIDTH, LOOP_WALL, SURFACE_Y, Track, WALL_DISTANCE};
@@ -830,9 +831,10 @@ pub fn spawn_waterfalls(
     world: &mut ChildSpawnerCommands,
     track: &Track,
     terrain: &Terrain,
-    waterfalls: &[Waterfall],
+    scenery: &Scenery,
     assets: &mut Assets3d,
 ) {
+    let waterfalls = scenery.waterfalls;
     if waterfalls.is_empty() {
         return;
     }
@@ -840,6 +842,14 @@ pub fn spawn_waterfalls(
     let mut foam = Vec::new();
     for waterfall in waterfalls {
         foam.extend(waterfall_sheet(&mut water, track, terrain, waterfall));
+    }
+    if scenery.water == Water::Lava {
+        let lava = assets.lava.add(LavaMaterial::fall(FALLS_TILE));
+        world.spawn((
+            Mesh3d(assets.meshes.add(water.build())),
+            MeshMaterial3d(lava),
+        ));
+        return;
     }
     world.spawn((
         Mesh3d(assets.meshes.add(water.build())),

@@ -6,14 +6,21 @@ use bevy::{
     asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
 };
 
+pub mod bank;
+mod dirt;
+pub use dirt::earth_color;
+mod flagstones;
+pub mod rampart;
+
 use super::Assets3d;
+use super::afloat::{is_afloat, is_over_water};
 use super::lettering::sign_image;
 use super::quads::MeshBuilder;
-use super::scenery::{BridgeStyle, Gantry, Paving, Scenery, Side, Soil, Span, WallStyle};
+use super::scenery::{BridgeStyle, Gantry, Paving, Scenery, Side, Soil, WallStyle};
 use super::terrain::{Terrain, shaded};
 use super::textures::{STONE_WALL, WorldTextures};
-use crate::geometry::{fbm, smoothstep};
-use crate::track::{CURB_WIDTH, SURFACE_Y, Track};
+use crate::geometry::{fbm, random01, smoothstep};
+use crate::track::{CURB_WIDTH, Dust, SURFACE_Y, Track};
 
 /// Tamaño (m) que cubre cada repetición de la textura del asfalto.
 const ASPHALT_TILE: f32 = 7.0;
@@ -155,13 +162,17 @@ const RAIL_WIDTH: f32 = 0.3;
 const TUBE_STRIP: f32 = 0.8;
 
 /// The glass of a tube round the points of `road` where `glazed` says,
-/// from the edge of its plates either side up and over to its seam, and
-/// the hoops of light round it.
-fn tube_meshes(road: Road, glazed: impl Fn(usize) -> bool) -> (Mesh, Mesh) {
+/// from the edge of its plates either side (`plates` metres from its middle)
+/// up and over to its seam, and the hoops of light round it.
+fn tube_meshes(
+    road: Road,
+    glazed: impl Fn(usize) -> bool,
+    plates: impl Fn(usize) -> f32,
+) -> (Mesh, Mesh) {
     let line = road.line();
     let (mut glass, mut hoops) = (MeshBuilder::default(), MeshBuilder::default());
-    let half = line.half_width();
     for index in (0..line.segment_count()).filter(|&index| glazed(index)) {
+        let half = plates(index);
         let at = |i: usize, share: f32, side: f32| {
             // From the plates' edge to the tube's top at that point (or, where
             // it is still curling up, as far as its walls are).
@@ -489,20 +500,23 @@ pub fn road_pieces(
     spawn(finish_line(track), checkered());
 
     // Parrilla de salida con cajones pintados para las motos.
-    spawn(
-        starting_grid(track),
-        StandardMaterial {
-            base_color: Color::WHITE,
-            perceptual_roughness: 0.6,
-            ..default()
-        },
-    );
+    // (None on earth, which takes no paint.)
+    if !matches!(scenery.paving, Paving::Dirt(_)) {
+        spawn(
+            starting_grid(track),
+            StandardMaterial {
+                base_color: Color::WHITE,
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+        );
+    }
 
     // Huellas de derrape y frenada en las curvas para dar dinamismo al asfalto
     // (not on a toy's clean plastic, indoors).
     if scenery.soil != Soil::Floor
         && scenery.paving == Paving::Asphalt
-        && let Some(skids) = skid_marks(track)
+        && let Some(skids) = skid_marks(track, scenery)
     {
         spawn(
             skids,
@@ -516,21 +530,18 @@ pub fn road_pieces(
     pieces
 }
 
-/// The arches over the road (those `within` a stretch of it, if given), but
-/// those a game's theme draws itself (see [`Gantry::drawn`]).
+/// The arches over the road, but those a game's theme draws itself (see
+/// [`Gantry::drawn`]).
 pub fn spawn_gantries(
     world: &mut ChildSpawnerCommands,
     track: &Track,
     scenery: &Scenery,
-    within: Option<Span>,
     assets: &mut Assets3d,
 ) {
-    let lap = track.lap_length();
     for gantry in scenery
         .gantries
         .iter()
         .filter(|gantry| gantry.drawn)
-        .filter(|gantry| within.is_none_or(|stretch| stretch.contains(gantry.along, lap)))
         // None inside a tube, where an arch over the road has nowhere to
         // stand: its checkpoint is there all the same.
         .filter(|gantry| track.roll_at(track.index_at(gantry.along)) < 1e-5)
@@ -541,6 +552,56 @@ pub fn spawn_gantries(
 
 /// A road to build: the lap (number 0), or a road off it (see
 /// [`crate::track::Nearest::road`]).
+/// What of a road is not drawn where another meets it: what lies on that
+/// other road, up to where it ends to a hair, so that the two are one, with
+/// no steps along the seam.
+#[derive(Clone, Copy)]
+enum Cut {
+    /// Its asphalt and what is painted across it: nothing of a way off the
+    /// lap on the lap's asphalt (nor on that of another one drawn before
+    /// it); the lap's own is whole.
+    Surface,
+    /// What runs along its edges: nothing on the other's, whichever of the
+    /// two is the lap, `past` metres past its asphalt.
+    Line { past: f32 },
+    /// A toy track's plastic beside its lanes, out to its borders: nothing of
+    /// a way off the lap between the lap's borders, which is on the lap's.
+    Plastic,
+    /// What stands `out` metres past the line of its walls: nothing between
+    /// the other's.
+    Wall { out: f32 },
+}
+
+impl Cut {
+    fn lower_only(self) -> bool {
+        matches!(self, Self::Surface | Self::Plastic)
+    }
+}
+
+/// How far a way off the lap goes over the lap's asphalt, so that no crack
+/// shows between them (m).
+const UNDERLAP: f32 = 0.05;
+/// How far is as far as any from another road (m).
+const WELL_CLEAR: f32 = 20.0;
+/// Walls this near each other (m) are one.
+const SAME_WALL: f32 = 0.01;
+/// In strips how wide a road is drawn where it meets another (m), each cut
+/// along that one's edge.
+const CUT_STRIP: f32 = 1.5;
+
+/// The share of the way from one point to the next, `from` and `to` metres
+/// clear of something, that is clear of it: `None` if none is.
+fn part_clear(from: f32, to: f32) -> Option<(f32, f32)> {
+    let cross = from / (from - to);
+    let part = match (from >= 0.0, to >= 0.0) {
+        (true, true) => (0.0, 1.0),
+        (true, false) => (0.0, cross),
+        (false, true) => (cross, 1.0),
+        (false, false) => return None,
+    };
+    (part.1 - part.0 > 1e-3).then_some(part)
+}
+
 #[derive(Clone, Copy)]
 struct Road<'a> {
     track: &'a Track,
@@ -589,6 +650,70 @@ impl<'a> Road<'a> {
             .on_other_road_at(self.number, point, height, |road, nearest| {
                 road.wall_at(nearest.index) - 0.3
             })
+    }
+
+    /// How far outside the other roads that meet this one at point `index`
+    /// is the point `lateral` metres to the left of it, as `cut` measures it
+    /// (m, negative within them).
+    fn clear_by(&self, index: usize, lateral: f32, cut: Cut) -> f32 {
+        let point = self.line().offset_point(index, lateral);
+        let height = self.surface_point(index, 0.0).y;
+        let clear = self.track.clear_of_other_roads(
+            self.number,
+            point,
+            height,
+            |other| !cut.lower_only() || other < self.number,
+            |road, nearest| match cut {
+                Cut::Surface => road.half_width_at(nearest.index) - UNDERLAP,
+                Cut::Line { past } => road.half_width_at(nearest.index) + past,
+                Cut::Plastic => road.wall_at(nearest.index) + PLASTIC_OUT,
+                Cut::Wall { out } => road.wall_at(nearest.index) + out,
+            },
+        );
+        clear.min(WELL_CLEAR)
+    }
+
+    /// Between which shares of the way from point `index` to the next there
+    /// is a wall on `side`, `out` metres past the walls' line, where other
+    /// roads meet this one: none across them, and to the very point where it
+    /// meets theirs.
+    fn wall_part(&self, index: usize, side: Side, out: f32) -> Option<(f32, f32)> {
+        let line = self.line();
+        if !self.track.meets_another(self.number, index)
+            && !self.track.meets_another(self.number, index + 1)
+        {
+            return Some((0.0, 1.0));
+        }
+        // (Where two walls run in one, only the lap's.)
+        let own = if self.number == 0 {
+            SAME_WALL
+        } else {
+            -SAME_WALL
+        };
+        let clear = |i: usize| {
+            let lateral = side.sign() * (line.wall_at(i) + out);
+            self.clear_by(i, lateral, Cut::Wall { out }) + own
+        };
+        part_clear(clear(index), clear(index + 1))
+    }
+
+    /// How thick the wall on `side` is at point `index`, as a share of its
+    /// whole thickness `thick` (m): where another road's wall runs up behind
+    /// it, to its line, half of what there is between them, so that the two
+    /// close in a point.
+    fn wall_share(&self, index: usize, side: Side, thick: f32) -> f32 {
+        if !self.track.meets_another(self.number, index) {
+            return 1.0;
+        }
+        let gap = |out: f32| {
+            let lateral = side.sign() * (self.line().wall_at(index) + out);
+            self.clear_by(index, lateral, Cut::Wall { out: 0.0 })
+        };
+        let (face, back) = (gap(0.0), gap(thick));
+        match back < face {
+            true => (face / (2.0 * thick)).clamp(0.0, 1.0),
+            false => 1.0,
+        }
     }
 
     /// Whether it is the road into a loop or out of one.
@@ -652,6 +777,51 @@ pub fn paved_edge(track: &Track, number: usize, index: usize) -> f32 {
     }
 }
 
+/// How far to the left and to the right of the centre line of road number
+/// `number` what is drawn as road goes at point `index` (m): its asphalt and
+/// its curbs; out to the walls where it is a deck of planks, slabs or
+/// plates, beaten earth or water; and over the road that meets it there, if
+/// one does, to its far edge.
+pub fn road_edges(track: &Track, scenery: &Scenery, number: usize, index: usize) -> [f32; 2] {
+    /// How much further each look for the other road goes (m), and how far
+    /// in all.
+    const STEP: f32 = 0.5;
+    const STEPS: usize = 50;
+    let line = track.road(number);
+    let (along, lap) = (line.lap_along_at(index), track.lap_length());
+    let to_the_walls = !matches!(scenery.paving, Paving::Asphalt) && scenery.soil != Soil::Floor
+        || number == 0
+            && scenery
+                .bridges
+                .iter()
+                .any(|bridge| bridge.style.bare() && bridge.span.contains(along, lap));
+    let edge = match to_the_walls {
+        true => line.wall_at(index),
+        // (On an arcade road, curbs all the way round.)
+        false if scenery.look.voxel_size().is_some() && scenery.soil != Soil::Floor => {
+            line.half_width_at(index) + CURB_WIDTH
+        }
+        false => paved_edge(track, number, index),
+    };
+    if track.side_roads().is_empty() {
+        return [edge; 2];
+    }
+    let height = track.surface_point_on(number, index, 0.0).y;
+    [1.0, -1.0].map(|side| {
+        let on_another = |out: f32| {
+            let point = line.offset_point(index, side * out);
+            track.on_other_road_at(number, point, height, |road, nearest| {
+                road.half_width_at(nearest.index)
+            })
+        };
+        (1..=STEPS)
+            .map(|k| edge + k as f32 * STEP)
+            .take_while(|&out| on_another(out))
+            .last()
+            .unwrap_or(edge)
+    })
+}
+
 /// How far above the asphalt of the lap a road off it goes where they meet
 /// (m).
 const SIDE_ROAD_LIFT: f32 = 0.01;
@@ -671,34 +841,74 @@ fn spawn_surface(
     let half = line.half_width();
     // On a wooden bridge the planks are the road (see `structures`): no
     // asphalt or paint under them, which would show past a fence narrower
-    // than the road.
+    // than the road. Nor over the water, where there is no road.
     let lap = road.track.lap_length();
     let planked = |index: usize| {
-        road.number == 0
-            && scenery.bridges.iter().any(|bridge| {
-                bridge.style.wooden()
-                    && bridge.span.contains(index as f32 * line.step_length(), lap)
-            })
+        is_afloat(road.track, scenery, road.number, index)
+            || road.number == 0
+                && scenery.bridges.iter().any(|bridge| {
+                    bridge.style.bare()
+                        && bridge.span.contains(index as f32 * line.step_length(), lap)
+                })
     };
     // The asphalt, except where it lies under the lap's.
     let covered =
         |index: usize, corners: [Vec2; 4]| corners.iter().all(|&p| road.on_other_asphalt(p, index));
     let indoors = scenery.soil == Soil::Floor;
     let arcade = scenery.look.voxel_size().is_some() && !indoors;
-    let plated = scenery.paving == Paving::Plates && !indoors;
+    let plated = matches!(scenery.paving, Paving::Plates | Paving::Flagstones) && !indoors;
+    let earthen = match scenery.paving {
+        Paving::Dirt(dust) if !indoors => Some(dust),
+        _ => None,
+    };
     if indoors {
         spawn_toy_tracks(spawn, road, scenery, textures);
-    } else if plated {
-        let shown = |index: usize, corners| {
-            (road.number == 0 || !covered(index, corners)) && !planked(index)
-        };
-        let plates = || StandardMaterial {
-            perceptual_roughness: 0.55,
-            reflectance: 0.5,
+    } else if let Some(dust) = earthen {
+        // Beaten earth from wall to wall, and the flanks of its jumps.
+        let sand = textures.ground_colors.sand;
+        let ground = || StandardMaterial {
+            base_color_texture: Some(textures.sand.clone()),
+            perceptual_roughness: 0.95,
+            reflectance: 0.15,
             ..default()
         };
-        // Stretch after stretch of the road its own design (see
-        // [`plate_design`]). The plates under them all:
+        let shown = |index: usize| {
+            let corners = [
+                line.offset_point(index, -half),
+                line.offset_point(index + 1, -half),
+                line.offset_point(index + 1, half),
+                line.offset_point(index, half),
+            ];
+            (road.number == 0 || !covered(index, corners)) && !planked(index)
+        };
+        // Where all of a piece is mud, only the mud is drawn.
+        let number = road.number;
+        let muddy = |index: usize| {
+            let wet = |index: usize| line.mud_at(number, index % line.sample_count());
+            wet(index) > 0.0 && wet(index + 1) > 0.0
+        };
+        spawn(
+            dirt::earth(road, dust, sand, |index| shown(index) && !muddy(index)),
+            ground(),
+        );
+        if let Some((mud, film)) = dirt::mud(road, dust, sand) {
+            spawn(mud, ground());
+            spawn(
+                film,
+                StandardMaterial {
+                    alpha_mode: AlphaMode::Blend,
+                    perceptual_roughness: 0.12,
+                    reflectance: 0.6,
+                    ..default()
+                },
+            );
+        }
+        if let Some(flanks) = dirt::flanks(road, dust, sand, |index| !planked(index)) {
+            spawn(flanks, ground());
+        }
+    } else if plated {
+        let shown = |index: usize| !planked(index);
+        let flagged = scenery.paving == Paving::Flagstones;
         // Where it fills the nitro, its bars, whatever the design there.
         let recharges = |index: usize| {
             let along = line.lap_along_at(index);
@@ -708,17 +918,32 @@ fn spawn_surface(
                     < (recharge.to - recharge.from).rem_euclid(lap)
             })
         };
+        let plates = || StandardMaterial {
+            perceptual_roughness: 0.55,
+            reflectance: 0.5,
+            ..default()
+        };
+        // Stretch after stretch of the road its own design (see
+        // [`plate_design`]). The plates under them all:
         let design = |index: usize| match recharges(index) {
             true => PlateDesign::Bars,
             false => plate_design(index as f32 * line.step_length()),
         };
-        let is = |index: usize, corners, wanted: PlateDesign| {
-            shown(index, corners) && design(index) == wanted
+        // (Of flagstones, only its bars and the strips along its edges are as
+        // on a road of plates.)
+        let is = |index: usize, wanted: PlateDesign| {
+            shown(index) && design(index) == wanted && (!flagged || wanted == PlateDesign::Bars)
         };
+        if flagged {
+            let sunken = scenery.sunken.map(|_| &textures.flags);
+            flagstones::lay(spawn, road, sunken, |index| {
+                (shown(index), recharges(index))
+            });
+        }
         spawn(
-            ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index, corners| {
+            ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index| {
                 let band = index / PLATE_POINTS % 2;
-                shown(index, corners).then(|| match design(index) {
+                (shown(index) && !flagged).then(|| match design(index) {
                     PlateDesign::Panels => PLATES[band],
                     PlateDesign::Hazard => PANEL,
                     PlateDesign::Neon | PlateDesign::Bars => CARBON,
@@ -732,8 +957,8 @@ fn spawn_surface(
         let (near, far) = (PANEL_ACROSS.0 * half, PANEL_ACROSS.1 * half);
         for (from, to) in [(near, far), (-far, -near)] {
             spawn(
-                ribbon(road, from, to, PAINT_LIFT, 1.0, |index, corners| {
-                    (is(index, corners, PlateDesign::Panels)
+                ribbon(road, from, to, PAINT_LIFT, 1.0, |index| {
+                    (is(index, PlateDesign::Panels)
                         && PANEL_POINTS.contains(&(index % PANEL_EVERY)))
                     .then_some(PANEL)
                 }),
@@ -742,23 +967,16 @@ fn spawn_surface(
         }
         // Panels' spine; and down the middle of the lanes, dashes of amber.
         spawn(
-            ribbon(
-                road,
-                -SPINE_HALF,
-                SPINE_HALF,
-                PAINT_LIFT,
-                1.0,
-                |index, corners| {
-                    if !shown(index, corners) {
-                        return None;
-                    }
-                    match design(index) {
-                        PlateDesign::Panels => Some(SPINE),
-                        PlateDesign::Lanes if index % 6 < 2 => Some(AMBER),
-                        _ => None,
-                    }
-                },
-            ),
+            ribbon(road, -SPINE_HALF, SPINE_HALF, PAINT_LIFT, 1.0, |index| {
+                if !shown(index) || flagged {
+                    return None;
+                }
+                match design(index) {
+                    PlateDesign::Panels => Some(SPINE),
+                    PlateDesign::Lanes if index % 6 < 2 => Some(AMBER),
+                    _ => None,
+                }
+            }),
             plates(),
         );
         // Lanes: a pale line either side of the middle lane. Neon: a line
@@ -766,8 +984,8 @@ fn spawn_surface(
         let lane = LANE_ACROSS * half;
         for (from, to) in [(lane, lane + LINE_WIDTH), (-lane - LINE_WIDTH, -lane)] {
             spawn(
-                ribbon(road, from, to, PAINT_LIFT, 1.0, |index, corners| {
-                    is(index, corners, PlateDesign::Lanes).then_some(PALE[0])
+                ribbon(road, from, to, PAINT_LIFT, 1.0, |index| {
+                    is(index, PlateDesign::Lanes).then_some(PALE[0])
                 }),
                 plates(),
             );
@@ -778,8 +996,8 @@ fn spawn_surface(
             (-LINE_WIDTH / 2.0, LINE_WIDTH / 2.0),
         ] {
             spawn(
-                ribbon(road, from, to, PAINT_LIFT, 1.0, |index, corners| {
-                    is(index, corners, PlateDesign::Neon).then_some(Color::WHITE)
+                ribbon(road, from, to, PAINT_LIFT, 1.0, |index| {
+                    is(index, PlateDesign::Neon).then_some(Color::WHITE)
                 }),
                 light_strip(scenery.curbs[0]),
             );
@@ -788,8 +1006,8 @@ fn spawn_surface(
         // circuit's second curb colour.
         let bars = half - EDGE_LINE_INSET;
         spawn(
-            ribbon(road, -bars, bars, PAINT_LIFT, 1.0, |index, corners| {
-                (is(index, corners, PlateDesign::Bars) && index % 4 == 0).then_some(Color::WHITE)
+            ribbon(road, -bars, bars, PAINT_LIFT, 1.0, |index| {
+                (is(index, PlateDesign::Bars) && index % 4 == 0).then_some(Color::WHITE)
             }),
             light_strip(scenery.curbs[1]),
         );
@@ -801,8 +1019,9 @@ fn spawn_surface(
             let (inner, outer) = (across(strip), across(strip + 1));
             for (from, to) in [(inner, outer), (-outer, -inner)] {
                 spawn(
-                    ribbon(road, from, to, PAINT_LIFT, 1.0, |index, corners| {
-                        if !shown(index, corners)
+                    ribbon(road, from, to, PAINT_LIFT, 1.0, |index| {
+                        if !shown(index)
+                            || flagged
                             || (index + strip) % CHEVRON_EVERY >= CHEVRON_POINTS
                         {
                             return None;
@@ -819,33 +1038,45 @@ fn spawn_surface(
         }
         // A band of amber across, every so often, whatever the design.
         spawn(
-            ribbon(
-                road,
-                -half,
-                half,
-                2.0 * PAINT_LIFT,
-                1.0,
-                |index, corners| {
-                    (shown(index, corners) && index % AMBER_EVERY == 0).then_some(AMBER)
-                },
-            ),
+            ribbon(road, -half, half, 2.0 * PAINT_LIFT, 1.0, |index| {
+                (shown(index) && !flagged && index % AMBER_EVERY == 0).then_some(AMBER)
+            }),
             plates(),
         );
         // The strips of light along its edges.
         let edge = half - EDGE_LINE_INSET;
+        let on_line = Cut::Line {
+            past: -EDGE_LINE_INSET - EDGE_LIGHT / 2.0,
+        };
         for (from, to) in [(edge - EDGE_LIGHT, edge), (-edge, -edge + EDGE_LIGHT)] {
             spawn(
-                ribbon(road, from, to, 2.0 * PAINT_LIFT, 1.0, |index, corners| {
-                    shown(index, corners).then_some(Color::WHITE)
+                ribbon_cut(road, from, to, 2.0 * PAINT_LIFT, on_line, |index| {
+                    shown(index).then_some(Color::WHITE)
                 }),
                 light_strip(scenery.curbs[0]),
+            );
+        }
+        // Off the water, where a way off a lap over it climbs onto its deck: a
+        // bar of light across its edge.
+        let lip = |index: usize| {
+            road.number > 0
+                && shown(index)
+                && (index > 0 && !shown(index - 1)
+                    || index + 1 < line.segment_count() && !shown(index + 1))
+        };
+        if (0..line.segment_count()).any(lip) {
+            spawn(
+                ribbon(road, -edge, edge, 3.0 * PAINT_LIFT, 1.0, |index| {
+                    lip(index).then_some(Color::WHITE)
+                }),
+                light_strip(scenery.curbs[1]),
             );
         }
     } else if arcade {
         // Flat, in bands of two greys.
         spawn(
-            ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index, corners| {
-                ((road.number == 0 || !covered(index, corners)) && !planked(index))
+            ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index| {
+                (!planked(index))
                     .then(|| ARCADE_ASPHALT[arcade_band(index as f32 * line.step_length())])
             }),
             StandardMaterial {
@@ -856,9 +1087,8 @@ fn spawn_surface(
         );
     } else {
         spawn(
-            ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index, corners| {
-                ((road.number == 0 || !covered(index, corners)) && !planked(index))
-                    .then_some(Color::WHITE)
+            ribbon(road, -half, half, 0.0, ASPHALT_TILE, |index| {
+                (!planked(index)).then_some(Color::WHITE)
             }),
             StandardMaterial {
                 base_color_texture: Some(textures.asphalt.clone()),
@@ -893,7 +1123,12 @@ fn spawn_surface(
                         && bridge.span.contains(index as f32 * line.step_length(), lap)
                 })
         };
-        let (glass, hoops) = tube_meshes(road, glazed);
+        let flagged = scenery.paving == Paving::Flagstones && !indoors;
+        let plates = |index: usize| match flagged {
+            true => flagstones::glazed_from(line, index),
+            false => half,
+        };
+        let (glass, hoops) = tube_meshes(road, glazed, plates);
         if glass.count_vertices() > 0 {
             spawn(
                 glass,
@@ -913,37 +1148,37 @@ fn spawn_surface(
 
     // Pinturas: líneas blancas a los lados, discontinua en el centro y pianos
     // de dos colores solo en las curvas (and into and out of the loops).
-    // Not where they would cross another road's asphalt, so where two roads
-    // meet, their asphalt is one.
+    // Where two roads meet, their asphalt is one: the lines and the curbs of
+    // each end at the other's, and only the lap's middle line goes on.
     let painted = || StandardMaterial {
         perceptual_roughness: 0.7,
         ..default()
     };
-    let clear = |index: usize, corners: [Vec2; 4]| {
-        let middle = corners.iter().sum::<Vec2>() / 4.0;
-        !road.on_other_asphalt(middle, index)
-    };
-    let white = |index, corners| {
-        (clear(index, corners) && !planked(index) && !indoors && !plated).then_some(Color::WHITE)
+    let white = |index: usize| {
+        (!planked(index) && !indoors && !plated && earthen.is_none()).then_some(Color::WHITE)
     };
     let edge = half - EDGE_LINE_INSET;
+    // (Up to the middle of the other road's line.)
+    let on_line = Cut::Line {
+        past: -EDGE_LINE_INSET - LINE_WIDTH / 2.0,
+    };
     spawn(
-        ribbon(road, edge - LINE_WIDTH, edge, PAINT_LIFT, 1.0, white),
+        ribbon_cut(road, edge - LINE_WIDTH, edge, PAINT_LIFT, on_line, white),
         painted(),
     );
     spawn(
-        ribbon(road, -edge, -edge + LINE_WIDTH, PAINT_LIFT, 1.0, white),
+        ribbon_cut(road, -edge, -edge + LINE_WIDTH, PAINT_LIFT, on_line, white),
         painted(),
     );
     // No centre line where the walls close in on the road (down to a single
     // lane, as under a bridge's arch or a cliff).
     let wide = |index: usize| line.half_width_at(index) >= half - 0.05;
-    let dashes = |index: usize, corners| {
+    let dashes = |index: usize| {
         (index % (DASH.0 + DASH.1) < DASH.0
-            && clear(index, corners)
             && !planked(index)
             && !indoors
             && !plated
+            && earthen.is_none()
             && wide(index)
             && wide(index + 1))
         .then_some(Color::WHITE)
@@ -955,24 +1190,25 @@ fn spawn_surface(
     );
     // Indoors, kerbs only on a slot-car track, as its red and white ones.
     // On an arcade road, curbs all the way round, striped band by band.
-    let curbs = |index: usize, corners| {
+    let curbs = |index: usize| {
         let toy = indoors.then(|| road.toy_track(scenery, index));
         let stripe = match arcade {
             true => arcade_band(index as f32 * line.step_length()),
             false => index % 2,
         };
         ((arcade || has_curbs(road, index))
-            && clear(index, corners)
+            && earthen.is_none()
             && !planked(index)
             && toy.is_none_or(|style| style == BridgeStyle::SlotTrack))
         .then_some(scenery.curbs[stripe])
     };
+    let on_curb = Cut::Line { past: 0.0 };
     spawn(
-        ribbon(road, half, half + CURB_WIDTH, 0.0, 1.0, curbs),
+        ribbon_cut(road, half, half + CURB_WIDTH, 0.0, on_curb, curbs),
         painted(),
     );
     spawn(
-        ribbon(road, -half - CURB_WIDTH, -half, 0.0, 1.0, curbs),
+        ribbon_cut(road, -half - CURB_WIDTH, -half, 0.0, on_curb, curbs),
         painted(),
     );
 
@@ -984,6 +1220,12 @@ fn spawn_surface(
     let style = |index: usize, side: Side| {
         if orange {
             Some(WallStyle::OrangeEdge)
+        } else if road.number > 0
+            && is_over_water(road.track, scenery, road.number, index)
+            && !is_afloat(road.track, scenery, road.number, index)
+        {
+            // Its own deck, off the water.
+            Some(WallStyle::Barrier)
         } else {
             wall_style(scenery, lap, line.lap_along_at(index), side)
         }
@@ -1072,6 +1314,13 @@ fn spawn_surface(
                 ..default()
             },
         ),
+        (
+            WallStyle::Marble,
+            StandardMaterial {
+                perceptual_roughness: 0.7,
+                ..default()
+            },
+        ),
     ] {
         let banded = arcade && arcade_wall_color(wanted, 0, 0.0).is_some();
         let mesh = walls(road, terrain, wanted, banded, |index, side| {
@@ -1089,18 +1338,66 @@ fn spawn_surface(
             spawn(mesh, material);
         }
     }
+    // Where the walls of the two roads meet, a cushion round their nose.
+    if let Some(mesh) = noses(road, terrain, scenery.curbs, style) {
+        spawn(
+            mesh,
+            StandardMaterial {
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+        );
+    }
     // The strip of light along the top of a race track's barriers.
     let top = line.wall() + BARRIER_LIGHT.0;
     for (side, from, to) in [
         (Side::Left, top, top + BARRIER_LIGHT.1),
         (Side::Right, -top - BARRIER_LIGHT.1, -top),
     ] {
-        let strip = ribbon(road, from, to, BARRIER_HEIGHT + 0.012, 1.0, |index, _| {
-            (style(index, side) == Some(WallStyle::Barrier)).then_some(Color::WHITE)
+        let on_top = Cut::Wall {
+            out: BARRIER_LIGHT.0,
+        };
+        let strip = ribbon_cut(road, from, to, BARRIER_HEIGHT + 0.012, on_top, |index| {
+            matches!(
+                style(index, side),
+                Some(WallStyle::Barrier | WallStyle::Marble)
+            )
+            .then_some(Color::WHITE)
         });
         if strip.count_vertices() > 0 {
             spawn(strip, light_strip(scenery.curbs[0]));
         }
+    }
+    // Banks of the earth the track is of.
+    let dust = match scenery.paving {
+        Paving::Dirt(dust) => dust,
+        _ => Dust::Earth,
+    };
+    let sand = textures.ground_colors.sand;
+    if let Some(mesh) = bank::banks(road, terrain, dust, sand, |index, side| {
+        style(index, side) == Some(WallStyle::Bank)
+    }) {
+        spawn(
+            mesh,
+            StandardMaterial {
+                base_color_texture: Some(textures.sand.clone()),
+                perceptual_roughness: 0.95,
+                reflectance: 0.15,
+                ..default()
+            },
+        );
+    }
+    // Tape on stakes, in the circuit's two curb colours.
+    if let Some(mesh) = tape(road, scenery.curbs, |index, side| {
+        style(index, side) == Some(WallStyle::Tape)
+    }) {
+        spawn(
+            mesh,
+            StandardMaterial {
+                perceptual_roughness: 0.6,
+                ..default()
+            },
+        );
     }
     // The see-through ones: the seafront's painted railing, a shrine's
     // lacquered fence, a wooden fence along a lane.
@@ -1136,6 +1433,10 @@ pub(super) fn toy_track(scenery: &Scenery, lap: f32, along: f32) -> BridgeStyle 
         .filter(|style| matches!(style, BridgeStyle::OrangeTrack | BridgeStyle::Slide))
         .unwrap_or(BridgeStyle::SlotTrack)
 }
+
+/// How far past its walls' line a toy track's plastic goes, under its borders
+/// (m).
+const PLASTIC_OUT: f32 = 0.3;
 
 /// In how many strips across a toy track's lanes are laid (see
 /// [`ribbon_in_strips`]): its slots run straight through its banked esses.
@@ -1175,7 +1476,8 @@ fn spawn_toy_tracks(
             0.0,
             ASPHALT_TILE,
             LANE_STRIPS,
-            |index, _| mine(index),
+            Cut::Surface,
+            mine,
         );
         if lanes.count_vertices() == 0 {
             continue;
@@ -1195,10 +1497,10 @@ fn spawn_toy_tracks(
             perceptual_roughness: roughness,
             ..default()
         };
-        let border = line.wall() + 0.3;
+        let border = line.wall() + PLASTIC_OUT;
         for (from, to) in [(half, border), (-border, -half)] {
             spawn(
-                ribbon(road, from, to, -0.01, 1.0, |index, _| mine(index)),
+                ribbon_cut(road, from, to, -0.01, Cut::Plastic, mine),
                 plastic(),
             );
         }
@@ -1230,13 +1532,39 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
             {
                 Some(WallStyle::Parapet)
             }
-            BridgeStyle::RedArches | BridgeStyle::Truss | BridgeStyle::Dam => {
-                Some(WallStyle::Concrete)
+            // A deck's may be a railing, for the view.
+            BridgeStyle::Deck
+                if scenery.walls.iter().any(|run| {
+                    run.side == side
+                        && run.style == WallStyle::Railing
+                        && run.span.contains(along, lap)
+                }) =>
+            {
+                Some(WallStyle::Railing)
             }
+            BridgeStyle::RedArches
+            | BridgeStyle::Truss
+            | BridgeStyle::Dam
+            | BridgeStyle::Deck
+            | BridgeStyle::Viaduct => Some(WallStyle::Concrete),
             BridgeStyle::Wooden | BridgeStyle::OldWooden => None,
             // A toy track's own borders.
-            BridgeStyle::Skyway => Some(WallStyle::Barrier),
-            BridgeStyle::Tube => None,
+            BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
+                // (Of marble, where the rest of the lap has them of it.)
+                let marble = |run: &&super::scenery::WallRun| {
+                    run.side == side && run.style == WallStyle::Marble
+                };
+                Some(match scenery.walls.iter().find(marble) {
+                    Some(run) if run.span.contains(along, lap) => WallStyle::Marble,
+                    _ => WallStyle::Barrier,
+                })
+            }
+            // Over the water, its buoys (see `super::afloat`).
+            BridgeStyle::Tube | BridgeStyle::Water => None,
+            // Its battlements (see `rampart`).
+            BridgeStyle::Rampart => None,
+            // What carries it has edges of its own.
+            BridgeStyle::Aloft => None,
             BridgeStyle::SlotTrack => Some(WallStyle::SlotBorder),
             BridgeStyle::OrangeTrack => Some(WallStyle::OrangeEdge),
             BridgeStyle::Slide => Some(WallStyle::ChuteSide),
@@ -1260,17 +1588,47 @@ pub fn wall_style(scenery: &Scenery, lap: f32, along: f32, side: Side) -> Option
 
 /// Cinta que sigue la carretera entre dos desplazamientos laterales (`from <
 /// to`, positivo = izquierda), `lift` metros por encima del asfalto. Cada
-/// tramo lleva el color que diga `paint` (from its number and its corners on
-/// the ground), o no se pinta si es `None`.
+/// tramo lleva el color que diga `paint` (from its number), o no se pinta si es `None`.
 fn ribbon(
     road: Road,
     from: f32,
     to: f32,
     lift: f32,
     tile: f32,
-    paint: impl Fn(usize, [Vec2; 4]) -> Option<Color>,
+    paint: impl Fn(usize) -> Option<Color>,
 ) -> Mesh {
-    ribbon_in_strips(road, from, to, lift, tile, 1, paint)
+    ribbon_in_strips(road, from, to, lift, tile, 1, Cut::Surface, paint)
+}
+
+/// A ribbon of plain colour as [`ribbon`], ending as `cut` says where another
+/// road meets this one.
+fn ribbon_cut(
+    road: Road,
+    from: f32,
+    to: f32,
+    lift: f32,
+    cut: Cut,
+    paint: impl Fn(usize) -> Option<Color>,
+) -> Mesh {
+    ribbon_in_strips(road, from, to, lift, 1.0, 1, cut, paint)
+}
+
+/// What is left of a piece of road, each of its corners so far clear of
+/// another road (m, negative on it), cut in a straight line along that road's
+/// edge.
+fn cut_along<const N: usize>(corners: [((Vec3, Vec2), f32); N]) -> Vec<(Vec3, Vec2)> {
+    let mut left = Vec::with_capacity(N + 1);
+    for k in 0..N {
+        let ((here, clear), (next, next_clear)) = (corners[k], corners[(k + 1) % N]);
+        if clear >= 0.0 {
+            left.push(here);
+        }
+        if (clear >= 0.0) != (next_clear >= 0.0) {
+            let t = clear / (clear - next_clear);
+            left.push((here.0.lerp(next.0, t), here.1.lerp(next.1, t)));
+        }
+    }
+    left
 }
 
 /// Where a point `lateral` metres from the centre line of `line`, as the
@@ -1304,6 +1662,7 @@ const NARROW_CLEAR: f32 = 0.05;
 /// (one side rising more than the other), and two triangles across it all
 /// fold along their diagonal, bending what is painted along it this way and
 /// that, piece after piece; narrower, each is twisted the less.
+#[allow(clippy::too_many_arguments)]
 fn ribbon_in_strips(
     road: Road,
     from: f32,
@@ -1311,20 +1670,17 @@ fn ribbon_in_strips(
     lift: f32,
     tile: f32,
     strips: usize,
-    paint: impl Fn(usize, [Vec2; 4]) -> Option<Color>,
+    cut: Cut,
+    paint: impl Fn(usize) -> Option<Color>,
 ) -> Mesh {
     debug_assert!(from < to, "la cinta va de derecha a izquierda");
     let line = road.line();
     let step = line.step_length();
     let mut mesh = MeshBuilder::default();
+    // Where another road meets it, what of it that one leaves.
+    let whole = road.number == 0 && cut.lower_only() || road.track.side_roads().is_empty();
     for index in 0..line.segment_count() {
-        let corners = [
-            line.offset_point(index, from),
-            line.offset_point(index + 1, from),
-            line.offset_point(index + 1, to),
-            line.offset_point(index, to),
-        ];
-        let Some(color) = paint(index, corners) else {
+        let Some(color) = paint(index) else {
             continue;
         };
         let at = |i: usize, lateral: f32| {
@@ -1339,20 +1695,41 @@ fn ribbon_in_strips(
         } else {
             strips
         };
+        let met = !whole
+            && (road.track.meets_another(road.number, index)
+                || road.track.meets_another(road.number, index + 1));
+        let strips = match met {
+            true => strips.max(((to - from) / CUT_STRIP).ceil() as usize),
+            false => strips,
+        };
+        let clear = |i: usize, lateral: f32| match met {
+            true => road.clear_by(i, narrowed(line, i, lateral), cut),
+            false => WELL_CLEAR,
+        };
+        let clears: Vec<[f32; 2]> = (0..=strips)
+            .map(|k| from + (to - from) * k as f32 / strips as f32)
+            .map(|lateral| [clear(index, lateral), clear(index + 1, lateral)])
+            .collect();
         for strip in 0..strips {
             let across = |k: usize| from + (to - from) * k as f32 / strips as f32;
             let (a, b) = (across(strip), across(strip + 1));
             let (u0, u1) = ((a - from) / tile, (b - from) / tile);
-            mesh.quad(
-                [
-                    (at(index, a), Vec2::new(u0, v0)),
-                    (at(index + 1, a), Vec2::new(u0, v1)),
-                    (at(index + 1, b), Vec2::new(u1, v1)),
-                    (at(index, b), Vec2::new(u1, v0)),
-                ],
-                Vec3::Y,
-                color,
-            );
+            let corners = [
+                (at(index, a), Vec2::new(u0, v0)),
+                (at(index + 1, a), Vec2::new(u0, v1)),
+                (at(index + 1, b), Vec2::new(u1, v1)),
+                (at(index, b), Vec2::new(u1, v0)),
+            ];
+            let ([a0, a1], [b0, b1]) = (clears[strip], clears[strip + 1]);
+            let clears = [a0, a1, b1, b0];
+            if clears.iter().all(|&clear| clear >= 0.0) {
+                mesh.quad(corners, Vec3::Y, color);
+                continue;
+            }
+            let left = cut_along([0, 1, 2, 3].map(|k| (corners[k], clears[k])));
+            for k in 2..left.len() {
+                mesh.triangle([left[0], left[k - 1], left[k]], Vec3::Y, color);
+            }
         }
     }
     mesh.build()
@@ -1421,7 +1798,7 @@ fn profile(style: WallStyle) -> Profile {
             4,
             Vec2::splat(WALL_TILE),
         ),
-        WallStyle::Barrier => (
+        WallStyle::Barrier | WallStyle::Marble => (
             &[
                 (0.0, foot),
                 (0.0, 0.12),
@@ -1517,6 +1894,9 @@ fn profile(style: WallStyle) -> Profile {
         | WallStyle::Railing
         | WallStyle::ShrineFence
         | WallStyle::Fence
+        | WallStyle::Tape
+        | WallStyle::Bank
+        | WallStyle::Bare
         | WallStyle::Blocks
         | WallStyle::Bricks => (
             &[
@@ -1616,6 +1996,20 @@ fn wall_tint(style: WallStyle, p: Vec3, up: f32) -> Color {
                 Color::srgb(0.11, 0.12, 0.15)
             }
         }
+        // Cream stone, its coping paler, a course of sea-green along its
+        // foot, broken by a block of stone every so often.
+        WallStyle::Marble => {
+            let along = p.x + p.z;
+            let block = random01(((along / 2.0).floor() as i32 + 40_000) as u32);
+            let v = 0.94 + 0.09 * block;
+            if up > BARRIER_HEIGHT - 0.1 {
+                Color::srgb(0.88, 0.85, 0.78)
+            } else if up < BARRIER_SKIRT && (along / BARRIER_BAND).floor().rem_euclid(4.0) > 0.0 {
+                Color::srgb(0.24, 0.42, 0.4)
+            } else {
+                Color::srgb(0.77 * v, 0.73 * v, 0.65 * v)
+            }
+        }
         WallStyle::Hedge => {
             let inside = 0.6 + 0.4 * smoothstep(0.0, 1.1, up);
             let leafy = 0.85 + 0.3 * fbm(ground * 0.4 + Vec2::splat(up * 3.0), 3);
@@ -1671,17 +2065,25 @@ fn walls(
     let mut mesh = WallMesh::default();
     for (side, wall_side) in [(1.0, Side::Left), (-1.0, Side::Right)] {
         let inner = |i: usize| side * line.wall_at(i);
-        let cliff = |index: usize| {
-            let behind = line.offset_point(index, inner(index) + side * 5.0);
-            terrain.height(behind) - road.surface_point(index, inner(index)).y > CLIFF_RISE
-        };
-        let visible: Vec<bool> = (0..segments)
+        // Which part of each segment has a wall: up to where it meets the
+        // wall of another road, exactly.
+        let parts: Vec<Option<(f32, f32)>> = (0..segments)
             .map(|i| {
-                wanted(i, wall_side)
-                    && !cliff(i)
-                    && !cliff(i + 1)
-                    && !at_a_junction(road, i, wall_side)
+                let stands = wanted(i, wall_side)
+                    && !under_a_cliff(road, terrain, i, wall_side)
+                    && !under_a_cliff(road, terrain, i + 1, wall_side);
+                stands.then(|| road.wall_part(i, wall_side, 0.0)).flatten()
             })
+            .collect();
+        let visible: Vec<bool> = parts.iter().map(Option::is_some).collect();
+        let thick = profile.points.iter().map(|p| p.x).fold(0.0, f32::max);
+        let shares: Vec<f32> = (0..=segments)
+            .map(
+                |i| match parts[i.min(segments - 1)].or(parts[i.saturating_sub(1)]) {
+                    Some(_) => road.wall_share(i, wall_side, thick),
+                    None => 1.0,
+                },
+            )
             .collect();
         // Whether the wall goes on before or after a stretch.
         let before = |i: usize| match i {
@@ -1708,6 +2110,7 @@ fn walls(
                 true => Vec2::new(p.x, -ARCADE_FOOTING),
                 false => p,
             };
+            let p = Vec2::new(p.x * shares[i], p.y);
             let (base, _) = frame(i);
             let ground = line.offset_point(i, inner(i) + side * p.x);
             let mut position = Vec3::new(ground.x, base + p.y, ground.y);
@@ -1721,6 +2124,16 @@ fn walls(
                 position += out * lump * 0.12;
             }
             position
+        };
+        // The same, some way on from a point to the next.
+        let at_station = |s: f32, p: Vec2| {
+            let i = (s as usize).min(segments - 1);
+            let t = s - i as f32;
+            match t {
+                0.0 => at(i, p),
+                1.0 => at(i + 1, p),
+                _ => at(i, p).lerp(at(i + 1, p), t),
+            }
         };
         let direction = |i: usize, n: Vec2| {
             let (_, out) = frame(i);
@@ -1742,10 +2155,16 @@ fn walls(
             }
             let end = index;
             let first = mesh.positions.len() as u32;
-            for i in start..=end {
-                let u = i as f32 * step / profile.tile.x;
+            let mut stations: Vec<f32> = (start..=end).map(|i| i as f32).collect();
+            if let (Some((from, _)), Some((_, to))) = (parts[start], parts[end - 1]) {
+                stations[0] += from;
+                stations[end - start] += to - 1.0;
+            }
+            for &s in &stations {
+                let i = s as usize;
+                let u = s * step / profile.tile.x;
                 for (k, &p) in profile.points.iter().enumerate() {
-                    let position = at(i, p);
+                    let position = at_station(s, p);
                     // Shaded smoothly round the profile.
                     let normal = direction(i, point_normal(k));
                     let uv = Vec2::new(u, around[k] / profile.tile.y);
@@ -1776,7 +2195,9 @@ fn walls(
             if style == WallStyle::Concrete {
                 let dark = Color::srgb(0.2, 0.2, 0.2);
                 let t = BARRIER_JOINT / step;
-                for i in (start..end).filter(|i| i % BARRIER_SECTION == 0) {
+                for i in (start..end)
+                    .filter(|&i| i % BARRIER_SECTION == 0 && parts[i] == Some((0.0, 1.0)))
+                {
                     for k in 0..points - 1 {
                         let corners = [(0.0, k), (t, k), (t, k + 1), (0.0, k + 1)].map(|(t, k)| {
                             let p = profile.points[k];
@@ -1804,7 +2225,8 @@ fn walls(
                     );
                     Vec3::new(b.x - a.x, 0.0, b.y - a.y).normalize_or_zero() * facing
                 };
-                let center = at(at_end, middle);
+                let station = stations[at_end - start];
+                let center = at_station(station, middle);
                 let tint = wall_tint(style, center, middle.y);
                 let uv = |p: Vec2| (p - middle) / profile.tile.y;
                 for k in 0..points {
@@ -1812,8 +2234,8 @@ fn walls(
                     mesh.triangle(
                         [
                             (center, uv(middle)),
-                            (at(at_end, a), uv(a)),
-                            (at(at_end, b), uv(b)),
+                            (at_station(station, a), uv(a)),
+                            (at_station(station, b), uv(b)),
                         ],
                         ahead,
                         tint,
@@ -1906,61 +2328,198 @@ impl WallMesh {
     }
 }
 
-/// A railing where `wanted` says, where the walls would stand: a post at
-/// every point of the road and two rails, all of `color` (the seafront's
-/// green, a shrine's vermilion).
-/// Whether another road runs over the line of the wall between `index` and
-/// the next point on `side` (a junction): no wall is drawn there, or it
-/// would stand across that road (a railing goes by its posts, see
-/// [`railing`]).
-fn at_a_junction(road: Road, index: usize, side: Side) -> bool {
+/// Whether the rock rises behind the wall's line at point `index` on `side`:
+/// no wall there.
+fn under_a_cliff(road: Road, terrain: &Terrain, index: usize, side: Side) -> bool {
     let line = road.line();
-    let inner = |i: usize| side.sign() * line.wall_at(i);
-    let middle = (line.offset_point(index, inner(index))
-        + line.offset_point(index + 1, inner(index + 1)))
-        / 2.0;
-    road.between_other_walls(middle, index)
+    let inner = side.sign() * line.wall_at(index);
+    let behind = line.offset_point(index, inner + side.sign() * 5.0);
+    terrain.height(behind) - road.surface_point(index, inner).y > CLIFF_RISE
 }
 
-fn railing(road: Road, color: Color, wanted: impl Fn(usize, Side) -> bool) -> Option<Mesh> {
+/// The cushion at the nose where the walls of two roads meet: how thick it
+/// is, how far into the corner its middle stands and how far it goes over
+/// the walls (m), in how many bands, and its faces.
+const NOSE_RADIUS: f32 = 0.55;
+const NOSE_BACK: f32 = 0.45;
+const NOSE_OVER: f32 = 0.05;
+const NOSE_BANDS: usize = 4;
+const NOSE_SIDES: usize = 12;
+
+/// A cushion banded in `colors` round each nose where the walls of `road`,
+/// a way off the lap, as `style` says they are, close with those of the road
+/// it leaves or joins: `None` if there are none.
+fn noses(
+    road: Road,
+    terrain: &Terrain,
+    colors: [Color; 2],
+    style: impl Fn(usize, Side) -> Option<WallStyle>,
+) -> Option<Mesh> {
+    if road.number == 0 {
+        return None;
+    }
     let line = road.line();
-    let segments = line.segment_count();
     let mut mesh = MeshBuilder::default();
     for side in [Side::Left, Side::Right] {
-        let at = |i: usize, height: f32| {
-            let lateral = side.sign() * (line.wall_at(i) + 0.2);
-            road.surface_point(i, lateral) + Vec3::Y * (SURFACE_Y + height)
-        };
-        // As a wall is: no post where another road runs over its line,
-        // nor beside one that does (so the fence stops short of the
-        // junction, not on its edge), and no rail to a post that is not
-        // there.
-        let over = |index: usize| {
-            let index = index % line.sample_count();
-            let post = line.offset_point(index, side.sign() * (line.wall_at(index) + 0.2));
-            road.between_other_walls(post, index)
-        };
-        let shows = |index: usize| {
-            wanted(index, side)
-                && !over(index)
-                && !over(index + 1)
-                && !over(index + line.sample_count() - 1)
-        };
-        for index in 0..segments {
-            if !shows(index) {
+        for index in 0..line.segment_count() {
+            let Some((from, to)) = road.wall_part(index, side, 0.0) else {
+                continue;
+            };
+            // Only where it closes with another, not where the two of them
+            // are one and part.
+            let (end, share, on) = match (from > 0.0, to < 1.0) {
+                (true, _) => (index, from, 1.0),
+                (_, true) => (index + 1, to, -1.0),
+                _ => continue,
+            };
+            if road.wall_share(end, side, WALL_THICKNESS) >= 1.0
+                || under_a_cliff(road, terrain, index, side)
+            {
                 continue;
             }
-            let next = (index + 1) % line.sample_count();
-            mesh.beam(
-                at(index, -0.3),
-                at(index, RAILING_HEIGHT),
-                0.12,
-                0.12,
-                color,
-            );
-            if shows(next) {
+            let Some(style) = style(index, side).filter(|&style| is_solid(style)) else {
+                continue;
+            };
+            let at = |i: usize| road.surface_point(i, side.sign() * line.wall_at(i));
+            let (here, next) = (at(index), at(index + 1));
+            let ahead = (next - here).with_y(0.0).normalize_or_zero() * on;
+            let foot = here.lerp(next, share) + ahead * NOSE_BACK + Vec3::Y * SURFACE_Y;
+            let points = profile(style).points;
+            let height = points.iter().map(|p| p.y).fold(0.0, f32::max) + NOSE_OVER;
+            let rim = |k: usize, up: f32| {
+                let angle = k as f32 / NOSE_SIDES as f32 * std::f32::consts::TAU;
+                foot + Vec3::new(angle.cos(), 0.0, angle.sin()) * NOSE_RADIUS + Vec3::Y * up
+            };
+            let corner = |p: Vec3| (p, Vec2::ZERO);
+            for k in 0..NOSE_SIDES {
+                let out = (rim(k, 0.0) + rim(k + 1, 0.0)) / 2.0 - foot;
+                for band in 0..NOSE_BANDS {
+                    let up = |b: usize| match b {
+                        0 => -WALL_FOOTING,
+                        _ => height * b as f32 / NOSE_BANDS as f32,
+                    };
+                    let (low, high) = (up(band), up(band + 1));
+                    mesh.quad(
+                        [
+                            corner(rim(k, low)),
+                            corner(rim(k + 1, low)),
+                            corner(rim(k + 1, high)),
+                            corner(rim(k, high)),
+                        ],
+                        out,
+                        colors[band % 2],
+                    );
+                }
+                mesh.triangle(
+                    [
+                        corner(foot + Vec3::Y * height),
+                        corner(rim(k, height)),
+                        corner(rim(k + 1, height)),
+                    ],
+                    Vec3::Y,
+                    colors[(NOSE_BANDS - 1) % 2],
+                );
+            }
+        }
+    }
+    (!mesh.is_empty()).then(|| mesh.build())
+}
+
+/// Whether a wall of `style` is one, and not a railing, a tape or a bank.
+fn is_solid(style: WallStyle) -> bool {
+    !matches!(
+        style,
+        WallStyle::Railing
+            | WallStyle::ShrineFence
+            | WallStyle::Fence
+            | WallStyle::Tape
+            | WallStyle::Bank
+            | WallStyle::Bare
+    )
+}
+
+/// How far past the walls' line a railing and a tape stand (m).
+const RAIL_OUT: f32 = 0.2;
+
+/// A railing where `wanted` says, where the walls would stand: a post at
+/// every point of the road and two rails, all of `color` (the seafront's
+/// green, a shrine's vermilion). Where another road meets this one, up to a
+/// post where it meets its railing.
+fn railing(road: Road, color: Color, wanted: impl Fn(usize, Side) -> bool) -> Option<Mesh> {
+    let line = road.line();
+    let mut mesh = MeshBuilder::default();
+    for side in [Side::Left, Side::Right] {
+        for index in 0..line.segment_count() {
+            if !wanted(index, side) {
+                continue;
+            }
+            let Some((from, to)) = road.wall_part(index, side, RAIL_OUT) else {
+                continue;
+            };
+            let at = |share: f32, height: f32| {
+                let on =
+                    |i: usize| road.surface_point(i, side.sign() * (line.wall_at(i) + RAIL_OUT));
+                on(index).lerp(on(index + 1), share) + Vec3::Y * (SURFACE_Y + height)
+            };
+            let mut post = |share: f32| {
+                let (foot, top) = (at(share, -0.3), at(share, RAILING_HEIGHT));
+                mesh.beam(foot, top, 0.12, 0.12, color);
+            };
+            post(from);
+            if to < 1.0 {
+                post(to);
+            }
+            if to < 1.0 || wanted((index + 1) % line.sample_count(), side) {
                 for height in [RAILING_HEIGHT, RAILING_HEIGHT * 0.55] {
-                    mesh.beam(at(index, height), at(next, height), 0.08, 0.08, color);
+                    mesh.beam(at(from, height), at(to, height), 0.08, 0.08, color);
+                }
+            }
+        }
+    }
+    (!mesh.is_empty()).then(|| mesh.build())
+}
+
+/// The tape along a motocross track (see [`WallStyle::Tape`]): how high its
+/// stakes stand and its two bands run, how wide a band and thick a stake
+/// is (m), and a stake every so many points of the lap.
+const STAKE_HEIGHT: f32 = 1.05;
+const TAPE_HEIGHTS: [f32; 2] = [0.98, 0.55];
+const TAPE_WIDTH: f32 = 0.09;
+const STAKE: f32 = 0.05;
+const STAKE_EVERY: usize = 2;
+
+/// Two bands of tape on wooden stakes along each side of `road` where
+/// `wanted`, piece after piece in one of `colors` and the other.
+fn tape(road: Road, colors: [Color; 2], wanted: impl Fn(usize, Side) -> bool) -> Option<Mesh> {
+    let line = road.line();
+    let mut mesh = MeshBuilder::default();
+    for side in [Side::Left, Side::Right] {
+        for index in 0..line.segment_count() {
+            if !wanted(index, side) {
+                continue;
+            }
+            let Some((from, to)) = road.wall_part(index, side, RAIL_OUT) else {
+                continue;
+            };
+            let at = |share: f32, height: f32| {
+                let on =
+                    |i: usize| road.surface_point(i, side.sign() * (line.wall_at(i) + RAIL_OUT));
+                on(index).lerp(on(index + 1), share) + Vec3::Y * (SURFACE_Y + height)
+            };
+            let mut stake = |share: f32| {
+                let (foot, top) = (at(share, -0.4), at(share, STAKE_HEIGHT));
+                mesh.beam(foot, top, STAKE, STAKE, FENCE_WOOD);
+            };
+            if from > 0.0 || index % STAKE_EVERY == 0 {
+                stake(from);
+            }
+            if to < 1.0 {
+                stake(to);
+            }
+            if to < 1.0 || wanted((index + 1) % line.sample_count(), side) {
+                for height in TAPE_HEIGHTS {
+                    let (a, b) = (at(from, height), at(to, height));
+                    mesh.beam(a, b, 0.012, TAPE_WIDTH, colors[index % 2]);
                 }
             }
         }
@@ -1992,10 +2551,10 @@ fn finish_line(track: &Track) -> Mesh {
     mesh.build()
 }
 
-/// How far either side of the centre line the posts of an arch over a road
-/// whose walls stand `wall` metres from it stand (m): just past them.
-pub fn gantry_span(wall: f32) -> f32 {
-    wall + 1.2
+/// How far either side of the centre line the posts of `gantry` stand (m):
+/// just past the walls where it is.
+pub fn gantry_span(track: &Track, gantry: &Gantry) -> f32 {
+    track.wall_at(track.index_at(gantry.along)) + 1.2
 }
 
 /// Arco sobre la carretera, con un tablero de ajedrez o un rótulo por
@@ -2024,7 +2583,7 @@ fn spawn_gantry(
     let index = track.index_at(gantry.along);
     let (point, heading) = track.pose_at(index);
     let ground = track.surface_point(index, 0.0).y;
-    let span = gantry_span(track.wall());
+    let span = gantry_span(track, gantry);
     let paint = assets.materials.add(StandardMaterial {
         base_color: gantry.color,
         perceptual_roughness: 0.5,
@@ -2222,14 +2781,19 @@ fn starting_grid(track: &Track) -> Mesh {
 }
 
 /// Huellas de neumático en las curvas para dar sensación de carrera.
-fn skid_marks(track: &Track) -> Option<Mesh> {
+/// (Not where something else carries the lap: that is not asphalt.)
+fn skid_marks(track: &Track, scenery: &Scenery) -> Option<Mesh> {
     let mut mesh = MeshBuilder::default();
     let n = track.sample_count();
     let step = track.step_length();
     let lift = SURFACE_Y + 0.5 * PAINT_LIFT;
     for i in 0..n {
         let curv = track.smoothed_curvature(i, 4);
-        if curv <= 1.0 / CURB_RADIUS {
+        let along = i as f32 * step;
+        let carried = scenery.bridges.iter().any(|bridge| {
+            bridge.style == BridgeStyle::Aloft && bridge.span.contains(along, track.lap_length())
+        });
+        if curv <= 1.0 / CURB_RADIUS || carried {
             continue;
         }
         let next = (i + 1) % n;
@@ -2257,6 +2821,23 @@ fn skid_marks(track: &Track) -> Option<Mesh> {
 pub mod tests {
     use super::*;
     use crate::track::WALL_DISTANCE;
+
+    #[test]
+    fn a_deck_s_walls_are_of_concrete_but_where_a_railing_is_asked_for() {
+        let text = "(coast: Inland(), hills: 0.0, greens: Lawn, grass_shade: 0.5,
+              curbs: [(1.0, 0.0, 0.0), (1.0, 1.0, 1.0)],
+              walls: [(span: Span(150.0, 250.0), side: Left, style: Railing),
+                      (span: Span(150.0, 250.0), side: Right, style: Stone)],
+              bridges: [(span: Span(100.0, 300.0), style: Deck)],
+              houses: (max: 0, paints: [], style: Cottage),
+              soil: Rock, sky: Day, water: Sea)";
+        let scenery =
+            crate::circuits::data::parse::<Scenery>("deck.ron", text).expect("it is a scenery");
+        let at = |along, side| wall_style(&scenery, 800.0, along, side);
+        assert_eq!(at(200.0, Side::Left), Some(WallStyle::Railing));
+        assert_eq!(at(200.0, Side::Right), Some(WallStyle::Concrete));
+        assert_eq!(at(120.0, Side::Left), Some(WallStyle::Concrete));
+    }
 
     #[test]
     fn a_hedge_is_as_dull_as_the_grass_round_it() {
@@ -2418,6 +2999,108 @@ pub mod tests {
         walls_face_out_and_follow_the_road_on(&crate::testing::DEMO);
     }
 
+    #[test]
+    fn a_road_is_cut_where_it_meets_another_to_a_hair() {
+        // Wholly clear, half of the way in and out, and wholly on it.
+        assert_eq!(part_clear(2.0, 1.0), Some((0.0, 1.0)));
+        assert_eq!(part_clear(1.0, -1.0), Some((0.0, 0.5)));
+        assert_eq!(part_clear(-1.0, 3.0), Some((0.25, 1.0)));
+        assert_eq!(part_clear(-1.0, -2.0), None);
+        assert_eq!(part_clear(0.0, -2.0), None);
+        // A piece two metres square, its left half on another road.
+        let corner = |x: f32, z: f32| ((Vec3::new(x, 0.0, z), Vec2::ZERO), x - 1.0);
+        let square = [
+            corner(0.0, 0.0),
+            corner(2.0, 0.0),
+            corner(2.0, 2.0),
+            corner(0.0, 2.0),
+        ];
+        let left = cut_along(square);
+        assert_eq!(left.len(), 4);
+        assert!(left.iter().all(|(p, _)| p.x >= 1.0));
+    }
+
+    /// At both ends of every way off the lap (but those into a loop) the
+    /// walls between it and the road it leaves run up to the same point and
+    /// close there, no thicker than nothing; and none of its asphalt lies on
+    /// the lap's, but the little under the seam.
+    pub fn where_two_roads_meet_their_walls_close_and_their_asphalt_is_one_on(
+        circuits: &'static crate::circuits::Circuits,
+    ) {
+        for circuit in circuits.iter() {
+            let track = Track::new(&circuit.layout);
+            // Where a road's walls end, closing with another's.
+            let closing = |number: usize| -> Vec<Vec2> {
+                let road = Road {
+                    track: &track,
+                    number,
+                };
+                let line = road.line();
+                let mut found = Vec::new();
+                for side in [Side::Left, Side::Right] {
+                    let at = |i: usize| line.offset_point(i, side.sign() * line.wall_at(i));
+                    for index in 0..line.segment_count() {
+                        let Some((from, to)) = road.wall_part(index, side, 0.0) else {
+                            continue;
+                        };
+                        let (end, share) = match (from > 0.0, to < 1.0) {
+                            (true, _) => (index, from),
+                            (_, true) => (index + 1, to),
+                            _ => continue,
+                        };
+                        let thick = road.wall_share(end, side, WALL_THICKNESS);
+                        if thick < 1.0 {
+                            assert_eq!(thick, 0.0, "{} road {number} at {end}", circuit.name);
+                            found.push(at(index).lerp(at(index + 1), share));
+                        }
+                    }
+                }
+                found
+            };
+            let laps = closing(0);
+            for fork in track.forks() {
+                let place = format!("{} road {}", circuit.name, fork.road);
+                let noses = closing(fork.road);
+                assert_eq!(noses.len(), 2, "{place}: {noses:?}");
+                for nose in noses {
+                    let gap = laps
+                        .iter()
+                        .map(|at| at.distance(nose))
+                        .fold(f32::MAX, f32::min);
+                    assert!(gap < 0.4, "{place}: its walls end {gap} m from the lap's");
+                }
+                let road = Road {
+                    track: &track,
+                    number: fork.road,
+                };
+                let half = road.line().half_width();
+                let asphalt = ribbon(road, -half, half, 0.0, 1.0, |_| Some(Color::WHITE));
+                let points = asphalt
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .and_then(|p| p.as_float3())
+                    .unwrap();
+                let mut seam = false;
+                for &[x, y, z] in points {
+                    let clear = track.clear_of_other_roads(
+                        fork.road,
+                        Vec2::new(x, z),
+                        y,
+                        |other| other == 0,
+                        |lap, near| lap.half_width_at(near.index),
+                    );
+                    assert!(clear > -0.2, "{place}: {clear} m on the lap at {x}, {z}");
+                    seam |= clear < 0.0;
+                }
+                assert!(seam, "{place} touches the lap");
+            }
+        }
+    }
+
+    #[test]
+    fn where_two_roads_meet_their_walls_close_and_their_asphalt_is_one() {
+        where_two_roads_meet_their_walls_close_and_their_asphalt_is_one_on(&crate::testing::DEMO);
+    }
+
     pub fn no_railing_stands_across_another_road_on(
         circuits: &'static crate::circuits::Circuits,
         name: &str,
@@ -2466,11 +3149,47 @@ pub mod tests {
                 let middle = span.from + span.length(lap) / 2.0;
                 let wall = wall_style(scenery, lap, middle, Side::Left);
                 match bridge.style {
-                    BridgeStyle::RedArches | BridgeStyle::Truss => {
+                    BridgeStyle::RedArches | BridgeStyle::Truss | BridgeStyle::Viaduct => {
                         assert_eq!(wall, Some(WallStyle::Concrete))
                     }
-                    BridgeStyle::Skyway => assert_eq!(wall, Some(WallStyle::Barrier)),
-                    BridgeStyle::Tube => assert_eq!(wall, None),
+                    // Of concrete, or a railing where one is asked for.
+                    BridgeStyle::Deck => {
+                        let railing = scenery.walls.iter().any(|run| {
+                            run.side == Side::Left
+                                && run.style == WallStyle::Railing
+                                && run.span.contains(middle, lap)
+                        });
+                        let style = match railing {
+                            true => WallStyle::Railing,
+                            false => WallStyle::Concrete,
+                        };
+                        assert_eq!(wall, Some(style), "{}", circuit.name);
+                    }
+                    BridgeStyle::Skyway | BridgeStyle::Basalt | BridgeStyle::Staging => {
+                        // Of marble, where the lap's walls are of it.
+                        let marble = (scenery.walls.iter())
+                            .any(|run| run.side == Side::Left && run.style == WallStyle::Marble);
+                        let style = match marble {
+                            true => WallStyle::Marble,
+                            false => WallStyle::Barrier,
+                        };
+                        assert_eq!(wall, Some(style), "{}", circuit.name);
+                    }
+                    // Laid over part of another bridge, which goes on with
+                    // its walls: only the ground under it is left alone.
+                    BridgeStyle::Aloft
+                        if scenery.bridges.iter().any(|other| {
+                            other.style != BridgeStyle::Aloft && other.span.contains(middle, lap)
+                        }) =>
+                    {
+                        assert!(wall.is_some(), "{}", circuit.name)
+                    }
+                    BridgeStyle::Tube
+                    | BridgeStyle::Water
+                    | BridgeStyle::Rampart
+                    | BridgeStyle::Aloft => {
+                        assert_eq!(wall, None)
+                    }
                     // A dam's crest: a low parapet over the lake, a barrier
                     // over the drop on the other side.
                     BridgeStyle::Dam => {
@@ -2576,6 +3295,8 @@ pub mod tests {
             branches: &[],
             narrows: &[],
             recharges: &[],
+            jumps: &[],
+            mud: &[],
             pads: Vec::leak(vec![pad]),
             tubes: &[],
             wall: demo.wall,

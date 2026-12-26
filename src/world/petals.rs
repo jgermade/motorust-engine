@@ -28,6 +28,21 @@ const PETAL_FALL: (f32, f32) = (0.7, 1.5);
 const PETAL_SWAY: (f32, f32) = (0.4, 1.6);
 const PETAL_DRIFT: Vec2 = Vec2::new(0.45, 0.2);
 const PETALS_SEEN: f32 = 170.0;
+/// Snowflakes fall in flurries, as one petal would, so that there are many
+/// times more of them for as little: how many flurries to a square metre, how
+/// many flakes in each and how far from its middle (m), and how many times
+/// as fast as a petal they fall.
+const FLURRIES: f32 = 1.0 / 110.0;
+const FLAKES: u32 = 16;
+const FLURRY_REACH: f32 = 4.5;
+const FLAKE_FALL: f32 = 2.2;
+/// How many times as fast as a petal falls embers rise.
+const EMBER_RISE: f32 = 2.6;
+/// And bubbles, through the water.
+const BUBBLE_RISE: f32 = 3.4;
+/// And how many times as fast rain does, a shower of so many drops to each.
+const RAIN_FALL: f32 = 24.0;
+const DROPS: u32 = 40;
 
 /// A petal in the air: the ground under where it falls, how high it falls
 /// from (m), how fast (m/s), where it starts (m into its fall), how far it
@@ -57,6 +72,10 @@ impl Petal {
     }
 
     fn rotation(&self, time: f32) -> Quat {
+        // (Rain comes down straight.)
+        if self.spin == Vec3::ZERO {
+            return Quat::IDENTITY;
+        }
         let turn = self.spin * time + Vec3::splat(self.start);
         Quat::from_euler(EulerRot::YXZ, turn.y, turn.x, turn.z)
     }
@@ -96,11 +115,29 @@ pub fn drift_petals(
 /// its own pace and sway (see [`Petal`]).
 fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> Vec<Petal> {
     let lap = track.lap_length();
+    let snow = petals.kind.in_flurries();
+    let quicker = match petals.kind {
+        PetalKind::Snow => FLAKE_FALL,
+        PetalKind::Embers => -EMBER_RISE,
+        PetalKind::Bubbles => -BUBBLE_RISE,
+        PetalKind::Rain => RAIN_FALL,
+        _ => 1.0,
+    };
+    // (A flurry, as wide as it is, hardly turns, and a shower not at all.)
+    let spin = match petals.kind {
+        PetalKind::Rain => 0.0,
+        _ if snow => 0.08,
+        _ => 1.0,
+    };
+    let (on_road, round) = match snow {
+        true => (FLURRIES, FLURRIES),
+        false => (PETALS_ON_ROAD, PETALS_ROUND),
+    };
     let (count, spot): (usize, Box<dyn Fn(f32, f32) -> Vec2>) = match petals.area {
         PetalArea::Road { span, reach } => {
             let length = span.length(lap);
             (
-                (length * 2.0 * reach * PETALS_ON_ROAD) as usize,
+                (length * 2.0 * reach * on_road) as usize,
                 Box::new(move |u: f32, v: f32| {
                     let index = track.index_at(span.from + u * length);
                     track.offset_point(index, (2.0 * v - 1.0) * reach)
@@ -108,7 +145,7 @@ fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> 
             )
         }
         PetalArea::Round { center, radius } => (
-            (std::f32::consts::PI * radius * radius * PETALS_ROUND) as usize,
+            (std::f32::consts::PI * radius * radius * round) as usize,
             Box::new(move |u: f32, v: f32| center + Vec2::from_angle(u * TAU) * radius * v.sqrt()),
         ),
     };
@@ -120,15 +157,16 @@ fn plan_petals(track: &Track, terrain: &Terrain, petals: &Petals, seed: u32) -> 
             Petal {
                 ground: Vec3::new(at.x, ground, at.y),
                 column: PETAL_FALL_FROM * (0.7 + 0.3 * random(2)),
-                fall: PETAL_FALL.0.lerp(PETAL_FALL.1, random(3)),
+                fall: quicker * PETAL_FALL.0.lerp(PETAL_FALL.1, random(3)),
                 start: random(4) * PETAL_FALL_FROM,
                 sway: PETAL_SWAY.0.lerp(PETAL_SWAY.1, random(5)),
                 sway_rate: 0.8 + 1.2 * random(6),
-                spin: Vec3::new(
-                    1.0 + 3.0 * random(7),
-                    0.5 + 2.0 * random(2),
-                    2.0 * random(5),
-                ),
+                spin: spin
+                    * Vec3::new(
+                        1.0 + 3.0 * random(7),
+                        0.5 + 2.0 * random(2),
+                        2.0 * random(5),
+                    ),
             }
         })
         .collect()
@@ -146,6 +184,11 @@ pub fn spawn_petals(
         let (mesh, color) = match area.kind {
             PetalKind::Maple => (maple_leaf_mesh(), Color::srgb(0.7, 0.22, 0.12)),
             PetalKind::Cherry => (cherry_petal_mesh(), Color::srgb(0.98, 0.93, 0.95)),
+            PetalKind::Snow => (flurry_mesh(1.0), Color::srgb(0.93, 0.96, 1.0)),
+            PetalKind::Ash => (flurry_mesh(1.1), Color::srgb(0.3, 0.28, 0.28)),
+            PetalKind::Rain => (shower_mesh(), Color::srgb(0.5, 0.55, 0.66)),
+            PetalKind::Embers => (flurry_mesh(0.6), Color::linear_rgb(5.0, 1.3, 0.2)),
+            PetalKind::Bubbles => (flurry_mesh(0.8), Color::srgb(0.66, 0.9, 0.95)),
             PetalKind::Gold => (cherry_petal_mesh(), Color::srgb(0.93, 0.72, 0.24)),
         };
         let mesh = assets.meshes.add(mesh);
@@ -201,6 +244,72 @@ fn maple_leaf_mesh() -> Mesh {
     builder.build()
 }
 
+impl PetalKind {
+    /// Whether each of its petals is a flurry of them.
+    fn in_flurries(self) -> bool {
+        matches!(
+            self,
+            PetalKind::Snow
+                | PetalKind::Ash
+                | PetalKind::Embers
+                | PetalKind::Bubbles
+                | PetalKind::Rain
+        )
+    }
+}
+
+/// A shower of rain (m): thin streaks, upright, as drops look at a glance.
+fn shower_mesh() -> Mesh {
+    const LONG: f32 = 0.7;
+    const WIDE: f32 = 0.006;
+    let mut builder = MeshBuilder::default();
+    for drop in 0..DROPS {
+        let random = |n: u32| random01(913 + drop * 8 + n);
+        let spread = Vec3::new(random(0), 1.3 * random(1), random(2)) * 2.0 - Vec3::splat(1.0);
+        let middle = spread * FLURRY_REACH;
+        let long = Vec3::Y * LONG * (0.6 + 0.6 * random(4));
+        let wide = Vec2::from_angle(TAU * random(3)) * WIDE;
+        let wide = Vec3::new(wide.x, 0.0, wide.y);
+        builder.quad(
+            [
+                (middle - wide, Vec2::ZERO),
+                (middle + wide, Vec2::ZERO),
+                (middle + wide + long, Vec2::ZERO),
+                (middle - wide + long, Vec2::ZERO),
+            ],
+            Vec3::Z,
+            Color::WHITE,
+        );
+    }
+    builder.build()
+}
+
+/// A flurry of snowflakes (m), `size` times as big: six-sided crumbs scattered round its middle,
+/// each facing its own way.
+fn flurry_mesh(size: f32) -> Mesh {
+    const RADIUS: f32 = 0.045;
+    let mut builder = MeshBuilder::default();
+    for flake in 0..FLAKES {
+        let random = |n: u32| random01(71 + flake * 8 + n);
+        let spread = Vec3::new(random(0), 0.6 * random(1), random(2)) * 2.0 - Vec3::splat(1.0);
+        let middle = spread * FLURRY_REACH;
+        let turn = Quat::from_rotation_y(TAU * random(3)) * Quat::from_rotation_x(random(4));
+        let size = size * RADIUS * (0.7 + 0.8 * random(5));
+        let corner = |k: usize| {
+            let at = Vec2::from_angle(k as f32 * TAU / 6.0) * size;
+            (middle + turn * at.extend(0.0), Vec2::ZERO)
+        };
+        for k in 1..5 {
+            builder.triangle(
+                [corner(0), corner(k), corner(k + 1)],
+                turn * Vec3::Z,
+                Color::WHITE,
+            );
+        }
+    }
+    builder.build()
+}
+
 /// A cherry petal (m), flat, facing +Z: rounded, notched at its tip.
 fn cherry_petal_mesh() -> Mesh {
     const SIZE: f32 = 0.11;
@@ -234,6 +343,7 @@ fn cherry_petal_mesh() -> Mesh {
 #[cfg(any(test, feature = "testing"))]
 pub mod tests {
     use super::*;
+    use crate::world::scenery::Span;
 
     #[test]
     fn a_petal_falls_from_the_top_of_its_column_to_the_ground_swaying() {
@@ -289,7 +399,18 @@ pub mod tests {
                             // can be a little past its ends).
                             let around =
                                 crate::world::scenery::span(span.from - reach, span.to + reach);
-                            assert!(around.contains(track.along(&nearest), lap));
+                            // (And where another road crosses over the
+                            // stretch, by the stretch itself.)
+                            let beside = |i: usize| {
+                                around.contains(i as f32 * track.step_length(), lap)
+                                    && track.surface_point(i, 0.0).xz().distance(at) <= reach + 2.0
+                            };
+                            assert!(
+                                around.contains(track.along(&nearest), lap)
+                                    || (0..track.sample_count()).any(beside),
+                                "{}: {at}",
+                                circuit.name
+                            );
                         }
                         PetalArea::Round { center, radius } => {
                             assert!(at.distance(center) <= radius + 1e-3);
@@ -301,6 +422,43 @@ pub mod tests {
         // Red maple leaves and white cherry petals, somewhere.
         for kind in [PetalKind::Maple, PetalKind::Cherry] {
             assert!(kinds.contains(&kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn embers_go_up_from_the_ground_and_ash_comes_down_slower_than_snow() {
+        let circuit = crate::testing::demo_circuit();
+        let track = Track::new(&circuit.layout);
+        let terrain = Terrain::new(&track, &circuit.scenery);
+        let planned = |kind| {
+            let area = PetalArea::Road {
+                span: Span {
+                    from: 0.0,
+                    to: 200.0,
+                },
+                reach: 20.0,
+            };
+            plan_petals(&track, &terrain, &Petals { area, kind }, 1)
+        };
+        let (snow, ash, embers, bubbles) = (
+            planned(PetalKind::Snow),
+            planned(PetalKind::Ash),
+            planned(PetalKind::Embers),
+            planned(PetalKind::Bubbles),
+        );
+        assert!(!ash.is_empty() && ash.len() == snow.len());
+        assert!(
+            ash.iter()
+                .zip(&snow)
+                .all(|(ash, snow)| 0.0 < ash.fall && ash.fall < snow.fall)
+        );
+        for ember in embers.iter().chain(&bubbles) {
+            assert!(ember.fall < 0.0);
+            // Within its column, whichever way it goes.
+            for time in [0.0, 3.0, 50.0] {
+                let over = ember.position(time).y - ember.ground.y;
+                assert!((0.0..=ember.column).contains(&over), "{over}");
+            }
         }
     }
 }

@@ -20,6 +20,7 @@ use super::detail::fading_out;
 use super::foliage::ALPHA_CUTOFF;
 use super::quads::MeshBuilder;
 use super::road::paved_edge;
+use super::scenery::{Paving, Scenery};
 use super::terrain::{Ground, Terrain};
 use super::textures::WorldTextures;
 use crate::geometry::random01;
@@ -70,6 +71,14 @@ const EDGE_OVER_ROAD: f32 = 0.3;
 const EDGE_ON_GRASS: f32 = 0.5;
 const EDGE_TILE: f32 = 3.2;
 const EDGE_LIFT: f32 = 0.008;
+
+/// Whether a circuit has tufts and a ragged edge of grass by its roads: not
+/// drawn as voxels, its grass being the blocks', banded as an arcade
+/// racer's; nor on a dirt track, beaten earth from wall to wall, where they
+/// would lie over it.
+pub fn grow_beside(scenery: &Scenery) -> bool {
+    scenery.look.voxel_size().is_none() && !matches!(scenery.paving, Paving::Dirt(_))
+}
 
 /// The tufts of a circuit, a mesh and its material for each stretch of
 /// each road that has any, given what each road's shoulders are and where
@@ -363,6 +372,18 @@ pub mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn none_grow_over_a_dirt_track() {
+        let dirt = crate::testing::ramparts(&[]);
+        assert!(matches!(dirt.paving, Paving::Dirt(_)));
+        assert!(!grow_beside(&dirt));
+        let paved = Scenery {
+            paving: Paving::default(),
+            ..dirt
+        };
+        assert!(grow_beside(&paved));
     }
 
     #[test]

@@ -7,6 +7,7 @@ pub mod reload;
 use bevy::prelude::*;
 use serde::Deserialize;
 
+use crate::bike::Machines;
 use crate::content;
 use crate::locale::Language;
 use crate::track::Layout;
@@ -47,6 +48,13 @@ pub struct Circuit {
     /// [`crate::bike::BikeTuning::hover`]).
     #[serde(default)]
     pub hover: bool,
+    /// Whether it is a motocross track, ridden on motocross bikes: each of
+    /// the roster is then the one of its made for it, if it has one (see
+    /// [`crate::bike::Entry::design_on`]), slower and turning tighter, and
+    /// flying further off a jump (see
+    /// [`crate::bike::BikeTuning::motocross`]). Its bikes do not hover too.
+    #[serde(default)]
+    pub motocross: bool,
     pub layout: Layout,
     pub scenery: Scenery,
 }
@@ -89,6 +97,15 @@ pub struct Song {
 }
 
 impl Circuit {
+    /// What its bikes are.
+    pub fn machines(&self) -> Machines {
+        match (self.hover, self.motocross) {
+            (true, _) => Machines::Hover,
+            (_, true) => Machines::Motocross,
+            _ => Machines::Road,
+        }
+    }
+
     pub fn name(&self, lang: Language) -> &'static str {
         match lang {
             Language::Spanish => self.name,
@@ -228,6 +245,11 @@ impl Circuits {
                 let edited = edited.filter(|edited| edited.index == index);
                 let text = edited.and_then(|edited| edited.text).unwrap_or(text);
                 let mut circuit: Circuit = data::parse(path, text)?;
+                if circuit.hover && circuit.motocross {
+                    return Err(format!(
+                        "{path}: its bikes hover or are motocross ones, not both"
+                    ));
+                }
                 circuit.scenery.sculpt = match edited.and_then(|edited| edited.sculpt) {
                     Some(sculpt) => Some(sculpt),
                     None => sculpt_of(path)?,
@@ -246,6 +268,16 @@ impl Circuits {
     /// The one at `index`, for as long as the game runs.
     pub fn at(&self, index: usize) -> &'static Circuit {
         &self.0[index]
+    }
+
+    /// The one called `name`, wherever it is in the menu: for the tests of
+    /// what a circuit is known for.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn named(&self, name: &str) -> &'static Circuit {
+        self.0
+            .iter()
+            .find(|circuit| circuit.name == name)
+            .unwrap_or_else(|| panic!("{name} is a circuit"))
     }
 }
 
@@ -274,21 +306,33 @@ pub mod tests {
 
     pub fn circuits_have_checkpoints_on(circuits: &'static crate::circuits::Circuits) {
         assert_eq!(circuits[0].checkpoints(), vec![780.0]);
-        assert_eq!(circuits[1].checkpoints(), vec![960.0, 1980.0, 2980.0]);
-        assert_eq!(circuits[2].checkpoints(), vec![700.0, 1560.0]);
         assert_eq!(
-            circuits[3].checkpoints(),
+            circuits.named("Turbo Bay").checkpoints(),
+            vec![960.0, 1980.0, 2980.0]
+        );
+        assert_eq!(
+            circuits.named("Loop Island").checkpoints(),
+            vec![700.0, 1560.0]
+        );
+        assert_eq!(
+            circuits.named("Mina Dorada").checkpoints(),
             vec![1200.0, 2640.0, 3540.0, 4440.0, 5250.0]
         );
         assert_eq!(
-            circuits[4].checkpoints(),
+            circuits.named("Ghost Island").checkpoints(),
             vec![1000.0, 2200.0, 3150.0, 4230.0, 5100.0]
         );
-        assert_eq!(circuits[5].checkpoints(), vec![1090.0, 2240.0, 3450.0]);
         assert_eq!(
-            circuits[6].checkpoints(),
+            circuits.named("Space Station").checkpoints(),
+            vec![1090.0, 2240.0, 3450.0]
+        );
+        assert_eq!(
+            circuits.named("Fellowship Road").checkpoints(),
             vec![868.0, 1905.1, 2955.1, 3585.1, 4565.1]
         );
-        assert_eq!(circuits[7].checkpoints(), vec![635.0, 1381.0, 2303.0]);
+        assert_eq!(
+            circuits.named("Juguetería").checkpoints(),
+            vec![635.0, 1381.0, 2303.0]
+        );
     }
 }

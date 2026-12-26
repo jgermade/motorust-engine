@@ -51,10 +51,19 @@ pub struct Layout {
     /// of (see [`Tube`]): none if left out.
     #[serde(deserialize_with = "crate::circuits::data::leak", default)]
     pub tubes: &'static [Tube],
+    /// Jumps on the lap, of earth built up over the road (see [`Jump`]):
+    /// none if left out.
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub jumps: &'static [Jump],
+    /// Stretches of a motocross track that are mud, from and to so many
+    /// metres along the lap (see [`Dust::Mud`]): none if left out.
+    #[serde(deserialize_with = "crate::circuits::data::leak", default)]
+    pub mud: &'static [(f32, f32)],
     /// How far the walls stand from the centre line where nothing closes
     /// them in (m): [`WALL_DISTANCE`] on most tracks, less on a narrow one,
     /// whose asphalt is as much narrower (half a metre short of them, as
-    /// where they close in, see [`Narrowing`]).
+    /// where they close in, see [`Narrowing`]), and more on one for faster
+    /// bikes, whose asphalt, and that of the ways off it, is as much wider.
     pub wall: f32,
 }
 
@@ -122,6 +131,88 @@ pub struct Recharge {
     pub to: f32,
 }
 
+/// A jump of a motocross track: a mound of earth built up over the road, all
+/// across it, over the height [`Layout::elevation`] gives it. From `along`
+/// metres from the finish line it climbs for `up` metres to `height`, ever
+/// steeper, so that the bikes leave it at its lip; runs level for `top`
+/// metres (a table; none, a peak); and comes down over `down` metres,
+/// steepest just past the top, for them to land on. With a `count`, that
+/// many alike one after the other, one every `every` metres from the start
+/// of one to the start of the next: a double, a triple, whoops.
+///
+/// With a `ledge`, its way down is a brow, ever steeper, that ends in the air
+/// that much over the ground (m): the road falls away there.
+///
+/// The ground beside the road does not climb with it: the mound has flanks
+/// down to it (see `crate::world::road`).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jump {
+    pub along: f32,
+    pub height: f32,
+    pub up: f32,
+    #[serde(default)]
+    pub top: f32,
+    pub down: f32,
+    #[serde(default = "single")]
+    pub count: usize,
+    #[serde(default)]
+    pub every: f32,
+    #[serde(default)]
+    pub ledge: f32,
+}
+
+/// A [`Jump`]'s `count` where a circuit's file leaves it out.
+fn single() -> usize {
+    1
+}
+
+/// How much steeper a jump's ramps are at the top than on average: how high
+/// they are goes as the share of the way up them to this power.
+const RAMP_CURVE: f32 = 1.35;
+
+impl Jump {
+    /// How long one of it is (m).
+    pub fn length(&self) -> f32 {
+        self.up + self.top + self.down
+    }
+
+    /// How steep it is at its lip, the steepest it is going up, and just
+    /// past its top, going down, or at its ledge (rise over run, both
+    /// positive).
+    pub fn steepest(&self) -> (f32, f32) {
+        let at = |rise: f32, run: f32| RAMP_CURVE * rise / run.max(1e-3);
+        (
+            at(self.height, self.up),
+            at(self.height - self.ledge, self.down),
+        )
+    }
+
+    /// How high it stands over the road `along` metres from the finish line
+    /// of a lap `lap` metres long (m): nought off it.
+    pub fn height_at(&self, along: f32, lap: f32) -> f32 {
+        (0..self.count)
+            .map(|k| {
+                let into = (along - self.along - k as f32 * self.every).rem_euclid(lap);
+                if into < self.up {
+                    return self.height * (into / self.up).powf(RAMP_CURVE);
+                }
+                let left = self.length() - into;
+                if into <= self.up + self.top {
+                    self.height
+                } else if left <= 0.0 {
+                    0.0
+                } else if self.ledge > 0.0 {
+                    let fallen = (1.0 - left / self.down).powf(RAMP_CURVE);
+                    self.height - (self.height - self.ledge) * fallen
+                } else {
+                    self.height * (left / self.down).powf(RAMP_CURVE)
+                }
+            })
+            .fold(0.0, f32::max)
+    }
+}
+
 /// How long and how wide a speed pad is (m).
 pub const PAD_LENGTH: f32 = 10.0;
 pub const PAD_WIDTH: f32 = 4.0;
@@ -139,6 +230,10 @@ const TUBE_SEAM: f32 = 1.15;
 /// counts as it is looked for beside it (m): beyond its own stretch, the lap
 /// may come back past it (over it, under it).
 const LAP_AROUND: f32 = 220.0;
+
+/// How near another road is looked for where two meet (m): further than the
+/// walls of the widest and the ways off it are, before they are apart.
+const OTHER_ROAD_REACH: f32 = 60.0;
 
 /// How far before a narrow stretch the walls start closing in, and after it
 /// they have opened out again (m), unless it says otherwise
@@ -254,6 +349,19 @@ fn one() -> f32 {
     1.0
 }
 
+/// How much of the earth `along` metres along a lap of `lap` is mud (0 to
+/// 1), with these stretches of it (see [`Layout::mud`]).
+fn mud_share(stretches: &[(f32, f32)], along: f32, lap: f32) -> f32 {
+    stretches
+        .iter()
+        .map(|&(from, to)| {
+            let length = (to - from).rem_euclid(lap);
+            let into = (along - from + MUD_EASE / 2.0).rem_euclid(lap);
+            smoothstep(0.0, MUD_EASE, into) * smoothstep(0.0, MUD_EASE, length + MUD_EASE - into)
+        })
+        .fold(0.0, f32::max)
+}
+
 /// Altura de la línea de meta sobre el nivel del mar: el resto del perfil va
 /// por encima, así ni el lado bajo de los peraltes toca el agua.
 pub const BASE_ELEVATION: f32 = 2.0;
@@ -290,6 +398,13 @@ const GRID_LANES: [f32; 3] = [4.5, 0.0, -4.5];
 
 /// Half the width of the asphalt of a road off the lap (m).
 const SIDE_HALF_WIDTH: f32 = 5.0;
+
+/// How many times as wide as most a track is whose walls stand `wall`
+/// metres from its middle: 1 at least (a narrow one's asphalt is as wide as
+/// fits between its walls).
+fn wideness(wall: f32) -> f32 {
+    (wall / WALL_DISTANCE).max(1.0)
+}
 /// While a road off the lap shares the road between the lap's walls, it
 /// lies on the lap's surface, with its height and its banking. From twice
 /// as far from the lap's centre line as the lap's walls, where their walls
@@ -339,6 +454,12 @@ pub enum Surface {
     /// as firm as the road, so it neither slows the bike down nor throws
     /// anything up.
     Paved,
+    /// The beaten earth of a motocross track's road: as firm as asphalt to
+    /// its bikes, whose wheels raise its dust.
+    Trail(Dust),
+    /// Water, from wall to wall, for bikes that hover: it holds them as the
+    /// road does, and they raise spray off it.
+    Water,
 }
 
 impl Surface {
@@ -350,7 +471,7 @@ impl Surface {
 }
 
 /// What the dirt beside a road is, which gives its dust its colour.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize)]
 pub enum Dust {
     /// Pale sand of a beach, or limestone grit.
     Sand,
@@ -360,7 +481,21 @@ pub enum Dust {
     Desert,
     /// Black slate gravel.
     Slate,
+    /// Snow, packed down to blue ice where it is ridden.
+    Snow,
+    /// Wet, dark mud, standing in puddles: it holds a bike's wheels less
+    /// than dry earth, slows it down a little, and flies off them in clods.
+    Mud,
 }
+
+/// How much less mud grips across than the earth beside it, and how much
+/// less of its top speed a bike reaches through it: enough to be felt, never
+/// a stretch to crawl along.
+const MUD_GRIP: f32 = 0.86;
+pub const MUD_TOP_SPEED: f32 = 0.95;
+/// Over how many metres dry earth turns into mud, half of them either side
+/// of where the mud is said to begin.
+const MUD_EASE: f32 = 24.0;
 
 /// Datos estáticos del circuito.
 #[derive(Resource)]
@@ -384,6 +519,9 @@ pub struct Track {
     /// How much harder than usual each point of the lap grips across (see
     /// [`Banking::grip`]). Empty: as usual all round.
     grip: Vec<f32>,
+    /// How much of the earth is mud at each point of the centre line (see
+    /// [`Layout::mud`]): empty if none of it is.
+    mud: Vec<f32>,
     /// Whether each point of the lap's centre line is set level (its
     /// banking's factor nought). Empty: none is.
     level: Vec<bool>,
@@ -411,6 +549,13 @@ pub struct Track {
     /// centre line: one over the radius it curls with (1/m), nought where
     /// it lies as a road (see [`Tube`]). Empty: nowhere.
     roll: Vec<f32>,
+    /// How high the jumps stand over the road at each point of the centre
+    /// line (m, see [`Jump`]), in its [`Self::elevation`] already. Empty:
+    /// none.
+    jumps: Vec<f32>,
+    /// What the road itself is made of, off its shoulders: asphalt, or a
+    /// motocross track's earth (see [`Self::set_road_surface`]).
+    road_surface: Surface,
     /// The speed pads on the lap (see [`SpeedPad`]).
     pads: Vec<SpeedPad>,
     /// The stretches of the lap that fill the nitro (see [`Recharge`]).
@@ -422,6 +567,9 @@ pub struct Track {
     /// from 0 where it lies on the lap's to 1 once it is apart. Empty on
     /// the lap.
     apart: Vec<f32>,
+    /// Whether another road meets it at each point (see
+    /// [`Self::meets_another`]). Empty: nowhere.
+    meets: Vec<bool>,
     /// The roads off the lap: for each branch, the road to its loop and the
     /// road back. Numbered from 1 in [`Nearest::road`]; the lap is 0.
     side_roads: Vec<Track>,
@@ -731,7 +879,7 @@ impl Track {
             .collect()
     }
 
-    /// The grids of the lap and of the roads off it, once they are all laid.
+    /// The grids of the lap and of the roads off it, and where they meet, once they are all laid.
     fn make_grids(&mut self) {
         let n = self.centerline.len();
         self.grid = SegmentGrid::new(self.segment_count(), |index| {
@@ -739,7 +887,19 @@ impl Track {
         });
         for road in &mut self.side_roads {
             road.make_grids();
+            road.meets = road.apart.iter().map(|&apart| apart < 1.0).collect();
         }
+        if self.side_roads.is_empty() {
+            return;
+        }
+        let meeting: Vec<Vec2> = (self.side_roads.iter())
+            .flat_map(|road| road.centerline.iter().zip(&road.meets))
+            .filter_map(|(&point, &meets)| meets.then_some(point))
+            .collect();
+        let near = OTHER_ROAD_REACH * OTHER_ROAD_REACH;
+        self.meets = (self.centerline.iter())
+            .map(|here| (meeting.iter()).any(|point| point.distance_squared(*here) < near))
+            .collect();
     }
 
     /// The lap of a layout, without its branches.
@@ -751,8 +911,10 @@ impl Track {
             lift: Vec::new(),
             raised: Vec::new(),
             grip: Vec::new(),
+            mud: Vec::new(),
             level: Vec::new(),
-            half_width: (TRACK_WIDTH / 2.0).min(layout.wall - NARROW_MARGIN),
+            half_width: (TRACK_WIDTH / 2.0 * wideness(layout.wall))
+                .min(layout.wall - NARROW_MARGIN),
             step: 0.0,
             edges: Vec::new(),
             shoulders: Vec::new(),
@@ -760,10 +922,13 @@ impl Track {
             walls: Vec::new(),
             wall: layout.wall,
             roll: Vec::new(),
+            jumps: Vec::new(),
+            road_surface: Surface::Asphalt,
             pads: Vec::new(),
             recharges: Vec::new(),
             lap_along: Vec::new(),
             apart: Vec::new(),
+            meets: Vec::new(),
             side_roads: Vec::new(),
             loops: Vec::new(),
             boosters: Vec::new(),
@@ -777,6 +942,20 @@ impl Track {
         track.elevation = (0..n)
             .map(|i| BASE_ELEVATION + profile_height(layout.elevation, lap, i as f32 * step))
             .collect();
+        if !layout.jumps.is_empty() {
+            track.jumps = (0..n)
+                .map(|i| {
+                    layout
+                        .jumps
+                        .iter()
+                        .map(|jump| jump.height_at(i as f32 * step, lap))
+                        .fold(0.0, f32::max)
+                })
+                .collect();
+            for (elevation, jump) in track.elevation.iter_mut().zip(&track.jumps) {
+                *elevation += jump;
+            }
+        }
         let factor = |j: usize| {
             let along = (j % n) as f32 * step;
             layout
@@ -827,7 +1006,8 @@ impl Track {
                 .collect();
         }
         // On a lap that banks raised anywhere (a toy track's banked curves,
-        // on supports), the bank comes to its most softly instead of
+        // on supports) or more steeply than a road may (an anti-gravity
+        // circuit's bends, a motocross track's berms), the bank comes to its most softly instead of
         // stopping dead at it, and is eased over as many points again, all
         // round (or where its kinds of banking meet it would jump): else its
         // outside rises and falls in kinks, felt as bumps off the middle of
@@ -848,10 +1028,16 @@ impl Track {
                 .find(|banking| (banking.from..banking.to).contains(&along))
                 .map_or(1.0, |banking| banking.grip)
         };
-        if (0..n).any(|i| grip(i) != 1.0) {
-            track.grip = (0..n).map(grip).collect();
+        if !layout.mud.is_empty() {
+            track.mud = (0..n)
+                .map(|i| mud_share(layout.mud, i as f32 * step, lap))
+                .collect();
         }
-        if (0..n).any(raised_at) {
+        let held = |i: usize| grip(i) * 1.0.lerp(MUD_GRIP, track.mud_at(0, i));
+        if (0..n).any(|i| held(i) != 1.0) {
+            track.grip = (0..n).map(held).collect();
+        }
+        if (0..n).any(|i| raised_at(i) || steep(i) > 1.0) {
             // (Where it grips harder, it may bank as much more steeply.)
             let soft: Vec<f32> = (0..n)
                 .map(|i| {
@@ -859,7 +1045,7 @@ impl Track {
                     let count = window.clone().count() as f32;
                     let curvature =
                         window.map(|j| track.curvature(j) * factor(j)).sum::<f32>() / count;
-                    let most = MAX_BANK * grip(i);
+                    let most = MAX_BANK * grip(i).max(steep(i));
                     most * (curvature * BANK_PER_CURVATURE / most).tanh()
                 })
                 .collect();
@@ -1033,8 +1219,12 @@ impl Track {
             lift: Vec::new(),
             raised: Vec::new(),
             grip: Vec::new(),
+            mud: Vec::new(),
             level: Vec::new(),
-            half_width: SIDE_HALF_WIDTH,
+            half_width: match toward {
+                Some(_) => SIDE_HALF_WIDTH,
+                None => SIDE_HALF_WIDTH * wideness(self.wall),
+            },
             step,
             edges: Vec::new(),
             shoulders: Vec::new(),
@@ -1042,10 +1232,13 @@ impl Track {
             walls: Vec::new(),
             wall: self.wall,
             roll: Vec::new(),
+            jumps: Vec::new(),
+            road_surface: Surface::Asphalt,
             pads: Vec::new(),
             recharges: Vec::new(),
             lap_along: Vec::new(),
             apart: Vec::new(),
+            meets: Vec::new(),
             side_roads: Vec::new(),
             loops: Vec::new(),
             boosters: Vec::new(),
@@ -1129,7 +1322,8 @@ impl Track {
                         let (next, t) = ((k + 1) % laps, along.fract());
                         let elevation = self.elevation[k].lerp(self.elevation[next], t);
                         let bank = self.bank[k].lerp(self.bank[next], t);
-                        let lateral = on_lap[i].lateral.clamp(-WALL_DISTANCE, WALL_DISTANCE);
+                        let most = self.wall.max(WALL_DISTANCE);
+                        let lateral = on_lap[i].lateral.clamp(-most, most);
                         let beside = elevation - lateral * bank.tan();
                         let counted = counts_as(i as f32 * step) / self.step;
                         let k = counted.floor() as usize % laps;
@@ -1175,7 +1369,10 @@ impl Track {
         road.walls = (0..n)
             .map(|i| match toward {
                 Some(_) => LOOP_WALL.lerp(self.wall, smoothstep(10.0, FUNNEL, from_loop(i))),
-                None => self.wall.lerp(FORK_WALL.min(self.wall), apart[i]),
+                None => {
+                    let apart_from_it = (FORK_WALL * wideness(self.wall)).min(self.wall);
+                    self.wall.lerp(apart_from_it, apart[i])
+                }
             })
             .collect();
         road.apart = apart;
@@ -1241,19 +1438,44 @@ impl Track {
             return nearest;
         }
         let reach = nearest.distance + LEVEL_SPREAD;
-        let level = if self.searches_grid(point) {
-            self.nearest_in_grid(point, reach, |here| {
-                on_level_with(self.height_on_road(here), height)
-            })
-        } else {
-            (0..self.sample_count())
-                .map(|index| self.project(index, point))
-                .filter(|here| on_level_with(self.height_on_road(here), height))
-                .min_by(|a, b| a.distance.total_cmp(&b.distance))
+        let meant = |level: &dyn Fn(f32) -> bool| {
+            let found = if self.searches_grid(point) {
+                self.nearest_in_grid(point, reach, |here| level(self.height_on_road(here)))
+            } else {
+                (0..self.sample_count())
+                    .map(|index| self.project(index, point))
+                    .filter(|here| level(self.height_on_road(here)))
+                    .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            };
+            found.filter(|here| here.distance <= reach && !self.same_stretch(here, &nearest))
         };
-        level
-            .filter(|level| level.distance <= reach)
-            .unwrap_or(nearest)
+        level_meant(
+            self.height_on_road(&nearest),
+            height,
+            meant,
+            |here| here.distance <= self.wall,
+            |a, b| self.same_stretch(a, b),
+        )
+        .unwrap_or(nearest)
+    }
+
+    /// Whether two points of the roads are a little way from each other
+    /// along the same one. Then the one at a bike's height is not another
+    /// stretch that it is on: it flies high off a jump, and the road it left
+    /// is as high as it is, behind it.
+    fn same_stretch(&self, a: &Nearest, b: &Nearest) -> bool {
+        a.road == b.road && self.road(a.road).near_along(a.index, b.index)
+    }
+
+    /// Whether two of this road's points are within [`STRETCH`] of each
+    /// other along it.
+    fn near_along(&self, a: usize, b: usize) -> bool {
+        let apart = a.abs_diff(b);
+        let apart = match self.closed {
+            true => apart.min(self.sample_count() - apart),
+            false => apart,
+        };
+        apart as f32 * self.step_length() <= STRETCH
     }
 
     /// Like [`Self::project_on_lap`], going through every segment.
@@ -1429,6 +1651,49 @@ impl Track {
             })
     }
 
+    /// How far `point`, at `height`, is outside every road on its level but
+    /// number `road` (m, negative inside it), `within` saying how far from
+    /// its centre line each reaches there: `f32::INFINITY` well clear of
+    /// them all. `only` says which roads count.
+    pub fn clear_of_other_roads(
+        &self,
+        road: usize,
+        point: Vec2,
+        height: f32,
+        only: impl Fn(usize) -> bool,
+        within: impl Fn(&Track, &Nearest) -> f32,
+    ) -> f32 {
+        (0..=self.side_roads.len())
+            .filter(|&other| other != road && only(other))
+            .filter_map(|other| {
+                let line = self.road(other);
+                let level = |here: &Nearest| on_level_with(line.height_on_road(here), height);
+                let nearest = match line.searches_grid(point) {
+                    true => line.nearest_in_grid(point, OTHER_ROAD_REACH, level),
+                    false => line.search(point, Some(height), other).1,
+                }?;
+                Some(nearest.distance - within(line, &nearest))
+            })
+            .fold(f32::INFINITY, f32::min)
+    }
+
+    /// Whether another road meets road number `road` at point `index`: from
+    /// where a way off the lap leaves it to where it is quite apart from it.
+    pub fn meets_another(&self, road: usize, index: usize) -> bool {
+        let road = self.road(road);
+        road.meets
+            .get(road.wrap(index as isize))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// The point of the lap nearest `point` on its level at `height`, if
+    /// `point` is on the lap's asphalt, whichever road's line is nearer.
+    pub fn on_the_lap_at(&self, point: Vec2, height: f32) -> Option<Nearest> {
+        let (_, level) = self.search(point, Some(height), 0);
+        level.filter(|nearest| nearest.distance < self.half_width_at(nearest.index))
+    }
+
     /// Whether some road (the lap or a way off it) passes under `point`, a
     /// storey and more lower than `height`, within a few metres past its
     /// walls: where a pillar down from a deck over it would stand on it.
@@ -1471,6 +1736,15 @@ impl Track {
         self.grip[self.wrap(index as isize)]
     }
 
+    /// How much of the earth is mud at point `index` of road `road`'s centre
+    /// line (0 dry to 1, see [`Layout::mud`]): the lap's, dry off it.
+    pub fn mud_at(&self, road: usize, index: usize) -> f32 {
+        if road != 0 || self.mud.is_empty() {
+            return 0.0;
+        }
+        self.mud[index % self.mud.len()]
+    }
+
     /// How much harder than usual the road grips across beside a point
     /// already found (see [`Banking::grip`]): the lap's, as usual off it.
     pub fn grip_beside(&self, nearest: &Nearest) -> f32 {
@@ -1484,11 +1758,63 @@ impl Track {
         self.grip[i].lerp(self.grip[j], nearest.t)
     }
 
+    /// How the road bends there (1/m, positive to the left), whichever of
+    /// them it is: over some 40 m of it, the next more than the last.
+    pub fn bend_beside(&self, nearest: &Nearest) -> f32 {
+        self.road(nearest.road).bend_at(nearest.index)
+    }
+
+    /// The same at point `index` of its own centre line.
+    pub fn bend_at(&self, index: usize) -> f32 {
+        const BEHIND: isize = 6;
+        const AHEAD: isize = 14;
+        let index = index as isize;
+        (index - BEHIND..=index + AHEAD)
+            .map(|i| self.curvature(self.wrap(i)))
+            .sum::<f32>()
+            / (BEHIND + AHEAD + 1) as f32
+    }
+
     pub fn lift(&self, index: usize) -> f32 {
         self.lift
             .get(self.wrap(index as isize))
             .copied()
             .unwrap_or(0.0)
+    }
+
+    /// How high a jump stands over the lap at point `index` of its centre
+    /// line (m, see [`Jump`]): nought where there is none, and on the roads
+    /// off the lap.
+    pub fn jump_at(&self, index: usize) -> f32 {
+        self.jumps
+            .get(self.wrap(index as isize))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// The same, beside a point already found.
+    pub fn jump_beside(&self, nearest: &Nearest) -> f32 {
+        let road = self.road(nearest.road);
+        road.jump_at(nearest.index)
+            .lerp(road.jump_at(nearest.index + 1), nearest.t)
+    }
+
+    /// The heights of the centre line as [`Self::elevations`], without its
+    /// jumps: those the ground beside it follows.
+    pub fn ground_elevations(&self) -> impl Iterator<Item = f32> + '_ {
+        self.elevation
+            .iter()
+            .enumerate()
+            .map(|(index, height)| height - self.jump_at(index))
+    }
+
+    /// Says what the road itself is made of: `surface` on the lap and on the
+    /// roads off it, instead of asphalt.
+    pub fn set_road_surface(&mut self, surface: Surface) {
+        self.road_surface = surface;
+        for road in &mut self.side_roads {
+            road.road_surface = surface;
+        }
     }
 
     /// The height of the road beside a point already found as it would lie
@@ -1581,7 +1907,7 @@ impl Track {
         (index - reach..=index + reach)
             .map(|i| road.wrap(i))
             .flat_map(|i| road.edges.get(i).copied().unwrap_or([road.wall_at(i); 2]))
-            .fold(WALL_DISTANCE, f32::min)
+            .fold(self.wall.max(WALL_DISTANCE), f32::min)
     }
 
     pub fn sample_count(&self) -> usize {
@@ -1698,12 +2024,7 @@ impl Track {
         };
         let nearest = closest(&|_| true, f32::INFINITY).unwrap_or(0);
         let reach = self.centerline[nearest].distance(point) + LEVEL_SPREAD;
-        height
-            .and_then(|height| {
-                closest(&|index| on_level_with(self.elevation[index], height), reach)
-            })
-            .filter(|&index| self.centerline[index].distance(point) <= reach)
-            .unwrap_or(nearest)
+        self.index_meant(point, height, nearest, |level| closest(level, reach))
     }
 
     /// Like [`Self::nearest_index_on`], going through every point.
@@ -1719,11 +2040,37 @@ impl Track {
             best.map(|(_, index)| index)
         };
         let nearest = closest(&|_| true).unwrap_or(0);
+        self.index_meant(point, height, nearest, closest)
+    }
+
+    /// Of this road's points, the one under something at `height` over
+    /// `point`: `nearest`, or the `closest` of those on its level (or, if
+    /// that one is far overhead, of those under it), if near enough to count
+    /// and of another stretch.
+    fn index_meant(
+        &self,
+        point: Vec2,
+        height: Option<f32>,
+        nearest: usize,
+        closest: impl Fn(&dyn Fn(usize) -> bool) -> Option<usize>,
+    ) -> usize {
+        let Some(height) = height else {
+            return nearest;
+        };
         let reach = self.centerline[nearest].distance(point) + LEVEL_SPREAD;
-        height
-            .and_then(|height| closest(&|index| on_level_with(self.elevation[index], height)))
-            .filter(|&index| self.centerline[index].distance(point) <= reach)
-            .unwrap_or(nearest)
+        let meant = |level: &dyn Fn(f32) -> bool| {
+            closest(&|index| level(self.elevation[index]))
+                .filter(|&index| self.centerline[index].distance(point) <= reach)
+                .filter(|&index| !self.near_along(index, nearest))
+        };
+        level_meant(
+            self.elevation[nearest],
+            height,
+            meant,
+            |&index| self.centerline[index].distance(point) <= self.wall + self.step,
+            |&a, &b| self.near_along(a, b),
+        )
+        .unwrap_or(nearest)
     }
 
     /// El punto de la línea central (no solo de sus vértices) más cercano,
@@ -1732,6 +2079,27 @@ impl Track {
     /// either stretch. For something on the track, see [`Self::nearest_at`].
     pub fn nearest(&self, point: Vec2) -> Nearest {
         self.nearest_on(point, None)
+    }
+
+    /// Like [`Self::nearest`], of the places `keep` keeps alone, if any.
+    pub fn nearest_of(&self, point: Vec2, keep: impl Fn(&Nearest) -> bool) -> Option<Nearest> {
+        (0..=self.side_roads.len()).fold(None, |best: Option<Nearest>, number| {
+            let road = self.road(number);
+            let on = |here: &Nearest| Nearest {
+                road: number,
+                ..*here
+            };
+            let here = if road.searches_grid(point) {
+                let reach = best.map_or(f32::INFINITY, |best| best.distance);
+                road.nearest_in_grid(point, reach, |here| keep(&on(here)))
+            } else {
+                (0..road.segment_count())
+                    .map(|index| road.project(index, point))
+                    .filter(|here| keep(&on(here)))
+                    .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            };
+            closer(best, here.map(|here| on(&here)))
+        })
     }
 
     /// Like [`Self::nearest`], for something at `height` (a bike, its
@@ -1769,10 +2137,17 @@ impl Track {
             return nearest;
         };
         let reach = nearest.distance + LEVEL_SPREAD;
-        nearest_where(reach, &|road, here| {
-            on_level_with(road.height_on_road(here), height)
-        })
-        .filter(|level| level.distance <= reach)
+        let meant = |level: &dyn Fn(f32) -> bool| {
+            nearest_where(reach, &|road, here| level(road.height_on_road(here)))
+                .filter(|here| here.distance <= reach && !self.same_stretch(here, &nearest))
+        };
+        level_meant(
+            self.road(nearest.road).height_on_road(&nearest),
+            height,
+            meant,
+            |here| here.distance <= self.road(here.road).wall,
+            |a, b| self.same_stretch(a, b),
+        )
         .unwrap_or(nearest)
     }
 
@@ -1807,16 +2182,41 @@ impl Track {
 
     /// Like [`Self::nearest_on`], going through every segment.
     fn nearest_every(&self, point: Vec2, height: Option<f32>) -> Nearest {
-        let (mut nearest, mut on_level) = self.search(point, height, 0);
-        for (road, side_road) in self.side_roads.iter().enumerate() {
-            let (here, level) = side_road.search(point, height, road + 1);
-            nearest = closer(nearest, here);
-            on_level = closer(on_level, level);
-        }
-        let nearest = nearest.expect("el trazado tiene puntos");
-        on_level
-            .filter(|level| level.distance <= nearest.distance + LEVEL_SPREAD)
-            .unwrap_or(nearest)
+        let nearest = self
+            .nearest_where(point, |_| true)
+            .expect("el trazado tiene puntos");
+        let Some(height) = height else {
+            return nearest;
+        };
+        let meant = |level: &dyn Fn(f32) -> bool| {
+            self.nearest_where(point, level)
+                .filter(|here| here.distance <= nearest.distance + LEVEL_SPREAD)
+                .filter(|here| !self.same_stretch(here, &nearest))
+        };
+        level_meant(
+            self.road(nearest.road).height_on_road(&nearest),
+            height,
+            meant,
+            |here| here.distance <= self.road(here.road).wall,
+            |a, b| self.same_stretch(a, b),
+        )
+        .unwrap_or(nearest)
+    }
+
+    /// The nearest point to `point` of the segments of every road, of those
+    /// where the road is at a height `level` says yes to.
+    fn nearest_where(&self, point: Vec2, level: impl Fn(f32) -> bool) -> Option<Nearest> {
+        (0..=self.side_roads.len()).fold(None, |best, number| {
+            let road = self.road(number);
+            let here = (0..road.segment_count())
+                .map(|index| Nearest {
+                    road: number,
+                    ..road.project(index, point)
+                })
+                .filter(|here| level(road.height_on_road(here)))
+                .min_by(|a, b| a.distance.total_cmp(&b.distance));
+            closer(best, here)
+        })
     }
 
     /// The nearest point of this road's own centre line to `point`, and the
@@ -1943,7 +2343,8 @@ impl Track {
         );
         let elevation = self.elevation[i].lerp(self.elevation[j], nearest.t);
         let bank = self.bank[i].lerp(self.bank[j], nearest.t);
-        let lateral = nearest.lateral.clamp(-WALL_DISTANCE, WALL_DISTANCE);
+        let most = self.wall.max(WALL_DISTANCE);
+        let lateral = nearest.lateral.clamp(-most, most);
         elevation - lateral * bank.tan()
     }
 
@@ -2010,19 +2411,32 @@ impl Track {
     /// past them what the shoulder there is made of (see
     /// [`Self::set_shoulders`]).
     pub fn surface_beside(&self, nearest: &Nearest) -> Surface {
+        let road = self.road(nearest.road);
+        let index = road.wrap(nearest.index as isize + isize::from(nearest.t >= 0.5));
+        let shoulders = road.shoulders.get(index);
+        if shoulders == Some(&[Surface::Water; 2]) {
+            return Surface::Water;
+        }
+        // A dirt track is paved where a bridge carries it (a deck of planks,
+        // or a rampart's slabs): no dust off it.
+        if matches!(self.road_surface, Surface::Trail(_)) && shoulders == Some(&[Surface::Paved; 2])
+        {
+            return Surface::Paved;
+        }
         if nearest.distance <= self.half_width_beside(nearest) + CURB_WIDTH {
-            return Surface::Asphalt;
+            if matches!(self.road_surface, Surface::Trail(_))
+                && self.mud_at(nearest.road, nearest.index) > 0.5
+            {
+                return Surface::Trail(Dust::Mud);
+            }
+            return self.road_surface;
         }
         // All round a tube is its road.
         if nearest.road == 0 && self.roll_at(nearest.index) > 1e-5 {
-            return Surface::Asphalt;
+            return self.road_surface;
         }
-        let road = self.road(nearest.road);
-        let index = road.wrap(nearest.index as isize + isize::from(nearest.t >= 0.5));
         let side = usize::from(nearest.lateral < 0.0);
-        road.shoulders
-            .get(index)
-            .map_or(Surface::Grass, |sides| sides[side])
+        shoulders.map_or(Surface::Grass, |sides| sides[side])
     }
 
     /// Pendiente de la carretera en la dirección `direction` (unitaria): metros
@@ -2141,10 +2555,53 @@ const PILLAR_CLEAR: f32 = 4.0;
 /// off a loop) is not over some far stretch that happens to be that high.
 const LEVEL_SPREAD: f32 = 2.0 * WALL_DISTANCE;
 
+/// How far apart along a road two of its points may be and still be the same
+/// stretch of it (m), not one that passes over the other: no lap comes back
+/// over itself in less.
+const STRETCH: f32 = 2.0 * LEVEL_SPREAD;
+
 /// Whether something at `height` is on the level of road at `road` (see
 /// [`Track::nearest_at`]).
 fn on_level_with(road: f32, height: f32) -> bool {
     (road - height).abs() <= LEVEL_REACH
+}
+
+/// Whether a road at `road` may be under something at `height`, however far
+/// down (a bike in a long flight, off the lip of a leap): not over it, as a
+/// bridge the bike flies under is.
+fn under(road: f32, height: f32) -> bool {
+    road - height <= LEVEL_REACH
+}
+
+/// Which point of the roads something at `height` is over, where the nearest
+/// to it, on a road at `nearest`, may be on another stretch: one that passes
+/// over it, or under the one it is on. `closest` finds the nearest point of
+/// another stretch at a height that will do.
+///
+/// It is the one on its level; or else, with a bridge overhead, the one under
+/// it, and high over a bridge, the bridge, if it is `over` it, and not the
+/// road below. Falling down a steep drop, or flying over one, the road on its
+/// level is some way behind it, up the drop: where both are the `same`
+/// stretch, it is over the one right below it.
+fn level_meant<T>(
+    nearest: f32,
+    height: f32,
+    closest: impl Fn(&dyn Fn(f32) -> bool) -> Option<T>,
+    over: impl Fn(&T) -> bool,
+    same: impl Fn(&T, &T) -> bool,
+) -> Option<T> {
+    let on_level = closest(&|road| on_level_with(road, height));
+    let below = if !under(nearest, height) {
+        closest(&|road| under(road, height))
+    } else if height - nearest > 2.0 * LEVEL_REACH {
+        closest(&|road| under(road, height) && road - nearest > LEVEL_REACH).filter(over)
+    } else {
+        None
+    };
+    match (on_level, below) {
+        (Some(on_level), Some(below)) if same(&on_level, &below) => Some(below),
+        (on_level, below) => on_level.or(below),
+    }
 }
 
 /// Height `u` (0..1) of the way along a smooth curve (a cubic) that leaves
@@ -2589,6 +3046,11 @@ pub mod tests {
         curves_are_drivable_on(&crate::testing::DEMO);
     }
 
+    /// How far past a bridge's ends the earth it rests on may be near the
+    /// road it goes over (m), and by how much it must be clear of its walls.
+    const ABUTMENT: f32 = 12.0;
+    const ABUTMENT_CLEAR: f32 = 1.5;
+
     pub fn walls_of_distant_stretches_do_not_meet_on(circuits: &'static crate::circuits::Circuits) {
         for circuit in circuits.iter() {
             let (name, track) = (circuit.name, Track::new(&circuit.layout));
@@ -2620,18 +3082,30 @@ pub mod tests {
                     } else {
                         (j, i)
                     };
-                    // or rides a bridge well above it (a skyway, a tube).
+                    // or rides a bridge well above it (a skyway, a tube), or
+                    // is on the earth its end rests on, past its walls.
                     let on_bridge = |i: usize| {
                         let along = i as f32 * track.step;
-                        circuit
-                            .scenery
-                            .bridges
-                            .iter()
-                            .any(|bridge| bridge.span.contains(along, lap))
+                        circuit.scenery.bridges.iter().any(|bridge| {
+                            let rests = crate::world::scenery::Span {
+                                from: bridge.span.from - ABUTMENT,
+                                to: bridge.span.to + ABUTMENT,
+                            };
+                            bridge.span.contains(along, lap)
+                                || rests.contains(along, lap)
+                                    && distance > 2.0 * track.wall() + ABUTMENT_CLEAR
+                        })
+                    };
+                    // A motocross track's bridge is as high as its bikes
+                    // need: higher than any flies under it, and than what
+                    // tells the two stretches apart (see [`LEVEL_REACH`]).
+                    let over = match circuit.motocross {
+                        true => LEVEL_REACH + 2.0,
+                        false => 12.0,
                     };
                     assert!(
                         (in_tunnel(low) || on_bridge(high))
-                            && track.elevation[high] - track.elevation[low] > 12.0,
+                            && track.elevation[high] - track.elevation[low] > over,
                         "los puntos {i} y {j} de {name} se tocan"
                     );
                 }
@@ -3020,8 +3494,8 @@ pub mod tests {
         }) {
             let track = Track::new(layout);
             let middle = track.index_at((narrow.from + narrow.to) / 2.0);
-            // Narrower than the asphalt, and the road ends short of them.
-            assert!(narrow.wall < TRACK_WIDTH / 2.0);
+            // Narrower than the rest, and the road ends short of them.
+            assert!(narrow.wall < track.wall());
             assert!((track.wall_at(middle) - narrow.wall).abs() < 1e-4);
             assert!(track.half_width_at(middle) < narrow.wall);
             // Closed in all the way from where it begins (from the first point
@@ -3087,8 +3561,10 @@ pub mod tests {
     pub fn slopes_and_banking_stay_rideable_on(circuits: &'static crate::circuits::Circuits) {
         for (name, track) in every_track(circuits) {
             let (n, step) = (track.sample_count(), track.step_length());
+            // Without its jumps, which have limits of their own.
+            let ground: Vec<f32> = track.ground_elevations().collect();
             for i in 0..n {
-                let grade = (track.elevation[(i + 1) % n] - track.elevation[i]) / step;
+                let grade = (ground[(i + 1) % n] - ground[i]) / step;
                 assert!(
                     !crate::editor::limits::too_steep(grade),
                     "pendiente del {:.0} % en {i} de {name}",
@@ -3115,6 +3591,308 @@ pub mod tests {
     #[test]
     fn slopes_and_banking_stay_rideable() {
         slopes_and_banking_stay_rideable_on(&crate::testing::DEMO);
+    }
+
+    pub fn jumps_can_be_ridden_up_and_stand_apart_on(circuits: &'static crate::circuits::Circuits) {
+        for circuit in circuits.iter() {
+            let (name, jumps) = (circuit.name, circuit.layout.jumps);
+            let track = Track::new(&circuit.layout);
+            let lap = track.lap_length();
+            // Only on the tracks whose bikes fly well.
+            assert!(
+                jumps.is_empty() || circuit.motocross || circuit.hover,
+                "{name}"
+            );
+            for jump in jumps {
+                let (up, down) = jump.steepest();
+                assert!(
+                    up.max(down) < crate::editor::limits::MAX_RAMP,
+                    "{name}: a ramp of {up} and {down} at {} m",
+                    jump.along
+                );
+                assert!(jump.count > 0 && jump.along < lap, "{name}");
+                assert!(
+                    jump.count == 1 || jump.every >= jump.length() - 1e-3,
+                    "{name}: those at {} m run into each other",
+                    jump.along
+                );
+            }
+            for (a, b) in jumps.iter().zip(jumps.iter().skip(1)) {
+                let end = a.along + (a.count - 1) as f32 * a.every + a.length();
+                assert!(
+                    end <= b.along + 1e-3,
+                    "{name}: the one at {} m runs into the next",
+                    a.along
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_jump_climbs_ever_steeper_to_its_lip_over_the_ground_as_it_was() {
+        let table = Jump {
+            along: 80.0,
+            height: 2.0,
+            up: 10.0,
+            top: 12.0,
+            down: 14.0,
+            count: 2,
+            every: 60.0,
+            ledge: 0.0,
+        };
+        let (plain, jumping) = (
+            Track::new(&crate::testing::motocross_oval(&[])),
+            Track::new(&crate::testing::motocross_oval(&[table])),
+        );
+        let lap = plain.lap_length();
+        let height = |along: f32| table.height_at(along, lap);
+        assert_eq!((height(79.0), height(117.0)), (0.0, 0.0));
+        assert_eq!((height(90.0), height(101.0)), (2.0, 2.0));
+        assert_eq!(height(155.0), 2.0, "the second one");
+        assert!(height(85.0) < 1.0, "steeper at the top: {}", height(85.0));
+        let lip = (height(90.0) - height(89.9)) / 0.1;
+        assert!((lip - table.steepest().0).abs() < 0.01, "{lip}");
+        for index in 0..plain.sample_count() {
+            let (was, is) = (plain.elevations()[index], jumping.elevations()[index]);
+            assert!((is - was - jumping.jump_at(index)).abs() < 1e-4);
+        }
+        // The road beside a point is up on it, the ground it follows is not.
+        let top = jumping.nearest(jumping.centerline()[jumping.index_at(96.0)]);
+        assert!((jumping.jump_beside(&top) - 2.0).abs() < 1e-3);
+        let ground: Vec<f32> = jumping.ground_elevations().collect();
+        assert!(
+            ground
+                .iter()
+                .zip(plain.elevations())
+                .all(|(a, b)| (a - b).abs() < 1e-4)
+        );
+        // From a file: what is left out is one, with no table.
+        let read: Jump = crate::circuits::data::parse(
+            "jump.ron",
+            "(along: 5.0, height: 1.0, up: 4.0, down: 6.0)",
+        )
+        .unwrap();
+        assert_eq!((read.count, read.top, read.length()), (1, 0.0, 10.0));
+    }
+
+    #[test]
+    fn a_stretch_of_a_motocross_track_is_mud_and_grips_less() {
+        let mut track = Track::new(&Layout {
+            mud: &[(60.0, 160.0)],
+            ..crate::testing::motocross_oval(&[])
+        });
+        track.set_road_surface(Surface::Trail(Dust::Earth));
+        let at = |along: f32| track.nearest(track.centerline()[track.index_at(along)]);
+        let under = |along: f32| track.surface_beside(&at(along));
+        assert_eq!(under(110.0), Surface::Trail(Dust::Mud));
+        assert_eq!(under(30.0), Surface::Trail(Dust::Earth));
+        assert_eq!(under(190.0), Surface::Trail(Dust::Earth));
+        assert!((track.grip_beside(&at(110.0)) - MUD_GRIP).abs() < 1e-3);
+        assert!((track.grip_beside(&at(30.0)) - 1.0).abs() < 1e-3);
+        // It comes in little by little, over the line too.
+        let share = |along: f32| mud_share(&[(980.0, 20.0)], along, 1000.0);
+        assert_eq!((share(0.0), share(500.0)), (1.0, 0.0));
+        assert!((share(980.0) - 0.5).abs() < 1e-3 && (share(20.0) - 0.5).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_jump_with_a_ledge_comes_down_ever_steeper_and_ends_in_the_air() {
+        let brow = Jump {
+            along: 80.0,
+            height: 10.0,
+            up: 60.0,
+            top: 0.0,
+            down: 20.0,
+            count: 1,
+            every: 0.0,
+            ledge: 4.0,
+        };
+        let height = |along: f32| brow.height_at(along, 1000.0);
+        assert_eq!((height(140.0), height(161.0)), (10.0, 0.0));
+        assert!((height(159.99) - 4.0).abs() < 0.01);
+        assert!(height(140.0) - height(145.0) < 0.5 * (height(154.0) - height(159.0)));
+        let end = (height(159.8) - height(159.9)) / 0.1;
+        assert!((end - brow.steepest().1).abs() < 0.01, "{end}");
+    }
+
+    #[test]
+    fn a_bike_high_over_a_slope_is_over_it_and_not_behind_on_it() {
+        let track = Track::new(&Layout {
+            elevation: &[(0.0, 0.0), (150.0, 25.0), (330.0, 0.0)],
+            ..crate::testing::motocross_oval(&[])
+        });
+        for index in 0..track.sample_count() {
+            let point = track.offset_point(index, 2.0);
+            for over in [0.0, 5.0, 8.0, 14.0] {
+                let height = track.elevation[index] + over;
+                let nearest = track.nearest_at(point, height);
+                assert!((nearest.lateral - 2.0).abs() < 0.3, "{index}: {nearest:?}");
+                assert!(track.near_along(nearest.index, index));
+                assert!(nearest.distance < 2.3, "{index}, {over} m up: {nearest:?}");
+                assert_eq!(track.nearest_index_at(point, height), index);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bike_flying_under_a_bridge_is_over_the_road_below_it() {
+        const LINE: &[Vec2] = &[
+            Vec2::new(-300.0, 0.0),
+            Vec2::new(-150.0, 0.0),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(150.0, 0.0),
+            Vec2::new(300.0, 0.0),
+            Vec2::new(420.0, -150.0),
+            Vec2::new(300.0, -300.0),
+            Vec2::new(150.0, -270.0),
+            Vec2::new(0.0, -150.0),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.0, 150.0),
+            Vec2::new(-150.0, 270.0),
+            Vec2::new(-300.0, 300.0),
+            Vec2::new(-420.0, 150.0),
+        ];
+        // An eight, its second stretch forty metres over the first.
+        let track = Track::new(&Layout {
+            control_points: LINE,
+            elevation: &[(0.0, 0.0), (700.0, 0.0), (1300.0, 40.0), (1900.0, 40.0)],
+            ..crate::testing::motocross_oval(&[])
+        });
+        let below = track.nearest_index_at(Vec2::ZERO, 2.0);
+        let above = track.nearest_index_at(Vec2::ZERO, 42.0);
+        let (low, high) = (track.elevation[below], track.elevation[above]);
+        assert!(high - low > 30.0, "{low} {high}");
+        // Off the line's middle, by the bridge's own.
+        let point = track.offset_point(below, 3.0) + Vec2::X;
+        assert!(track.near_along(track.nearest(point).index, above));
+        for over in [0.0, 5.0, 9.0, 15.0, 22.0] {
+            let height = low + over;
+            let nearest = track.nearest_at(point, height);
+            assert!(
+                track.near_along(nearest.index, below),
+                "{over}: {nearest:?}"
+            );
+            assert!(track.near_along(track.nearest_index_at(point, height), below));
+            assert!(track.near_along(track.project_on_lap_at(point, height).index, below));
+            let every = track.nearest_every(point, Some(height));
+            assert_eq!(every.index, nearest.index);
+        }
+        // On the bridge, or over it, on the bridge: above its own middle, or
+        // the middle of the road below.
+        for point in [point, track.offset_point(above, 3.0) + Vec2::Y] {
+            for over in [0.0, 5.0, 8.0, 15.0] {
+                let height = high + over;
+                let nearest = track.nearest_at(point, height);
+                assert!(
+                    track.near_along(nearest.index, above),
+                    "{over}: {nearest:?}"
+                );
+                assert!(track.near_along(track.nearest_index_at(point, height), above));
+                let on_lap = track.project_on_lap_at(point, height);
+                assert!(track.near_along(on_lap.index, above));
+                let every = track.nearest_every(point, Some(height));
+                assert_eq!(every.index, nearest.index);
+            }
+        }
+    }
+
+    #[test]
+    fn the_nearest_of_some_places_is_the_nearest_of_them_alone() {
+        let track = Track::new(&crate::testing::motocross_oval(&[]));
+        let point = track.offset_point(40, 9.0);
+        let every = track.nearest(point);
+        let same = track.nearest_of(point, |_| true).expect("a road");
+        assert_eq!((every.road, every.index), (same.road, same.index));
+        let far = |here: &Nearest| track.along(here) > 0.5 * track.lap_length();
+        let of = track.nearest_of(point, far).expect("a road");
+        let least = (0..track.sample_count())
+            .filter(|&index| track.lap_along_at(index) > 0.5 * track.lap_length())
+            .map(|index| track.centerline()[index].distance(point))
+            .fold(f32::INFINITY, f32::min);
+        // (To a stretch between two points: across the line, it is kept or not
+        // by the end of it that is nearest.)
+        let apart = (of.distance - least).abs();
+        assert!(far(&of) && apart < 1.1 * track.step_length(), "{apart}");
+        assert!(track.nearest_of(point, |_| false).is_none());
+    }
+
+    #[test]
+    fn a_bike_falling_down_a_drop_under_a_bridge_is_over_the_road_right_below_it() {
+        const LINE: &[Vec2] = &[
+            Vec2::new(-300.0, 0.0),
+            Vec2::new(-150.0, 0.0),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(150.0, 0.0),
+            Vec2::new(300.0, 0.0),
+            Vec2::new(420.0, -150.0),
+            Vec2::new(300.0, -300.0),
+            Vec2::new(150.0, -270.0),
+            Vec2::new(0.0, -150.0),
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.0, 150.0),
+            Vec2::new(-150.0, 270.0),
+            Vec2::new(-300.0, 300.0),
+            Vec2::new(-420.0, 150.0),
+        ];
+        // Down one in five under the second stretch.
+        let track = Track::new(&Layout {
+            control_points: LINE,
+            elevation: &[
+                (0.0, 40.0),
+                (200.0, 40.0),
+                (400.0, 0.0),
+                (700.0, 0.0),
+                (1300.0, 80.0),
+                (1900.0, 80.0),
+            ],
+            ..crate::testing::motocross_oval(&[])
+        });
+        let below = track.nearest_index_at(Vec2::ZERO, 20.0);
+        let point = track.offset_point(below, 3.0);
+        for over in [0.0, 4.0, 5.9, 6.1, 6.6, 7.5, 9.0, 15.0] {
+            let height = track.elevation[below] + over;
+            for nearest in [
+                track.nearest_at(point, height),
+                track.nearest_every(point, Some(height)),
+                track.project_on_lap_at(point, height),
+            ] {
+                assert!(
+                    track.near_along(nearest.index, below),
+                    "{over}: {nearest:?}"
+                );
+                assert!(nearest.distance < 3.1, "{over}: {nearest:?}");
+            }
+            let index = track.nearest_index_at(point, height);
+            assert!(index.abs_diff(below) <= 1, "{over}: {index} {below}");
+        }
+    }
+
+    pub fn a_fork_bends_as_itself_and_not_as_the_lap_on(
+        circuits: &'static crate::circuits::Circuits,
+    ) {
+        for (name, track) in tracks_with_forks(circuits) {
+            for fork in &track.forks {
+                let road = track.road(fork.road);
+                for index in (0..road.segment_count()).step_by(20) {
+                    let here = Nearest {
+                        road: fork.road,
+                        ..road.project(index, road.centerline[index])
+                    };
+                    assert_eq!(track.bend_beside(&here), road.bend_at(here.index), "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_road_of_earth_is_firm_and_raises_its_dust() {
+        let mut track = Track::new(&crate::testing::motocross_oval(&[]));
+        let middle = track.nearest(track.centerline()[10]);
+        assert_eq!(track.surface_beside(&middle), Surface::Asphalt);
+        track.set_road_surface(Surface::Trail(Dust::Earth));
+        let surface = track.surface_beside(&middle);
+        assert_eq!(surface, Surface::Trail(Dust::Earth));
+        assert!(!surface.is_rough());
     }
 
     pub fn raised_banking_keeps_the_inside_where_it_would_lie_level_on(
@@ -3145,7 +3923,7 @@ pub mod tests {
     }
 
     pub fn banked_spans_bank_more_on(circuits: &'static crate::circuits::Circuits) {
-        let layout = &circuits[1].layout;
+        let layout = &circuits.named("Turbo Bay").layout;
         let banked = Track::new(layout);
         let plain = Track::new(&Layout {
             banking: &[],
@@ -3219,11 +3997,13 @@ pub mod tests {
             branches: &[],
             narrows: &[],
             recharges: &[],
+            jumps: &[],
             pads: Vec::leak(vec![SpeedPad {
                 along: 100.0,
                 lateral: 3.0,
             }]),
             tubes: &[],
+            mud: &[],
             wall: demo.wall,
         };
         let track = Track::new(&layout);

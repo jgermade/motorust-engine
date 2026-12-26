@@ -41,6 +41,7 @@ pub mod pause;
 pub mod perf_log;
 pub mod race;
 pub mod render_scale;
+pub mod ride_log;
 pub mod settings;
 pub mod shapes;
 pub mod sound;
@@ -185,6 +186,7 @@ pub fn app() -> App {
             race::RacePlugin,
             modes::ModesPlugin,
             perf_log::PerfLogPlugin,
+            ride_log::RideLogPlugin,
             render_scale::RenderScalePlugin,
             curves_hud::CurvesHudPlugin,
             editor::EditorPlugin,

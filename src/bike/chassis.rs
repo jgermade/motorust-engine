@@ -43,21 +43,96 @@ const WHEELIE_DRIVE: f32 = 0.45;
 /// Parte del golpe de la rueda al caer que pasa a la suspensión.
 const TOUCHDOWN_KICK: f32 = 0.35;
 
-/// Cabeceo de la suspensión por cada m/s² de aceleración (rad), y sus topes:
-/// al frenar se hunde más de lo que se agacha al acelerar.
-const SQUAT_PER_ACCEL: f32 = 0.0045;
-const MAX_SQUAT: f32 = 0.05;
-const MAX_DIVE: f32 = 0.075;
+/// How the springs of the pitching pull and are damped (1/s², 1/s).
 const SQUAT_STIFFNESS: f32 = 120.0;
 const SQUAT_DAMPING: f32 = 10.0;
-/// Recorrido de la suspensión (m): cuánto puede comprimirse y extenderse. En
-/// el aire se extiende del todo y las ruedas cuelgan.
-const MAX_COMPRESSION: f32 = 0.12;
-const MAX_EXTENSION: f32 = 0.07;
-const HEAVE_STIFFNESS: f32 = 160.0;
-const HEAVE_DAMPING: f32 = 10.0;
-/// Compresión por cada m/s² de aceleración vertical (en los valles), m.
-const HEAVE_PER_ACCEL: f32 = 0.004;
+
+/// A kind of bike's suspension: how far it travels and how soft it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Suspension {
+    /// How far it gives, down from where it rests with its rider on, and how
+    /// far it stretches (m): in the air it stretches all it can and the
+    /// wheels hang.
+    pub compression: f32,
+    pub extension: f32,
+    /// How stiff its springs are (1/s²) and how much they are damped (1/s).
+    pub stiffness: f32,
+    pub damping: f32,
+    /// How far it gives for each m/s² the road pushes it up (m).
+    pub give: f32,
+    /// If it gives less and less the further it goes, so that the road
+    /// alone never takes it to its end; if not, as much until its end.
+    pub progressive: bool,
+    /// How much of a landing's speed the springs take.
+    pub landing: f32,
+    /// How far it pitches for each m/s² of speeding up or braking (rad), and
+    /// the most it does: braking, it dives more than it squats.
+    pub pitch: f32,
+    pub max_squat: f32,
+    pub max_dive: f32,
+    /// How far from the middle the wheels are (m), if what one of them gives
+    /// as the bike pitches counts for how far both can.
+    pub ends: f32,
+}
+
+/// A road bike's: short and stiff.
+pub const ROAD: Suspension = Suspension {
+    compression: 0.12,
+    extension: 0.07,
+    stiffness: 160.0,
+    damping: 10.0,
+    give: 0.004,
+    progressive: false,
+    landing: 0.6,
+    pitch: 0.0045,
+    max_squat: 0.05,
+    max_dive: 0.075,
+    ends: 0.0,
+};
+
+/// A motocross bike's: 30 cm of travel (a 450's fork has 305 to 310 mm and
+/// its rear wheel 300), a third of it taken by the rider's weight, and so
+/// soft that it works all the time: it sinks on the way up a jump, hangs in
+/// the air and swallows the landing. It pitches as much further as it goes
+/// softer, all it can for the same braking as a road bike (see
+/// [`Chassis::front_load`]).
+pub const MOTOCROSS: Suspension = Suspension {
+    compression: 0.2,
+    extension: 0.1,
+    stiffness: 110.0,
+    damping: 9.0,
+    give: 0.009,
+    progressive: true,
+    landing: 0.6,
+    pitch: 0.0078,
+    max_squat: 0.085,
+    max_dive: 0.13,
+    ends: 0.74,
+};
+
+impl Suspension {
+    /// How high it holds the chassis over where it rests (m), the road
+    /// pushing it up with `lift` (m/s²).
+    fn held(&self, lift: f32) -> f32 {
+        let give = -lift * self.give;
+        if !self.progressive {
+            return give.clamp(-self.compression, self.extension);
+        }
+        let most = if give < 0.0 {
+            self.compression
+        } else {
+            self.extension
+        };
+        most * (give / most).tanh()
+    }
+
+    /// How far down it can go, pitched by `squat` (rad): one of the wheels
+    /// has given some already (pitched by a hard landing further than there
+    /// is to give, it stays at rest height).
+    fn bottom(&self, squat: f32) -> f32 {
+        -(self.compression - squat.abs() * self.ends).max(0.0)
+    }
+}
 
 /// Estado del chasis, además de la trayectoria de la moto.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -98,14 +173,14 @@ pub struct Forces {
 }
 
 impl Chassis {
-    /// Cuánto se puede girar con el caballito o la trasera levantada (0..1).
     /// How much the front is loaded by the braking (0 to 1): how far the
     /// fork has dived, of all it can. It comes as the bike brakes and goes
     /// as the fork comes back up, a moment after.
-    pub fn front_load(&self) -> f32 {
-        smoothstep(0.0, MAX_DIVE, -self.squat)
+    pub fn front_load(&self, suspension: &Suspension) -> f32 {
+        smoothstep(0.0, suspension.max_dive, -self.squat)
     }
 
+    /// Cuánto se puede girar con el caballito o la trasera levantada (0..1).
     pub fn steering_grip(&self) -> f32 {
         1.0 - 0.85 * smoothstep(0.05, 0.4, self.wheelie)
             - 0.3 * smoothstep(0.03, 0.1, -self.wheelie)
@@ -128,10 +203,10 @@ impl Chassis {
     }
 
     /// Avanza el chasis un paso de `dt` segundos.
-    pub fn step(&self, forces: &Forces, dt: f32) -> Chassis {
+    pub fn step(&self, forces: &Forces, suspension: &Suspension, dt: f32) -> Chassis {
         let mut next = *self;
         next.step_wheelie(forces, dt);
-        next.step_suspension(forces, dt);
+        next.step_suspension(forces, suspension, dt);
         next
     }
 
@@ -172,36 +247,37 @@ impl Chassis {
         }
     }
 
-    fn step_suspension(&mut self, forces: &Forces, dt: f32) {
+    fn step_suspension(&mut self, forces: &Forces, suspension: &Suspension, dt: f32) {
         // Sin apoyo, la suspensión se extiende.
         let (squat_target, heave_target) = if forces.grounded {
             (
-                (forces.accel * SQUAT_PER_ACCEL).clamp(-MAX_DIVE, MAX_SQUAT),
-                (-forces.lift * HEAVE_PER_ACCEL).clamp(-MAX_COMPRESSION, MAX_EXTENSION),
+                (forces.accel * suspension.pitch).clamp(-suspension.max_dive, suspension.max_squat),
+                suspension.held(forces.lift),
             )
         } else {
-            (0.0, MAX_EXTENSION)
+            (0.0, suspension.extension)
         };
         let squat_accel =
             SQUAT_STIFFNESS * (squat_target - self.squat) - SQUAT_DAMPING * self.squat_rate;
         self.squat_rate += squat_accel * dt;
         self.squat += self.squat_rate * dt;
 
-        let heave_accel =
-            HEAVE_STIFFNESS * (heave_target - self.heave) - HEAVE_DAMPING * self.heave_rate;
+        let heave_accel = suspension.stiffness * (heave_target - self.heave)
+            - suspension.damping * self.heave_rate;
         self.heave_rate += heave_accel * dt;
         self.heave += self.heave_rate * dt;
-        if !(-MAX_COMPRESSION..=MAX_EXTENSION).contains(&self.heave) {
+        let bottom = suspension.bottom(self.squat);
+        if !(bottom..=suspension.extension).contains(&self.heave) {
             // Hace tope: se para en seco.
-            self.heave = self.heave.clamp(-MAX_COMPRESSION, MAX_EXTENSION);
+            self.heave = self.heave.clamp(bottom, suspension.extension);
             self.heave_rate = 0.0;
         }
     }
 
     /// El golpe de aterrizar con `impact` m/s de velocidad vertical
     /// (negativa, hacia abajo) comprime la suspensión.
-    pub fn land(&mut self, impact: f32) {
-        self.heave_rate += impact.min(0.0) * 0.6;
+    pub fn land(&mut self, impact: f32, suspension: &Suspension) {
+        self.heave_rate += impact.min(0.0) * suspension.landing;
         // Si cae con el morro levantado, la delantera golpea después.
         self.squat_rate += impact.min(0.0) * 0.08;
     }
@@ -229,7 +305,7 @@ mod tests {
     fn run(mut chassis: Chassis, forces: Forces, seconds: f32) -> (Chassis, f32, f32) {
         let (mut highest, mut lowest) = (f32::MIN, f32::MAX);
         for _ in 0..(seconds / DT) as usize {
-            chassis = chassis.step(&forces, DT);
+            chassis = chassis.step(&forces, &ROAD, DT);
             highest = highest.max(chassis.wheelie);
             lowest = lowest.min(chassis.wheelie);
         }
@@ -277,7 +353,7 @@ mod tests {
         let mut chassis = lifted;
         let mut dived = 0.0f32;
         for _ in 0..240 {
-            chassis = chassis.step(&forces(), DT);
+            chassis = chassis.step(&forces(), &ROAD, DT);
             dived = dived.min(chassis.squat);
         }
         assert!(chassis.wheelie.abs() < 0.01, "vuelve al suelo");
@@ -348,20 +424,100 @@ mod tests {
         };
         let (chassis, _, _) = run(Chassis::default(), flying, 0.3);
         assert!(chassis.heave > 0.05, "extendida: {}", chassis.heave);
-        assert!(chassis.heave <= MAX_EXTENSION);
+        assert!(chassis.heave <= ROAD.extension);
     }
 
     #[test]
     fn landing_compresses_then_settles_within_travel() {
         let mut chassis = Chassis::default();
-        chassis.land(-6.0);
+        chassis.land(-6.0, &ROAD);
         let mut deepest = 0.0f32;
         for _ in 0..360 {
-            chassis = chassis.step(&forces(), DT);
+            chassis = chassis.step(&forces(), &ROAD, DT);
             deepest = deepest.min(chassis.heave);
         }
         assert!(deepest < -0.08, "comprime {deepest}");
-        assert!(deepest >= -MAX_COMPRESSION);
+        assert!(deepest >= -ROAD.compression);
         assert!(chassis.heave.abs() < 0.01, "vuelve a su sitio");
+    }
+
+    /// Lands `chassis` at `speed` (m/s, downwards) and holds it on level
+    /// ground: how deep it goes, and it after a second.
+    fn landed(mut chassis: Chassis, speed: f32, suspension: &Suspension) -> (f32, Chassis) {
+        chassis.land(-speed, suspension);
+        let mut deepest = chassis.heave;
+        for _ in 0..120 {
+            chassis = chassis.step(&forces(), suspension, DT);
+            deepest = deepest.min(chassis.heave);
+        }
+        (deepest, chassis)
+    }
+
+    /// A 450's fork travels 305 to 310 mm and its rear wheel 300, against
+    /// the 120 or so of a road one: it hangs further in the air, goes deeper
+    /// for the same landing, and gives with the ground.
+    #[test]
+    fn a_motocross_bike_s_suspension_travels_much_further() {
+        let travel = |s: &Suspension| s.compression + s.extension;
+        assert!((travel(&MOTOCROSS) - 0.3).abs() < 0.011);
+        assert!(travel(&MOTOCROSS) > 1.5 * travel(&ROAD));
+        let hanging = |suspension: &Suspension| {
+            let flying = Forces {
+                grounded: false,
+                ..forces()
+            };
+            (0..60).fold(Chassis::default(), |c, _| c.step(&flying, suspension, DT))
+        };
+        let (road, dirt) = (hanging(&ROAD), hanging(&MOTOCROSS));
+        assert!(dirt.heave > 0.09 && road.heave < 0.075, "{road:?} {dirt:?}");
+        let (stiff, _) = landed(road, 3.0, &ROAD);
+        let (soft, settled) = landed(dirt, 3.0, &MOTOCROSS);
+        let used = (road.heave - stiff, dirt.heave - soft);
+        assert!(used.1 > 1.25 * used.0, "{used:?}");
+        assert!(soft > -MOTOCROSS.compression, "it swallows it: {soft}");
+        assert!(settled.heave.abs() < 0.02, "and is back: {settled:?}");
+        // A big one, not on its way down, takes it nearly to its end.
+        let (deep, _) = landed(dirt, 9.0, &MOTOCROSS);
+        assert!((-MOTOCROSS.compression..-0.16).contains(&deep), "{deep}");
+    }
+
+    /// Off a great jump, or down a cliff: it goes to its end and comes back.
+    #[test]
+    fn no_landing_is_too_hard_for_the_suspension() {
+        for suspension in [&ROAD, &MOTOCROSS] {
+            for speed in [15.0, 25.0, 40.0, 80.0] {
+                let (deep, after) = landed(Chassis::default(), speed, suspension);
+                assert!(deep >= -suspension.compression, "{speed} m/s: {deep}");
+                assert!(after.heave.abs() < 0.1, "{speed} m/s: {after:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_motocross_bike_gives_less_the_further_it_goes() {
+        let at = |lift: f32| MOTOCROSS.held(lift);
+        assert_eq!(at(0.0), 0.0);
+        assert!(at(5.0) < -0.04 && at(-5.0) > 0.03);
+        assert!(at(20.0) - at(40.0) < at(0.0) - at(20.0));
+        assert!(at(200.0) >= -MOTOCROSS.compression && at(-200.0) <= MOTOCROSS.extension);
+        // Braking hard, its fork has dived already: less is left.
+        assert!(MOTOCROSS.bottom(-MOTOCROSS.max_dive) > -0.11);
+        assert_eq!(ROAD.bottom(-ROAD.max_dive), -ROAD.compression);
+    }
+
+    /// What loads the front to turn in on the brakes is the braking, not
+    /// how soft the fork is.
+    #[test]
+    fn a_soft_fork_loads_the_front_as_much_as_a_stiff_one() {
+        for accel in [-4.0, -9.0, -14.0, -28.0] {
+            let braking = Forces { accel, ..forces() };
+            let load = |suspension: &Suspension| {
+                (0..240)
+                    .fold(Chassis::default(), |c, _| c.step(&braking, suspension, DT))
+                    .front_load(suspension)
+            };
+            let (road, dirt) = (load(&ROAD), load(&MOTOCROSS));
+            assert!((road - dirt).abs() < 0.01, "{accel}: {road} against {dirt}");
+        }
     }
 }

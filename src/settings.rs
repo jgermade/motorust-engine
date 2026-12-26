@@ -16,6 +16,7 @@ use bevy::window::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::bike::Machines;
 use crate::locale::Language;
 
 pub struct SettingsPlugin;
@@ -170,9 +171,9 @@ pub struct Settings {
     /// How many frames may wait to go to the GPU (`desired_maximum_frame_latency`):
     /// fewer, less lag; more, steadier frames. Applied when the game starts.
     pub frame_latency: u32,
-    /// How the keyboard and the d-pad steer (Options > Control > Advanced):
-    /// as always, or by the curves of Options > Control > Keyboard
-    /// behaviour, leaning the bike over and turning it with the lean (see
+    /// How the keyboard and the d-pad steer (Options > Control >
+    /// Keyboard behaviour): as always, the same but quicker, or by the
+    /// curves of its page, leaning the bike over and turning it with the lean (see
     /// [`crate::bike::curves`]).
     pub keyboard_mode: crate::bike::curves::KeyboardMode,
     /// Whether the bikes change gears, automatically: none while changing
@@ -186,9 +187,11 @@ pub struct Settings {
     /// The curves' shapes and numbers (saved under a name of their own: the
     /// first ones, saved as a single set of curves, are not read).
     pub keyboard_shapes: crate::bike::curves::KeyboardShapes,
-    /// The same for the stick (Options > Control > Advanced and Stick
-    /// behaviour), with its response.
-    pub stick_mode: crate::bike::curves::KeyboardMode,
+    /// How the stick steers (Options > Control > Stick behaviour), and its
+    /// curves, with its response.
+    /// (Under a name of its own: before there was a natural one, `stick_mode`
+    /// was saved as classic for everyone who had not chosen.)
+    pub stick_handling: crate::bike::hands::StickMode,
     pub stick_shapes: crate::bike::curves::KeyboardShapes,
     /// The best of each track (see [`crate::race::Records`]).
     pub records: crate::race::Records,
@@ -227,27 +230,29 @@ impl SpeedUnits {
             }
     }
 
-    /// What the speedometer reads to in these units: 360 km/h or 240 mph,
-    /// or, for bikes that hover (`fast`), 600 km/h or 360 mph.
-    pub fn top(self, fast: bool) -> u32 {
-        match (self, fast) {
-            (SpeedUnits::Kmh, false) => 360,
-            (SpeedUnits::Mph, false) => 240,
-            (SpeedUnits::Kmh, true) => 600,
-            (SpeedUnits::Mph, true) => 360,
+    /// What the speedometer of a bike reads to in these units: far enough
+    /// for its top speed, and not so far that it looks slow on it.
+    pub fn top(self, machines: Machines) -> u32 {
+        match (self, machines) {
+            (SpeedUnits::Kmh, Machines::Road) => 360,
+            (SpeedUnits::Mph, Machines::Road) => 240,
+            (SpeedUnits::Kmh, Machines::Hover) => 600,
+            (SpeedUnits::Mph, Machines::Hover) => 360,
+            (SpeedUnits::Kmh, Machines::Motocross) => 240,
+            (SpeedUnits::Mph, Machines::Motocross) => 180,
         }
     }
 
     /// How far round the speedometer's scale a speed in these units goes,
     /// as the km/h it would be at on a dial to 360 (see
     /// [`crate::speedometer`]): the same dial reads to [`Self::top`].
-    pub fn on_dial(self, speed: f32, fast: bool) -> f32 {
-        speed * 360.0 / self.top(fast) as f32
+    pub fn on_dial(self, speed: f32, machines: Machines) -> f32 {
+        speed * 360.0 / self.top(machines) as f32
     }
 
     /// The figure written at a mark of the dial (as km/h on a dial to 360).
-    pub fn mark(self, dial: u32, fast: bool) -> u32 {
-        dial * self.top(fast) / 360
+    pub fn mark(self, dial: u32, machines: Machines) -> u32 {
+        dial * self.top(machines) / 360
     }
 }
 
@@ -291,11 +296,19 @@ impl Difficulty {
     /// on very hard, more than all for most of them: past 1, a rival brakes
     /// later and rides the corners harder, its top speed the bike's (see
     /// [`crate::bike::ai::decide`]).
-    pub fn rival_skill(self, skill: f32) -> f32 {
+    ///
+    /// On bikes that hover, hard and very hard ask for a smaller step:
+    /// hardly a bend of theirs is braked for, so that a lap is ridden at the speed a rival
+    /// dares, and there is nowhere to win back what a mistake costs. A point
+    /// of it there is worth twice what it is on wheels.
+    pub fn rival_skill(self, skill: f32, machines: Machines) -> f32 {
+        let hover = machines == Machines::Hover;
         match self {
             Difficulty::Easy => skill - 0.07,
             Difficulty::Medium => skill,
+            Difficulty::Hard if hover => (skill + 0.022).min(1.0),
             Difficulty::Hard => (skill + 0.045).min(1.0),
+            Difficulty::VeryHard if hover => skill + 0.045,
             Difficulty::VeryHard => skill + VERY_HARD,
         }
     }
@@ -311,6 +324,16 @@ impl Difficulty {
             Difficulty::Medium => 1.6,
             Difficulty::Hard => 1.3,
             Difficulty::VeryHard => 1.0,
+        }
+    }
+
+    /// How much a motocross rider is helped to land their tricks.
+    pub fn stunt_help(self) -> crate::bike::stunts::Help {
+        use crate::bike::stunts::Help;
+        match self {
+            Difficulty::Easy => Help::All,
+            Difficulty::Medium => Help::Some,
+            Difficulty::Hard | Difficulty::VeryHard => Help::None,
         }
     }
 }
@@ -503,7 +526,7 @@ impl Default for Settings {
             gears: false,
             show_keyboard_curves: false,
             keyboard_shapes: crate::bike::curves::KeyboardShapes::default(),
-            stick_mode: crate::bike::curves::KeyboardMode::Classic,
+            stick_handling: crate::bike::hands::StickMode::Natural,
             stick_shapes: crate::bike::curves::KeyboardShapes::classic(true),
             records: crate::race::Records::default(),
             transient: false,
@@ -895,6 +918,7 @@ pub enum Action {
     Right,
     Wheelie,
     /// Where the bikes hover: the nitro (see `crate::bike::BikeState::nitro`).
+    /// On wheels it pulls the wheelie too.
     Nitro,
     Restart,
     Pause,
@@ -918,8 +942,8 @@ impl Action {
             Action::Brake => lang.action_brake(),
             Action::Left => lang.action_left(),
             Action::Right => lang.action_right(),
-            Action::Wheelie => lang.action_wheelie(),
-            Action::Nitro => lang.action_nitro(),
+            Action::Wheelie => lang.action_drift_or_wheelie(),
+            Action::Nitro => lang.action_nitro_or_wheelie(),
             Action::Restart => lang.restart(),
             Action::Pause => lang.action_pause(),
         }
@@ -1010,10 +1034,10 @@ impl Default for Controls {
         use GamepadButton as B;
         use KeyCode as K;
         Self {
-            // The triggers to go and to brake; the face buttons for the
-            // wheelie (the drift where the bikes hover) on X (Xbox) or
-            // square (PlayStation), and B or circle, and the nitro on A or
-            // cross.
+            // The triggers to go and to brake; where the bikes hover, the
+            // drift on X (Xbox) or square (PlayStation), and B or circle,
+            // and the nitro on A or cross. On wheels all three pull the
+            // wheelie.
             throttle: Binding::new(&[K::KeyW, K::ArrowUp], &[B::RightTrigger2]),
             brake: Binding::new(&[K::KeyS, K::ArrowDown], &[B::LeftTrigger2]),
             left: Binding::new(&[K::KeyA, K::ArrowLeft], &[B::DPadLeft]),
@@ -1614,6 +1638,10 @@ impl Settings {
         if text.contains("keyboard_curves_on: true") && !text.contains("keyboard_mode") {
             settings.keyboard_mode = crate::bike::curves::KeyboardMode::Bezier;
         }
+        // The stick's curves chosen before it had a natural behaviour: kept.
+        if text.contains("stick_mode: Bezier") && !text.contains("stick_handling") {
+            settings.stick_handling = crate::bike::hands::StickMode::Bezier;
+        }
         settings
     }
 
@@ -2156,6 +2184,30 @@ mod tests {
     }
 
     #[test]
+    fn the_stick_is_natural_at_first_and_for_who_had_not_chosen_its_curves() {
+        use crate::bike::hands::StickMode;
+        let read = |text: &str| {
+            ron::from_str::<Settings>(text)
+                .unwrap()
+                .brought_up_to_date(text)
+                .stick_handling
+        };
+        assert_eq!(Settings::default().stick_handling, StickMode::Natural);
+        assert_eq!(read("(fps: Unlimited)"), StickMode::Natural);
+        assert_eq!(read("(stick_mode: Classic)"), StickMode::Natural);
+        assert_eq!(read("(stick_mode: Bezier)"), StickMode::Bezier);
+        // Chosen since: as it was left.
+        for stick_handling in crate::bike::hands::STICK_MODES {
+            let settings = Settings {
+                stick_handling,
+                ..Settings::default()
+            };
+            let text = ron::ser::to_string(&settings).unwrap();
+            assert_eq!(read(&text), stick_handling);
+        }
+    }
+
+    #[test]
     fn the_keyboard_s_curves_are_saved_and_older_settings_start_without_them() {
         let mut settings = Settings {
             keyboard_mode: crate::bike::curves::KeyboardMode::Bezier,
@@ -2550,17 +2602,29 @@ mod tests {
 
     #[test]
     fn the_rivals_ride_slower_on_easy_and_faster_on_hard() {
-        for skill in [0.88, 0.95] {
-            assert_eq!(Difficulty::Medium.rival_skill(skill), skill);
-            assert!(Difficulty::Easy.rival_skill(skill) < skill - 0.05);
-            assert!(Difficulty::Hard.rival_skill(skill) > skill);
-            assert!(Difficulty::Hard.rival_skill(skill) <= 1.0);
-            // Very hard, more than hard: the quickest past what the bike
-            // gives (braking later and riding the corners harder).
-            let very_hard = Difficulty::VeryHard.rival_skill(skill);
-            assert!(very_hard > Difficulty::Hard.rival_skill(skill));
+        let every = [Machines::Road, Machines::Motocross, Machines::Hover];
+        for (skill, on) in [0.88, 0.95]
+            .into_iter()
+            .flat_map(|k| every.map(|on| (k, on)))
+        {
+            let asked = |difficulty: Difficulty| difficulty.rival_skill(skill, on);
+            assert_eq!(asked(Difficulty::Medium), skill);
+            assert!(asked(Difficulty::Easy) < skill - 0.05);
+            assert!(asked(Difficulty::Hard) > skill && asked(Difficulty::Hard) <= 1.0);
+            // Very hard, more than hard: on wheels, the quickest past what
+            // the bike gives (braking later and riding the corners harder).
+            assert!(asked(Difficulty::VeryHard) > asked(Difficulty::Hard));
+            // On bikes that hover, each step is a smaller one.
+            for difficulty in [Difficulty::Hard, Difficulty::VeryHard] {
+                assert!(difficulty.rival_skill(skill, Machines::Hover) <= asked(difficulty));
+            }
         }
-        assert!(Difficulty::VeryHard.rival_skill(0.95) > 1.0);
+        // (Hovering, about all it gives: the pack rides into each other with
+        // more.)
+        for on in [Machines::Road, Machines::Motocross] {
+            assert!(Difficulty::VeryHard.rival_skill(0.95, on) > 1.0);
+        }
+        assert!(Difficulty::VeryHard.rival_skill(0.95, Machines::Hover) > 0.99);
         assert_eq!(DIFFICULTIES.last(), Some(&Difficulty::VeryHard));
         assert_eq!(Difficulty::VeryHard.name(Language::Spanish), "Muy difícil");
     }

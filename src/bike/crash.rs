@@ -26,15 +26,18 @@
 //! for a motorcycle sliding on its side on asphalt (less with a fairing) and
 //! more on grass, where it digs in; about 0.5–0.7 for a rider sliding on
 //! asphalt. Once everything is still the bike is put back on the track at
-//! once, on the spot where it ended up ([`rejoin_pose`]).
+//! once, on the spot where it ended up ([`rejoin_pose`]). Over water, it is put back
+//! once it has sunk (see [`sinking`]).
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::prelude::*;
 
+use super::sinking::{self, Liquid, Sunk};
+use super::stunts::{Spin, Stunt};
 use super::{BikeState, GRAVITY, WallHit, footprint, move_toward, wall_contact};
 use crate::geometry::{approach, forward};
-use crate::track::Track;
+use crate::track::{Surface, Track};
 
 /// Collision shape seen from above: a capsule along the bike, from wheel to
 /// wheel, as wide as bike and rider.
@@ -184,6 +187,8 @@ const STILL_SPEED: f32 = 0.5;
 const MIN_DOWN_TIME: f32 = 1.5;
 const REST_TIME: f32 = 0.5;
 const MAX_DOWN_TIME: f32 = 4.0;
+/// The same for a bike that sinks: into lava it takes its time.
+const MAX_SINKING_TIME: f32 = 4.6;
 /// Distance from the edge of the asphalt at which a bike rejoins (m), the
 /// room it needs and the steps in which it looks for it to the sides (m).
 const REJOIN_MARGIN: f32 = 1.0;
@@ -496,7 +501,8 @@ impl ThrownRider {
             // Down a slope gravity pulls the rider on; the friction stops
             // them.
             self.velocity -= slope(track, self.position, self.altitude()) * GRAVITY * dt;
-            let drag = drag_factor(track, self.position, self.altitude(), RIDER_SLIDE);
+            let speed = self.velocity.length();
+            let drag = drag_factor(track, self.position, self.altitude(), RIDER_SLIDE, speed);
             self.velocity = shrink(self.velocity, drag * GRAVITY * dt);
             self.roll_rate = move_toward(self.roll_rate, 0.0, TUMBLE_FRICTION * dt);
         }
@@ -546,6 +552,11 @@ pub struct CrashState {
     pub rider: ThrownRider,
     /// The rider in the previous step, to interpolate the drawing.
     pub previous: ThrownRider,
+    /// Over the water, how the bike and the rider are sinking, and into what
+    /// (see [`sinking`]).
+    pub sinking_bike: Sunk,
+    pub sinking_rider: Sunk,
+    pub liquid: Liquid,
 }
 
 impl CrashState {
@@ -565,9 +576,18 @@ impl CrashState {
 
     /// Whether the fall is over and the bike can rejoin.
     pub fn is_over(&self) -> bool {
-        self.down
-            && (self.elapsed >= MAX_DOWN_TIME
-                || (self.elapsed >= MIN_DOWN_TIME && self.still >= REST_TIME))
+        // Sinking, once it is gone.
+        let sinks = self.sinking_bike.time > 0.0;
+        let (longest, done) = match sinks {
+            true => (MAX_SINKING_TIME, self.is_gone()),
+            false => (MAX_DOWN_TIME, self.still >= REST_TIME),
+        };
+        self.down && (self.elapsed >= longest || (self.elapsed >= MIN_DOWN_TIME && done))
+    }
+
+    /// Whether the bike has sunk out of sight: nobody runs into it any more.
+    pub fn is_gone(&self) -> bool {
+        self.sinking_bike.time >= self.liquid.swallows_in()
     }
 }
 
@@ -792,6 +812,7 @@ pub fn fall(state: &mut BikeState, knock: &mut Knock, hit: &Hit) -> CrashState {
     state.steer_direct = 0.0;
     state.accel = 0.0;
     state.chassis = Default::default();
+    drop_stunt(state);
     // A leaning bike goes down on the side it leans (a lowside); an upright
     // one, on the side it is pushed to.
     let pushed = hit.dv.dot(left);
@@ -851,7 +872,41 @@ pub fn fall(state: &mut BikeState, knock: &mut Knock, hit: &Hit) -> CrashState {
         wheels: [rolling; 2],
         rider,
         previous: rider,
+        sinking_bike: Sunk::default(),
+        sinking_rider: Sunk::default(),
+        liquid: Liquid::default(),
     }
+}
+
+/// The rider of a motocross bike falls landing half turned over, or off it
+/// in a trick (see [`stunts`]): the bike goes on as it was going, thrown up a
+/// little, and so do they.
+pub fn fall_landing(state: &mut BikeState, knock: &mut Knock) -> CrashState {
+    let before = forward(state.heading) * state.speed;
+    let hit = Hit {
+        before,
+        dv: -before.normalize_or_zero() * LANDING_JOLT,
+        dw: 0.0,
+        falls: true,
+    };
+    fall(state, knock, &hit)
+}
+
+/// The fallen bike is no longer in the air on purpose: as far as it was
+/// turned by what its rider did there, it is turned over or round.
+fn drop_stunt(state: &mut BikeState) {
+    let stunt = state.stunt;
+    match stunt.spin {
+        Some(Spin::Back) => state.pitch += stunt.turned,
+        Some(Spin::Front) => state.pitch -= stunt.turned,
+        Some(Spin::Round) => state.heading += stunt.side * stunt.turned,
+        None => {}
+    }
+    state.lean += stunt.lay;
+    state.stunt = Stunt {
+        last: stunt.last,
+        ..default()
+    };
 }
 
 /// The rider goes down off a loop: bike and rider leave the running surface
@@ -875,6 +930,7 @@ pub fn fall_off(
     state.steer_direct = 0.0;
     state.accel = 0.0;
     state.chassis = Default::default();
+    drop_stunt(state);
     state.pitch = crate::geometry::wrap_angle(state.pitch);
     state.grounded = false;
     state.climb = velocity.y;
@@ -901,8 +957,15 @@ pub fn fall_off(
         wheels: [rolling; 2],
         rider,
         previous: rider,
+        sinking_bike: Sunk::default(),
+        sinking_rider: Sunk::default(),
+        liquid: Liquid::default(),
     }
 }
+
+/// How hard landing badly stops the bike under its rider (m/s): enough to be
+/// thrown off it, not to flip it.
+const LANDING_JOLT: f32 = 4.0;
 
 /// Whether hitting a wall like this brings the rider down: only going into
 /// it faster than [`WALL_FALL`] (`tolerance` times it: see [`Body`]).
@@ -947,7 +1010,8 @@ pub fn slide(
     // flies on.
     if state.grounded {
         knock.velocity -= slope * GRAVITY * dt;
-        let drag = drag_factor(track, state.position, state.elevation, BIKE_SLIDE);
+        let speed = knock.velocity.length();
+        let drag = drag_factor(track, state.position, state.elevation, BIKE_SLIDE, speed);
         knock.velocity = shrink(knock.velocity, drag * GRAVITY * dt);
         knock.yaw_rate = approach(knock.yaw_rate, 0.0, SLIDE_SPIN_DAMPING, dt);
     }
@@ -966,6 +1030,12 @@ pub fn slide(
     crash.previous = crash.rider;
     crash.rider.step(track, crash.elapsed, dt);
     let rider = &crash.rider;
+    let floats = state.grounded && is_liquid(track, state.position, state.elevation);
+    crash.sinking_bike.step(floats, knock.velocity.length(), dt);
+    let floats = !rider.is_airborne() && is_liquid(track, rider.position, rider.altitude());
+    crash
+        .sinking_rider
+        .step(floats, rider.velocity.length(), dt);
     let still = knock.velocity.length() < STILL_SPEED
         && rider.velocity.length() < STILL_SPEED
         && !rider.is_airborne();
@@ -1115,16 +1185,25 @@ fn slope(track: &Track, point: Vec2, height: f32) -> Vec2 {
 }
 
 /// Drag factor at `point`, at `height`, for the given (asphalt, grass) pair:
-/// concrete and planks are as smooth as asphalt, dirt as rough as grass.
-fn drag_factor(track: &Track, point: Vec2, height: f32, (asphalt, grass): (f32, f32)) -> f32 {
-    if track
-        .surface_beside(&track.nearest_at(point, height))
-        .is_rough()
-    {
-        grass
-    } else {
-        asphalt
+/// concrete and planks are as smooth as asphalt, dirt as rough as grass; and
+/// at `speed` over water, as [`sinking::plough`] says.
+fn drag_factor(
+    track: &Track,
+    point: Vec2,
+    height: f32,
+    (asphalt, grass): (f32, f32),
+    speed: f32,
+) -> f32 {
+    match track.surface_beside(&track.nearest_at(point, height)) {
+        Surface::Water => sinking::plough(speed),
+        surface if surface.is_rough() => grass,
+        _ => asphalt,
     }
+}
+
+/// Whether what lies at `point`, at `height`, lies on water.
+fn is_liquid(track: &Track, point: Vec2, height: f32) -> bool {
+    track.surface_beside(&track.nearest_at(point, height)) == Surface::Water
 }
 
 /// Takes something out of the wall it went `contact` into (see
@@ -1155,6 +1234,7 @@ pub mod tests {
     use super::*;
     use crate::geometry::wrap_angle;
     use crate::track::WALL_DISTANCE;
+    use crate::world::{afloat::is_afloat, scenery::Water};
 
     const DT: f32 = 1.0 / 120.0;
 
@@ -1334,19 +1414,48 @@ pub mod tests {
 
     /// The steepest downhill of the laps of all the circuits: the track, the
     /// point of its centre line and how steep it is there.
+    /// The steepest hill down of all, and how steep it is there: one long
+    /// enough to slide down, not the side of a mound on a motocross track.
     pub fn steepest_downhill(circuits: &'static crate::circuits::Circuits) -> (Track, usize, f32) {
         circuits
             .iter()
             .map(|circuit| {
                 let track = Track::new(&circuit.layout);
-                let (index, grade) = (0..track.sample_count())
+                let height = |index: usize| {
+                    let (point, _) = track.pose_at(index % track.sample_count());
+                    track.road_height(point)
+                };
+                let hill = (30.0 / track.step_length()) as usize;
+                // (Not off a ledge, where the road is not a hill but ends.)
+                let (jumps, lap) = (circuit.layout.jumps, track.lap_length());
+                let ends = |index: usize| {
+                    let along = index as f32 * track.step_length();
+                    jumps
+                        .iter()
+                        .any(|jump| jump.ledge > 0.0 && jump.height_at(along, lap) > 0.0)
+                };
+                let index = (0..track.sample_count())
+                    .filter(|&index| !(index..=index + 2 * hill).step_by(2).any(ends))
+                    .min_by(|&a, &b| {
+                        let drop = |index: usize| {
+                            // (The least steep of its halves.)
+                            let [top, middle, foot] =
+                                [index, index + hill / 2, index + hill].map(height);
+                            (middle - top).max(foot - middle)
+                        };
+                        drop(a).total_cmp(&drop(b))
+                    })
+                    .expect("a lap has points");
+                // Where it is steepest, over its first half.
+                let (index, grade) = (index..=index + hill / 2)
                     .map(|index| {
+                        let index = index % track.sample_count();
                         let (point, heading) = track.pose_at(index);
                         let height = track.road_height(point);
                         (index, track.grade(point, forward(heading), height))
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1))
-                    .expect("a lap has points");
+                    .expect("a hill has points");
                 (track, index, grade)
             })
             .min_by(|a, b| a.2.total_cmp(&b.2))
@@ -1426,6 +1535,70 @@ pub mod tests {
         let down = slide_for(heading);
         let up = slide_for(heading + PI);
         assert!(down > up + 0.5, "down {down} m, up {up} m");
+    }
+
+    pub fn a_bike_that_falls_over_the_water_sinks_and_its_rider_too_on(
+        circuits: &'static crate::circuits::Circuits,
+    ) {
+        let mut over_water = 0;
+        for circuit in circuits.iter() {
+            let mut track = Track::new(&circuit.layout);
+            let shoulders = (0..=track.side_roads().len())
+                .map(|road| {
+                    (0..track.road(road).sample_count())
+                        .map(|k| match is_afloat(&track, &circuit.scenery, road, k) {
+                            true => [Surface::Water; 2],
+                            false => [Surface::Paved; 2],
+                        })
+                        .collect()
+                })
+                .collect();
+            track.set_shoulders(shoulders);
+            let afloat: Vec<usize> = (0..track.sample_count())
+                .filter(|&k| is_liquid(&track, track.pose_at(k).0, track.elevations()[k]))
+                .collect();
+            let Some(&index) = afloat.get(afloat.len() / 2) else {
+                continue;
+            };
+            over_water += 1;
+            let name = circuit.name;
+            let water = circuit.scenery.water;
+            let liquid = match water {
+                Water::Lava => Liquid::Lava,
+                Water::Clouds => Liquid::Clouds,
+                _ => Liquid::Water,
+            };
+            for speed in [15.0, 45.0, 80.0] {
+                let (position, heading) = track.pose_at(index);
+                let mut state = riding(position, heading, speed);
+                state.elevation = track.elevations()[index];
+                let hit = Hit {
+                    before: forward(heading) * speed,
+                    dv: forward(heading).perp() * 6.0,
+                    dw: 0.0,
+                    falls: true,
+                };
+                let mut knock = Knock {
+                    velocity: hit.dv,
+                    yaw_rate: 0.0,
+                };
+                let mut crash = fall(&mut state, &mut knock, &hit);
+                crash.liquid = liquid;
+                while !crash.is_over() {
+                    slide(&mut state, &mut knock, &mut crash, &track, DT);
+                }
+                let gone = (
+                    liquid.bike_depth(crash.sinking_bike.time),
+                    liquid.rider_depth(crash.sinking_rider.time),
+                );
+                let after = crash.elapsed;
+                println!("{name}, {speed} m/s, {after} s: {gone:?} m under");
+                assert!(after <= MAX_SINKING_TIME + DT, "{name}: {after} s");
+                // The bike out of sight, and the rider at least awash.
+                assert!(gone.0 > 0.6 && gone.1 > 0.3, "{name}, {speed}: {gone:?}");
+            }
+        }
+        assert!(over_water > 0, "some circuit goes over water");
     }
 
     #[test]

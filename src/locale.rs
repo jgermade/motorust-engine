@@ -187,6 +187,36 @@ impl Language {
         }
     }
 
+    /// The two in the settings, where a control is the same on every
+    /// circuit: on wheels both pull the wheelie.
+    pub fn hint_flip(self) -> &'static str {
+        match self {
+            Language::Spanish => "Mortal en el aire",
+            Language::English => "Flip in the air",
+        }
+    }
+
+    pub fn hint_trick(self) -> &'static str {
+        match self {
+            Language::Spanish => "Pirueta en el aire",
+            Language::English => "Trick in the air",
+        }
+    }
+
+    pub fn action_drift_or_wheelie(self) -> &'static str {
+        match self {
+            Language::Spanish => "Derrape / Caballito",
+            Language::English => "Drift / Wheelie",
+        }
+    }
+
+    pub fn action_nitro_or_wheelie(self) -> &'static str {
+        match self {
+            Language::Spanish => "Nitro / Caballito",
+            Language::English => "Nitro / Wheelie",
+        }
+    }
+
     pub fn action_look_back(self) -> &'static str {
         match self {
             Language::Spanish => "Mirar atrás",

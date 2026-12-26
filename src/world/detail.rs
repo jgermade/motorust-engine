@@ -601,9 +601,11 @@ fn shadows_for_detail(
     detail: Res<Detail>,
     shadow_map: Option<ResMut<DirectionalLightShadowMap>>,
     mut sunlight: Query<&mut CascadeShadowConfig, With<Sunlight>>,
+    raised: Query<(), Added<Sunlight>>,
     mut done: Local<Option<Detail>>,
 ) {
-    if *done == Some(*detail) || sunlight.is_empty() {
+    // (A sun new in the sky has them too.)
+    if (*done == Some(*detail) && raised.is_empty()) || sunlight.is_empty() {
         return;
     }
     *done = Some(*detail);
@@ -623,6 +625,17 @@ fn shadows_for_detail(
 /// once instead, halfway through the fade (see [`fading_out_on`]).
 pub fn fading_out(reach: f32, fade: f32, use_aabb: bool) -> VisibilityRange {
     fading_out_on(WEB, reach, fade, use_aabb)
+}
+
+/// Drawn from `reach` m on, in place of what is [`fading_out`] there, coming in
+/// over the same `fade` m: a lighter mesh of the same thing.
+pub fn taking_over(reach: f32, fade: f32, use_aabb: bool) -> VisibilityRange {
+    VisibilityRange {
+        start_margin: fading_out(reach, fade, use_aabb).end_margin,
+        // (As far as anything is seen.)
+        end_margin: 1.0e6..1.0e6,
+        use_aabb,
+    }
 }
 
 /// [`fading_out`], with no fade on the `web`: on WebGL2, Bevy (0.19) binds
