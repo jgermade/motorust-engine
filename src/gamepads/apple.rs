@@ -21,6 +21,8 @@ use objc2_game_controller::{
     GCDualSenseAdaptiveTriggerPositionalAmplitudes, GCDualSenseGamepad, GCExtendedGamepad,
 };
 
+use super::hid::{DeviceId, DualSenses};
+use super::reports::{Held, Pairing};
 use super::triggers::{Keeper, Mode, TriggerEffect, Why, bike_effects};
 use super::{ActiveController, ClaimedPads, vibration_zones};
 use crate::bike::{BikeState, CollisionImpact, LocalPlayer, Player};
@@ -60,41 +62,53 @@ const AXES: [GamepadAxis; 4] = [
 const CHANGE: f32 = 1e-3;
 
 /// The two adaptive triggers of a connected DualSense, each kept at the
-/// effect it should have (see [`Keeper`]).
+/// effect it should have (see [`Keeper`]): set in the controller's own
+/// reports ([`DualSenses`]) or, where they cannot be read, by GameController,
+/// that some versions of macOS take no notice of.
 struct DualSenseTriggers {
-    left: Held,
-    right: Held,
+    left: Trigger,
+    right: Trigger,
 }
 
-struct Held {
+struct Trigger {
     trigger: Retained<GCDualSenseAdaptiveTrigger>,
     keeper: Keeper,
 }
 
-impl Held {
+impl Trigger {
     fn new(trigger: Retained<GCDualSenseAdaptiveTrigger>) -> Self {
         let keeper = Keeper::default();
         Self { trigger, keeper }
     }
 
-    /// Gives the trigger `target`, if it has not got it (`dt`: since the
-    /// frame before, s).
-    fn hold(&mut self, target: TriggerEffect, dt: f32, which: &str) {
+    /// The mode GameController says it is in.
+    fn mode(&self) -> Mode {
         // SAFETY: GameController, from the main thread.
-        let mode = unsafe { self.trigger.mode() };
-        let has = match mode {
+        match unsafe { self.trigger.mode() } {
             GCDualSenseAdaptiveTriggerMode::Off => Mode::Off,
             GCDualSenseAdaptiveTriggerMode::Feedback => Mode::Feedback,
             GCDualSenseAdaptiveTriggerMode::Weapon => Mode::Weapon,
             GCDualSenseAdaptiveTriggerMode::Vibration => Mode::Vibration,
             GCDualSenseAdaptiveTriggerMode::SlopeFeedback => Mode::SlopeFeedback,
             _ => Mode::Unknown,
-        };
-        let Some(why) = self.keeper.step(target, has, dt) else {
-            return;
-        };
-        // SAFETY: as above.
-        unsafe { apply_effect(&self.trigger, target) };
+        }
+    }
+
+    /// `target`, if the trigger, in the mode `has`, is to be given it (`dt`:
+    /// since the frame before, s).
+    fn due(
+        &mut self,
+        target: TriggerEffect,
+        has: Mode,
+        dt: f32,
+        which: &str,
+    ) -> Option<TriggerEffect> {
+        let answered = self.keeper.answers;
+        let why = self.keeper.step(target, has, dt);
+        if self.keeper.answers && !answered {
+            info!("DualSense: the {which} trigger says it has its effect ({has:?})");
+        }
+        let why = why?;
         if why == Why::Lost && self.keeper.lost <= LOSSES_TOLD {
             info!(
                 "DualSense: the {which} trigger had lost its effect (in {has:?}, wanted {:?}); \
@@ -103,6 +117,7 @@ impl Held {
                 self.keeper.lost,
             );
         }
+        Some(target)
     }
 }
 
@@ -110,9 +125,41 @@ impl Held {
 const LOSSES_TOLD: u32 = 5;
 
 impl DualSenseTriggers {
+    /// By GameController.
     fn update(&mut self, (left, right): (TriggerEffect, TriggerEffect), dt: f32) {
-        self.left.hold(left, dt, "left");
-        self.right.hold(right, dt, "right");
+        for (trigger, target, which) in [
+            (&mut self.left, left, "left"),
+            (&mut self.right, right, "right"),
+        ] {
+            let has = trigger.mode();
+            if let Some(effect) = trigger.due(target, has, dt, which) {
+                // SAFETY: GameController, from the main thread.
+                unsafe { apply_effect(&trigger.trigger, effect) };
+            }
+        }
+    }
+
+    /// In the reports of `device`, one of `all`.
+    fn tell(
+        &mut self,
+        (left, right): (TriggerEffect, TriggerEffect),
+        dt: f32,
+        all: &DualSenses,
+        device: DeviceId,
+    ) {
+        let Some(said) = all.said(device) else {
+            return;
+        };
+        // (A slope is told zone by zone, and said to be feedback.)
+        let has = |mode: Mode, target: TriggerEffect| match (mode, target.mode()) {
+            (Mode::Feedback, Mode::SlopeFeedback) => Mode::SlopeFeedback,
+            _ => mode,
+        };
+        let left = self.left.due(left, has(said.modes.0, left), dt, "left");
+        let right = (self.right).due(right, has(said.modes.1, right), dt, "right");
+        if left.is_some() || right.is_some() {
+            all.tell(device, left, right);
+        }
     }
 
     /// Both free at once, whatever they had.
@@ -146,8 +193,8 @@ fn dualsense(
     // SAFETY: as above.
     let (left, right) = unsafe { (pad.leftTrigger(), pad.rightTrigger()) };
     Some(DualSenseTriggers {
-        left: Held::new(left),
-        right: Held::new(right),
+        left: Trigger::new(left),
+        right: Trigger::new(right),
     })
 }
 
@@ -218,16 +265,37 @@ unsafe fn apply_effect(trigger: &GCDualSenseAdaptiveTrigger, effect: TriggerEffe
 
 /// Los mandos que lee GameController. Solo se puede tocar desde el hilo
 /// principal, así que va como recurso no `Send`.
-#[derive(Default)]
 pub struct ApplePads {
     pads: Vec<Pad>,
+    /// The DualSenses' own reports, and which of them is each pad.
+    dualsenses: Option<DualSenses>,
+    pairing: Pairing<Entity, DeviceId>,
+}
+
+impl Default for ApplePads {
+    fn default() -> Self {
+        Self {
+            pads: Vec::new(),
+            dualsenses: DualSenses::new(),
+            pairing: Pairing::default(),
+        }
+    }
 }
 
 impl Drop for ApplePads {
     fn drop(&mut self) {
         for pad in &mut self.pads {
-            if let Some(ds) = &mut pad.dualsense {
-                ds.turn_off();
+            let Some(ds) = &mut pad.dualsense else {
+                continue;
+            };
+            match &self.dualsenses {
+                Some(all) => {
+                    let off = Some(TriggerEffect::Off);
+                    if let Some(device) = self.pairing.of(pad.entity) {
+                        all.tell(device, off, off);
+                    }
+                }
+                None => ds.turn_off(),
             }
         }
     }
@@ -240,6 +308,19 @@ struct Pad {
     buttons: [f32; BUTTONS.len()],
     axes: [f32; AXES.len()],
     dualsense: Option<DualSenseTriggers>,
+}
+
+impl Pad {
+    /// How its sticks and triggers are.
+    fn held(&self) -> Held {
+        let [lx, ly, rx, ry] = self.axes;
+        let pulled = |trigger| {
+            let at = BUTTONS.iter().position(|&button| button == trigger);
+            at.map_or(0.0, |at| self.buttons[at])
+        };
+        let (left, right) = (GamepadButton::LeftTrigger2, GamepadButton::RightTrigger2);
+        [lx, ly, rx, ry, pulled(left), pulled(right)]
+    }
 }
 
 /// Los mensajes de los mandos, como los manda `bevy::gilrs`.
@@ -448,9 +529,30 @@ pub fn update_dualsense_triggers(
         }
     };
     let dt = time.delta_secs();
-    for pad in &mut apple.pads {
-        if let Some(ds) = &mut pad.dualsense {
-            ds.update(rides(pad.entity).unwrap_or(free), dt);
+    let ApplePads {
+        pads,
+        dualsenses,
+        pairing,
+    } = &mut *apple;
+    if let Some(all) = dualsenses {
+        let held: Vec<_> = (pads.iter())
+            .filter(|pad| pad.dualsense.is_some())
+            .map(|pad| (pad.entity, pad.held()))
+            .collect();
+        pairing.look(&held, &all.held(), dt);
+    }
+    for pad in pads {
+        let Some(ds) = &mut pad.dualsense else {
+            continue;
+        };
+        let effects = rides(pad.entity).unwrap_or(free);
+        match dualsenses {
+            Some(all) => {
+                if let Some(device) = pairing.of(pad.entity) {
+                    ds.tell(effects, dt, all, device);
+                }
+            }
+            None => ds.update(effects, dt),
         }
     }
 }

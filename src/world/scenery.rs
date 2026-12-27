@@ -348,6 +348,11 @@ pub enum SkyStyle {
     /// old print's. For a circuit drawn in ink ([`Scenery::inked`]).
     Cel,
     GoldenHour,
+    /// A clear autumn day after rain, as painted games of old Japan light
+    /// it: a deep, clean blue overhead, pale at the horizon, a sun in clean
+    /// air, warm white, blue shade, a blue haze laying one hill behind
+    /// another, and the colours of the leaves and the flowers in full.
+    ClearAutumn,
     Dusk,
     /// A summer sunset in high country, the hills' long shadows over one
     /// another, graded as a film is: the light of New Zealand.

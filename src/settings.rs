@@ -146,6 +146,10 @@ pub struct Settings {
     /// up to it (see [`crate::render_scale`]); the interface is always drawn
     /// at the window's own.
     pub render_scale: u32,
+    /// Whether, on a Mac, the world drawn at less than that is scaled up by
+    /// MetalFX rather than stretched and sharpened; with the performance
+    /// forced it always is (see [`crate::render_scale::by_metal_fx`]).
+    pub metal_fx: bool,
     /// Whether the shadows and the render scale are lowered and raised as
     /// the frame rate asks, to keep 60 or 120 frames a second (see
     /// [`crate::world::detail`]), instead of as chosen.
@@ -513,6 +517,7 @@ impl Default for Settings {
             flat_at_speed: true,
             grass_tiling: GrassTiling::default(),
             render_scale: DEFAULT_RENDER_SCALE,
+            metal_fx: false,
             force_performance: ForcePerformance::Off,
             show_fps: true,
             show_resolution: false,

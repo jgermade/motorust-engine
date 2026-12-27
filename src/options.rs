@@ -22,7 +22,7 @@ use crate::mapping::{
 };
 use crate::pad_art::{PadArt, PadArts, finish_pad_arts};
 use crate::pause::{DebugOptions, ReturnRate, ReverseRate, SteerRate, StickCurve, TurnLimit};
-use crate::render_scale::{NativeShare, drawn_size};
+use crate::render_scale::{NativeShare, drawn_size, offers_metal_fx};
 use crate::settings::{
     Antialiasing, CHOOSE_FULLSCREEN, ControlsTest, DEFAULT_FRAME_LATENCY, DIFFICULTIES,
     FALSE_STARTS, FORCE_PERFORMANCES, FPS_LIMITS, FRAME_LATENCIES, FULLSCREEN_KINDS, FpsLimit,
@@ -519,6 +519,8 @@ enum GraphicsItem {
     ForcePerformance,
     /// How much of the window's resolution the world is drawn at.
     RenderScale,
+    /// Whether MetalFX scales it up, on a Mac.
+    MetalFx,
     /// How far and fine the shadows are, or automatic.
     Shadows,
     /// How the edges are smoothed.
@@ -734,9 +736,11 @@ fn graphics_items(page: Option<Page>) -> Vec<GraphicsItem> {
     if !WEB {
         items.push(GraphicsItem::Fps);
     }
+    items.extend([GraphicsItem::ForcePerformance, GraphicsItem::RenderScale]);
+    if offers_metal_fx() {
+        items.push(GraphicsItem::MetalFx);
+    }
     items.extend([
-        GraphicsItem::ForcePerformance,
-        GraphicsItem::RenderScale,
         GraphicsItem::Shadows,
         GraphicsItem::Antialiasing,
         GraphicsItem::Relief,
@@ -1057,7 +1061,7 @@ fn section_is_default(
                     settings.resolution,
                     settings.fps,
                     settings.force_performance,
-                    settings.render_scale,
+                    (settings.render_scale, settings.metal_fx),
                     settings.shadows,
                     settings.antialiasing,
                     (
@@ -1151,6 +1155,7 @@ fn reset_section(
             settings.fps = first.fps;
             settings.force_performance = first.force_performance;
             settings.render_scale = first.render_scale;
+            settings.metal_fx = first.metal_fx;
             settings.shadows = first.shadows;
             settings.antialiasing = first.antialiasing;
             settings.relief = first.relief;
@@ -1559,6 +1564,10 @@ fn use_options_menu(
                 // While the performance forced chooses them, they stay.
                 GraphicsItem::RenderScale if change != 0 => {
                     settings.render_scale = cycle(&RENDER_SCALES, settings.render_scale, change);
+                    sounds.write(MenuSound::Move);
+                }
+                GraphicsItem::MetalFx if change != 0 => {
+                    settings.metal_fx = !settings.metal_fx;
                     sounds.write(MenuSound::Move);
                 }
                 GraphicsItem::Fps if change != 0 => {
@@ -2325,6 +2334,10 @@ fn show_options_menu(
                             ),
                         )
                         .automatic(lowered.scale)
+                    }
+                    // With the performance forced, in amber: on by itself.
+                    GraphicsItem::MetalFx => {
+                        Row::check("MetalFX", settings.metal_fx).automatic(lowered.metal_fx)
                     }
                     GraphicsItem::Fps => Row::with_value(
                         match lang {
@@ -3121,7 +3134,10 @@ mod tests {
         // forced, which chooses them when on; a group of their own.
         let forced = at(GraphicsItem::ForcePerformance);
         assert_eq!(at(GraphicsItem::RenderScale), forced + 1);
-        assert_eq!(at(GraphicsItem::Shadows), forced + 2);
+        // (MetalFX, that scales it up, between them on a Mac.)
+        let mac = usize::from(offers_metal_fx());
+        assert_eq!(at(GraphicsItem::Shadows), forced + 2 + mac);
+        assert_eq!(main.contains(&GraphicsItem::MetalFx), mac == 1);
         assert!(starts_group(
             OptionsTab::Graphics,
             None,

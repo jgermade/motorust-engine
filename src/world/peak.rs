@@ -205,10 +205,10 @@ impl Peak {
         };
         // Lava, grey-brown; scoria, a dull red; ash, lighter.
         let scoria = smoothstep(0.5, 0.68, fbm(at / 330.0 + Vec2::splat(4.0), 3));
-        let mut color = mix([0.072, 0.062, 0.06], [0.118, 0.07, 0.052], scoria * 0.8);
+        let mut color = mix([0.045, 0.04, 0.042], [0.08, 0.047, 0.037], scoria * 0.8);
         color = mix(
             color,
-            [0.17, 0.155, 0.145],
+            [0.095, 0.087, 0.084],
             0.7 * smoothstep(0.5, 0.75, streak),
         );
         // Shrubs, then forest, their edges ragged, climbing the ravines.
@@ -227,12 +227,13 @@ impl Peak {
         let shade = 0.3 * hollow.max(0.0) + 0.25 * (fine - 0.5);
         let white = mix([0.8, 0.83, 0.88], [0.5, 0.58, 0.74], shade);
         color = mix(color, white, snow);
-        // Darker down the ravines, lighter on the ridges; and the air.
+        // Darker down the ravines, lighter on the ridges; and a little of the
+        // air (the most of it is the sky's own haze).
         let relief = 1.0 - 0.22 * hollow * (1.0 - 0.6 * snow);
         let color = mix(
             color.map(|c| c * relief),
             [0.3, 0.36, 0.48],
-            0.1 + 0.12 * (1.0 - up),
+            0.02 + 0.04 * (1.0 - up),
         );
         [color[0], color[1], color[2], 1.0]
     }
