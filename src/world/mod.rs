@@ -311,7 +311,8 @@ fn prepare_whole(
     loaded: &HashSet<&'static str>,
     pace: &Pace,
 ) -> Option<Whole> {
-    let since = std::time::Instant::now();
+    // Bevy's clock, not the standard library's, which panics in the browser.
+    let since = bevy::platform::time::Instant::now();
     let (prepared, packs) = pace.both(
         || prepare(circuits, index, textures, pace),
         || prop_pack::read_for(&circuits.at(index).scenery.themes, loaded, pace),
