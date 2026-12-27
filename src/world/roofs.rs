@@ -14,7 +14,7 @@ use super::scenery::{Scenery, Soil};
 use super::structures::{
     DECK_DROP, DECK_FLAT, DECK_SLOPE, TUNNEL_HEIGHT, TUNNEL_SHELL, indices, passing_over,
 };
-use super::terrain::between;
+use super::terrain::{between, is_earth_realm};
 use crate::geometry::{fbm, forward, smoothstep};
 use crate::track::{SURFACE_Y, Track, WALL_DISTANCE};
 
@@ -95,7 +95,8 @@ pub(super) fn roofed(
     grid: (&[f32], &[f32], &[f32]),
 ) -> Vec<Option<Roofed>> {
     // Not in a mine or a hall, whose rock is its own; nor where the ground is
-    // made of blocks, a floor, a city's or the Moon's.
+    // made of blocks, a floor, a city's or the Moon's (but the Earth's, on a
+    // lap that leaves it for the Moon).
     let land = matches!(
         scenery.soil,
         Soil::Rock
@@ -107,11 +108,14 @@ pub(super) fn roofed(
             | Soil::Basalt
             | Soil::Checkered
     );
-    let plain = land && scenery.excavation().is_none() && scenery.look.voxel_size().is_none();
+    let plain = scenery.excavation().is_none() && scenery.look.voxel_size().is_none();
     (scenery.tunnels.iter())
         .map(|&tunnel| {
             let indices = indices(track, tunnel, track.lap_length());
-            plain.then(|| roof(track, &indices, grid))
+            let on_earth = |&index: &usize| is_earth_realm(track.offset_point(index, 0.0));
+            let earth = indices.iter().all(on_earth);
+            let land = land || (scenery.soil == Soil::Lunar && earth);
+            (land && plain).then(|| roof(track, &indices, grid))
         })
         .collect()
 }
