@@ -5,7 +5,8 @@
 //! An effect is not sent once and taken for granted: the system drops it
 //! when the game's window is left or the controller sleeps, and says nothing.
 //! A [`Keeper`] looks at the mode each trigger says it is in, and sends its
-//! effect again when it has lost it.
+//! effect again when it has lost it, and only then: sent again to a trigger
+//! held down, an effect is felt as a step.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
@@ -31,8 +32,6 @@ pub enum Why {
     Changed,
     /// The trigger is no longer in its mode.
     Lost,
-    /// In case it was lost without the trigger's saying so.
-    Again,
 }
 
 /// The least between two effects sent to a trigger (s): a bike over bumps is
@@ -42,8 +41,6 @@ const APART: f32 = 0.1;
 /// How long a trigger has to say it is in its effect's mode (s): it only does
 /// once the controller answers.
 const ANSWERS: f32 = 0.4;
-/// How often an effect is sent again without its being seen lost (s).
-const REFRESH: f32 = 2.0;
 
 /// Keeps a trigger at the effect wanted.
 #[derive(Default)]
@@ -51,6 +48,9 @@ pub struct Keeper {
     /// What it was last sent, and how long ago (s).
     sent: Option<TriggerEffect>,
     since: f32,
+    /// Whether the trigger has said since that it has it: one that never
+    /// says so has not lost it.
+    seen: bool,
     /// How many times it has lost its effect.
     pub lost: u32,
 }
@@ -60,20 +60,19 @@ impl Keeper {
     /// mode `has`, `dt` seconds after the last call; and why.
     pub fn step(&mut self, target: TriggerEffect, has: Mode, dt: f32) -> Option<Why> {
         self.since += dt;
+        self.seen |= self.sent.is_some_and(|sent| has == sent.mode());
         let why = match self.sent {
             None => Why::Changed,
             Some(_) if self.since < APART => return None,
             Some(sent) if !sent.is_substantially_equal(&target) => Why::Changed,
             Some(_) if self.since < ANSWERS => return None,
-            Some(_) if has != Mode::Unknown && has != target.mode() => Why::Lost,
-            // (A free trigger that is free needs nothing.)
-            Some(TriggerEffect::Off) => return None,
-            Some(_) if self.since < REFRESH => return None,
-            Some(_) => Why::Again,
+            Some(_) if self.seen && has != Mode::Unknown && has != target.mode() => Why::Lost,
+            Some(_) => return None,
         };
         self.lost += (why == Why::Lost) as u32;
         self.sent = Some(target);
         self.since = 0.0;
+        self.seen = false;
         Some(why)
     }
 
@@ -365,12 +364,16 @@ mod tests {
     }
 
     #[test]
-    fn a_trigger_gets_its_effect_at_once_and_now_and_then_again() {
-        let mut keeper = Keeper::default();
-        assert_eq!(keeper.step(SLOPE, Mode::Off, FRAME), Some(Why::Changed));
-        let again = sent(&mut keeper, 600, |_| (SLOPE, Mode::SlopeFeedback));
-        assert!((3..=6).contains(&again), "{again} times in 10 s");
-        assert_eq!(keeper.lost, 0);
+    fn a_trigger_gets_its_effect_at_once_and_only_once() {
+        // Sent again to a trigger held down, it is felt as a step. Nor to one
+        // that says it has it, nor to one that says nothing of it or never
+        // says the mode it was sent.
+        for has in [Mode::SlopeFeedback, Mode::Unknown, Mode::Off] {
+            let mut keeper = Keeper::default();
+            assert_eq!(keeper.step(SLOPE, Mode::Off, FRAME), Some(Why::Changed));
+            assert_eq!(sent(&mut keeper, 6000, |_| (SLOPE, has)), 0, "{has:?}");
+            assert_eq!(keeper.lost, 0);
+        }
     }
 
     #[test]
@@ -378,12 +381,11 @@ mod tests {
         let mut keeper = Keeper::default();
         keeper.step(SLOPE, Mode::Off, FRAME);
         sent(&mut keeper, 60, |_| (SLOPE, Mode::SlopeFeedback));
-        // The system has taken it: back within half a second.
+        // The system has taken it: back within half a second, once.
         let back = (0..60).find(|_| keeper.step(SLOPE, Mode::Off, FRAME) == Some(Why::Lost));
         assert!(back.is_some_and(|frame| frame < 30), "{back:?}");
-        // One that never says it has it is not sent it at every frame.
-        let again = sent(&mut keeper, 600, |_| (SLOPE, Mode::Off));
-        assert!(again <= 25, "{again} times in 10 s");
+        assert_eq!(keeper.lost, 1);
+        assert_eq!(sent(&mut keeper, 600, |_| (SLOPE, Mode::Off)), 0);
     }
 
     #[test]
