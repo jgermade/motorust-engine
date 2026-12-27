@@ -53,6 +53,8 @@ pub struct Keeper {
     seen: bool,
     /// How many times it has lost its effect.
     pub lost: u32,
+    /// Whether it has ever said it had one: proof that they reach it.
+    pub answers: bool,
 }
 
 impl Keeper {
@@ -61,6 +63,7 @@ impl Keeper {
     pub fn step(&mut self, target: TriggerEffect, has: Mode, dt: f32) -> Option<Why> {
         self.since += dt;
         self.seen |= self.sent.is_some_and(|sent| has == sent.mode());
+        self.answers |= self.seen && has != Mode::Off;
         let why = match self.sent {
             None => Why::Changed,
             Some(_) if self.since < APART => return None,
@@ -85,6 +88,7 @@ impl Keeper {
 
 /// Target effect configuration for a DualSense adaptive trigger.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
 pub enum TriggerEffect {
     /// Effect is turned off (normal free trigger travel).
     Off,

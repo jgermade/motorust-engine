@@ -81,6 +81,8 @@ pub struct Context {
     pub water: &'static str,
     /// The render scale (%) and the pixels the world is drawn at.
     pub render_scale: u32,
+    /// Whether MetalFX scales it up, when it is drawn smaller.
+    pub metal_fx: bool,
     pub render: String,
     pub fps_limit: String,
     pub resolution: String,
@@ -95,7 +97,7 @@ impl Context {
     fn pairs(&self) -> String {
         format!(
             "state={} mode={} players={} paused={} track={:?} trees={} lighter_far_trees={} \
-             lighter_far_props={} lighter_far_bikes={} lighter_split_screen={} force_performance={} water={} shadows={} antialiasing={} relief={} road_relief={} flat_at_speed={} grass_tiling={} speed_blur={} render_scale={} render={} fps_limit={} \
+             lighter_far_props={} lighter_far_bikes={} lighter_split_screen={} force_performance={} water={} shadows={} antialiasing={} relief={} road_relief={} flat_at_speed={} grass_tiling={} speed_blur={} render_scale={} metal_fx={} render={} fps_limit={} \
              resolution={} fullscreen={} pipelined_rendering={} frame_latency={} window={} ui_scale={:.2}",
             self.state,
             self.mode,
@@ -117,6 +119,7 @@ impl Context {
             self.grass_tiling,
             self.speed_blur,
             self.render_scale,
+            self.metal_fx,
             self.render,
             self.fps_limit,
             self.resolution,
@@ -638,6 +641,7 @@ fn log_performance(
         far_bikes: settings.lighter_far_bikes,
         // As the options say, or as far as the performance forced has come.
         render_scale: render_percent(detail.as_deref()),
+        metal_fx: crate::render_scale::by_metal_fx(&settings),
         render: window.map_or_else(
             || "none".into(),
             |window| {

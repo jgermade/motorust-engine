@@ -39,6 +39,8 @@ pub struct RenderScalePlugin;
 
 impl Plugin for RenderScalePlugin {
     fn build(&self, app: &mut App) {
+        #[cfg(target_os = "macos")]
+        app.add_plugins(metalfx::MetalFxPlugin);
         app.init_resource::<NativeShare>()
             .add_systems(Startup, spawn_scaled_world)
             .add_systems(Update, (find_native_sizes, follow_native_share).chain())
@@ -212,12 +214,46 @@ pub fn render_percent(detail: Option<&Detail>) -> u32 {
 }
 
 /// The world drawn smaller, shown over the whole window by the interface's
-/// camera (the only 2D one): its image is what the 3D cameras draw into.
-#[derive(Component)]
-struct ScaledWorld;
+/// camera (the only 2D one): this image is what the 3D cameras draw into, and
+/// what is shown, unless MetalFX makes another of it (see [`by_metal_fx`]).
+#[derive(Component, Default)]
+struct ScaledWorld(Handle<Image>);
+
+/// Whether there is MetalFX on this system: on macOS, from 13 on.
+pub fn offers_metal_fx() -> bool {
+    #[cfg(target_os = "macos")]
+    return metalfx::there();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Whether there is MetalFX to scale the world up with, as far as is known:
+/// the system has it, and its GPU was not found not to do it (see
+/// `metalfx`).
+pub fn has_metal_fx() -> bool {
+    #[cfg(target_os = "macos")]
+    return metalfx::there() && !metalfx::failed();
+    #[cfg(not(target_os = "macos"))]
+    false
+}
+
+/// Whether the world drawn smaller is scaled up by MetalFX, rather than
+/// stretched and sharpened: where there is MetalFX, if chosen (Options >
+/// Graphics > MetalFX), or while the performance is forced, that lowers the
+/// resolution by itself and shows it less so.
+pub fn by_metal_fx(settings: &Settings) -> bool {
+    (settings.metal_fx || settings.force_performance.is_on()) && has_metal_fx()
+}
+
+#[cfg(target_os = "macos")]
+mod metalfx;
 
 fn spawn_scaled_world(mut commands: Commands) {
-    commands.spawn((ScaledWorld, Sprite::default(), Visibility::Hidden));
+    commands.spawn((
+        ScaledWorld::default(),
+        Sprite::default(),
+        Visibility::Hidden,
+    ));
 }
 
 /// An image `size` pixels big for the 3D cameras to draw into, smoothed
@@ -238,32 +274,44 @@ fn target_image(size: UVec2) -> Image {
 #[allow(clippy::type_complexity)]
 fn scale_the_world(
     mut commands: Commands,
-    // The detail (with the scale chosen) and the screen's own share.
-    (detail, native): (Option<Res<Detail>>, Res<NativeShare>),
+    // The detail (with the scale chosen), the screen's own share and the
+    // options.
+    (detail, native, settings): (Option<Res<Detail>>, Res<NativeShare>, Option<Res<Settings>>),
     window: Query<&Window, With<PrimaryWindow>>,
     mut images: ResMut<Assets<Image>>,
-    mut shown: Query<(&mut Sprite, &mut Visibility), With<ScaledWorld>>,
+    mut shown: Query<(&mut Sprite, &mut Visibility, &mut ScaledWorld)>,
     mut worlds: Query<(&mut RenderTarget, &mut Projection), (With<Camera3d>, Without<PortalView>)>,
     mut interface: Query<
         (Entity, &mut Camera, Has<ContrastAdaptiveSharpening>),
         (With<IsDefaultUiCamera>, Without<Camera3d>),
     >,
 ) {
-    let (Ok(window), Ok((mut sprite, mut visibility))) = (window.single(), shown.single_mut())
+    let (Ok(window), Ok((mut sprite, mut visibility, mut world))) =
+        (window.single(), shown.single_mut())
     else {
         return;
     };
     let full = window.physical_size();
     let size = drawn_size(full, render_percent(detail.as_deref()), *native);
     let scaled = size != full;
+    let by_metal_fx = scaled && settings.as_deref().is_some_and(by_metal_fx);
     if scaled {
         // An image of the size wanted: a new one when the size changes, so
         // that the cameras drawing into it take its size in the same frame.
         if images
-            .get(&sprite.image)
+            .get(&world.0)
             .is_none_or(|image| image.size() != size)
         {
-            sprite.image = images.add(target_image(size));
+            world.0 = images.add(target_image(size));
+        }
+        if !by_metal_fx {
+            if sprite.image != world.0 {
+                sprite.image = world.0.clone();
+            }
+        } else if sprite.image == world.0
+            || (images.get(&sprite.image)).is_none_or(|image| image.size() != full)
+        {
+            sprite.image = images.add(target_image(full));
         }
         let covers = Some(window.size());
         if sprite.custom_size != covers {
@@ -277,7 +325,7 @@ fn scale_the_world(
     });
     for (mut target, mut projection) in &mut worlds {
         let right = match &*target {
-            RenderTarget::Image(image) => scaled && image.handle == sprite.image,
+            RenderTarget::Image(image) => scaled && image.handle == world.0,
             RenderTarget::Window(_) => !scaled,
             _ => false,
         };
@@ -286,7 +334,7 @@ fn scale_the_world(
         }
         *target = if scaled {
             RenderTarget::Image(ImageRenderTarget {
-                handle: sprite.image.clone(),
+                handle: world.0.clone(),
                 scale_factor: 1.0,
             })
         } else {
@@ -307,13 +355,24 @@ fn scale_the_world(
                 ClearColorConfig::None
             };
         }
-        if scaled && !sharpened {
+        #[cfg(target_os = "macos")]
+        if by_metal_fx {
+            commands.entity(camera).insert(metalfx::ScaledUp {
+                from: world.0.clone(),
+                to: sprite.image.clone(),
+            });
+        } else {
+            commands.entity(camera).remove::<metalfx::ScaledUp>();
+        }
+        // (MetalFX sharpens as it scales.)
+        let sharpen = scaled && !by_metal_fx;
+        if sharpen && !sharpened {
             commands.entity(camera).insert(ContrastAdaptiveSharpening {
                 enabled: true,
                 sharpening_strength: SHARPENING,
                 denoise: false,
             });
-        } else if !scaled && sharpened {
+        } else if !sharpen && sharpened {
             commands
                 .entity(camera)
                 .remove::<ContrastAdaptiveSharpening>();
@@ -397,6 +456,20 @@ mod tests {
             capped(NativeShare(0.625), UVec2::ZERO, chosen),
             NativeShare(0.625)
         );
+    }
+
+    #[test]
+    fn metal_fx_scales_the_world_up_if_chosen_or_with_the_performance_forced() {
+        use crate::settings::ForcePerformance;
+        let mut settings = Settings::default();
+        assert!(!settings.metal_fx && !by_metal_fx(&settings));
+        settings.metal_fx = true;
+        assert_eq!(by_metal_fx(&settings), has_metal_fx());
+        settings.metal_fx = false;
+        settings.force_performance = ForcePerformance::Fps60;
+        assert_eq!(by_metal_fx(&settings), has_metal_fx());
+        assert_eq!(has_metal_fx(), offers_metal_fx());
+        assert!(cfg!(target_os = "macos") || !has_metal_fx());
     }
 
     #[test]

@@ -21,6 +21,7 @@ mod lawn;
 pub mod lettering;
 pub mod loading;
 mod lod;
+mod lost_suns;
 pub mod mirror;
 pub mod mountains;
 mod peak;
@@ -130,6 +131,7 @@ impl Plugin for WorldPlugin {
             detail::DetailPlugin,
             shadow_fade::ShadowFadePlugin,
             steady_shadows::SteadyShadowsPlugin,
+            lost_suns::LostSunsPlugin,
             realm::RealmPlugin,
             hours::HoursPlugin,
             relief::ReliefPlugin,

@@ -594,6 +594,8 @@ pub struct Lowered {
     pub shadows: bool,
     pub antialiasing: bool,
     pub relief: bool,
+    /// Not lowered but turned on: MetalFX, if not chosen already.
+    pub metal_fx: bool,
 }
 
 pub fn lowered(settings: &Settings) -> Lowered {
@@ -606,6 +608,7 @@ pub fn lowered(settings: &Settings) -> Lowered {
         shadows: settings.shadows != ShadowQuality::Low,
         antialiasing: settings.antialiasing.is_multisampled(),
         relief: settings.relief == Relief::Parallax,
+        metal_fx: !settings.metal_fx,
     }
 }
 
@@ -1170,7 +1173,12 @@ mod tests {
             ..default()
         };
         let first = lowered(&settings);
-        assert!(first.scale && first.shadows);
+        assert!(first.scale && first.shadows && first.metal_fx);
+        let chosen = Settings {
+            metal_fx: true,
+            ..settings.clone()
+        };
+        assert!(!lowered(&chosen).metal_fx);
         // As the game starts: FXAA and no relief, nothing of them to lower.
         assert!(!first.antialiasing && !first.relief);
         settings.antialiasing = Antialiasing::Msaa;

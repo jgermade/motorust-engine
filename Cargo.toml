@@ -47,6 +47,15 @@ resvg = { version = "0.45", default-features = false, features = ["text"] }
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-game-controller = "0.3"
+# The DualSense's adaptive triggers, set in its own reports (see
+# src/gamepads/hid.rs).
+objc2-core-foundation = "0.3"
+objc2-io-kit = { version = "0.3", features = ["hid"] }
+# MetalFX, called by hand beside wgpu (see src/render_scale/metalfx.rs, that
+# says why not through its own crate); wgpu and objc2-metal, the same
+# versions Bevy uses.
+objc2-metal = "0.3"
+wgpu = { version = "29", default-features = false, features = ["metal"] }
 
 # The same version Bevy uses, to read the CPU time and memory the game itself
 # takes for the performance log (Bevy's own reading is left out on macOS).

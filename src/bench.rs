@@ -12,6 +12,9 @@
 //! so that every one of them is measured all over the track, on the same
 //! roads as the rest; it rides on until it has gone all round and each
 //! setting has been measured for `MOTORUST_BENCH_SECONDS` (10 by default).
+//! `MOTORUST_BENCH_SCENARIOS` (as `1p,1p-render-70`) tries only those, and
+//! `MOTORUST_BENCH_SHORT=1` ends a lap once each has been measured, part way
+//! round: for a quick look, not to compare circuits.
 //! Each lap begins with every setting tried once, unmeasured, while its
 //! shaders compile. The game's share of the CPU is read over each turn, and
 //! where on the lap the frames came slowest and fastest is noted.
@@ -109,6 +112,9 @@ pub struct Scenario {
     pub split_detail: bool,
     /// The render scale (% of the window's resolution).
     pub render_scale: u32,
+    /// Whether it is scaled up by MetalFX, on a Mac (see
+    /// [`crate::render_scale::by_metal_fx`]).
+    pub metal_fx: bool,
     /// The relief of the scenery's textures.
     pub relief: Relief,
     /// Whether the road has relief too.
@@ -151,6 +157,7 @@ pub fn scenarios(tracks: &[usize]) -> Vec<Scenario> {
         far_trees: false,
         split_detail: true,
         render_scale: 100,
+        metal_fx: false,
         relief: Relief::Normal,
         road_relief: false,
         flat_at_speed: true,
@@ -204,6 +211,16 @@ pub fn scenarios(tracks: &[usize]) -> Vec<Scenario> {
                 Scenario {
                     render_scale: 50,
                     ..base("1p-render-50", track)
+                },
+                Scenario {
+                    render_scale: 70,
+                    metal_fx: true,
+                    ..base("1p-render-70-metalfx", track)
+                },
+                Scenario {
+                    render_scale: 50,
+                    metal_fx: true,
+                    ..base("1p-render-50-metalfx", track)
                 },
                 Scenario {
                     relief: Relief::Off,
@@ -284,6 +301,20 @@ pub fn scenarios(tracks: &[usize]) -> Vec<Scenario> {
             ]
         })
         .collect()
+}
+
+/// Those of `scenarios` asked for by name in `value` (as `1p,1p-fxaa`), or
+/// all of them.
+pub fn named(mut scenarios: Vec<Scenario>, value: Option<&str>) -> Vec<Scenario> {
+    let asked: Vec<&str> = (value.unwrap_or_default().split(','))
+        .map(str::trim)
+        .collect();
+    if scenarios.iter().any(|one| asked.contains(&one.name)) {
+        scenarios.retain(|one| asked.contains(&one.name));
+    }
+    // (Elsewhere it would measure the same twice.)
+    scenarios.retain(|one| !one.metal_fx || cfg!(target_os = "macos"));
+    scenarios
 }
 
 /// The tracks asked for in `value` (as `0,2`), or all `count` of them.
@@ -491,6 +522,9 @@ pub struct Bench {
     start_along: f32,
     along: Option<f32>,
     ridden: f32,
+    /// Whether a lap ends once each setting has been measured, wherever on
+    /// it that is.
+    pub short: bool,
     /// When its measuring began (s), and how many quarters of it have been
     /// told in the terminal.
     measuring_since: f32,
@@ -536,6 +570,7 @@ impl Bench {
             start_along: 0.0,
             along: None,
             ridden: 0.0,
+            short: false,
             measuring_since: 0.0,
             quarters: 0,
             spots: Vec::new(),
@@ -749,17 +784,22 @@ impl Plugin for BenchPlugin {
             .filter(|folder| std::fs::create_dir_all(folder).is_ok())
             .or_else(folder)
             .unwrap_or_else(|| PathBuf::from(RESULTS));
-        let scenarios = scenarios(&tracks);
+        let scenarios = named(
+            scenarios(&tracks),
+            (std::env::var("MOTORUST_BENCH_SCENARIOS").ok()).as_deref(),
+        );
         // The performance log of the run goes beside its results, once they
         // are named.
+        let mut bench = Bench::new(
+            circuits,
+            scenarios,
+            measure,
+            machine().trim().to_string(),
+            results,
+        );
+        bench.short = std::env::var("MOTORUST_BENCH_SHORT").is_ok_and(|value| value != "0");
         app.insert_resource(PerfLog::waiting())
-            .insert_resource(Bench::new(
-                circuits,
-                scenarios,
-                measure,
-                machine().trim().to_string(),
-                results,
-            ))
+            .insert_resource(bench)
             .add_systems(Startup, (start_bench, spawn_bench_label))
             .add_systems(
                 Update,
@@ -797,6 +837,7 @@ fn use_setting(scenario: &Scenario, settings: &mut Settings) {
     settings.lighter_far_trees = scenario.far_trees;
     settings.lighter_split_screen = scenario.split_detail;
     settings.render_scale = scenario.render_scale;
+    settings.metal_fx = scenario.metal_fx;
     settings.relief = scenario.relief;
     settings.road_relief = scenario.road_relief;
     settings.flat_at_speed = scenario.flat_at_speed;
@@ -1177,7 +1218,8 @@ fn run_bench(
                 .all(|stretch| stretch.frames.iter().sum::<f32>() >= measure);
             let all_round = bench.ridden >= bench.length;
             let stuck = now - bench.measuring_since > bench.length / STUCK + 60.0;
-            if !(all_round && measured || stuck) {
+            let enough = all_round || bench.short;
+            if !(enough && measured || stuck) {
                 bench.turns += 1;
                 let next_setting = turn_of(bench.turns, bench.tried().len());
                 let scenario = bench.tried()[next_setting].clone();
@@ -1289,8 +1331,8 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
     ) {
         let all = scenarios(&tracks(None, circuits.len()));
-        assert_eq!(all.len(), 28 * circuits.len());
-        let first = &all[..28];
+        assert_eq!(all.len(), 30 * circuits.len());
+        let first = &all[..30];
         assert!(first.iter().all(|scenario| scenario.track == 0));
         // The first the reference; the others one change from it.
         let base = &first[0];
@@ -1333,6 +1375,7 @@ pub mod tests {
                 scenario.far_trees != base.far_trees,
                 scenario.split_detail != base.split_detail && scenario.players == 2,
                 scenario.render_scale != base.render_scale,
+                scenario.metal_fx != base.metal_fx,
                 scenario.relief != base.relief,
                 scenario.road_relief != base.road_relief,
                 scenario.flat_at_speed != base.flat_at_speed,
@@ -1353,6 +1396,21 @@ pub mod tests {
             .position(|scenario| scenario.players == 2)
             .unwrap();
         assert!(first[two..].iter().all(|scenario| scenario.players == 2));
+    }
+
+    #[test]
+    fn only_the_scenarios_asked_for_are_tried() {
+        let all = scenarios(&[0]);
+        let few = named(all.clone(), Some("1p, 1p-render-70"));
+        let names: Vec<_> = few.iter().map(|one| one.name).collect();
+        assert_eq!(names, ["1p", "1p-render-70"]);
+        // None known, or none asked for: all of them (MetalFX's on a Mac).
+        let here = all
+            .iter()
+            .filter(|one| !one.metal_fx || cfg!(target_os = "macos"));
+        let here = here.count();
+        assert_eq!(named(all.clone(), Some("1p-nothing")).len(), here);
+        assert_eq!(named(all, None).len(), here);
     }
 
     #[test]
@@ -1433,7 +1491,7 @@ pub mod tests {
         // The laps made again: one player's one fewer, two players' as many.
         assert_eq!(
             bench.laps.iter().map(|lap| lap.len()).collect::<Vec<_>>(),
-            [19, 8]
+            [21, 8]
         );
     }
 
@@ -1502,7 +1560,7 @@ pub mod tests {
                 scenario.track == first.track && scenario.players == first.players
             }));
         }
-        assert_eq!(laps[0].len(), 20);
+        assert_eq!(laps[0].len(), 22);
         assert_eq!(laps[1].len(), 8);
         assert_eq!(all[laps[2].start].track, 3);
     }
@@ -1597,8 +1655,8 @@ pub mod tests {
         let all = scenarios(&[0]);
         let laps = laps(&all);
         let minutes = minutes(circuits, &all, &laps, MEASURE);
-        // Bahía's two laps: a couple of minutes, not ten.
-        assert!((2..=7).contains(&minutes), "{minutes}");
+        // Bahía's two laps: a few minutes, not ten.
+        assert!((2..=8).contains(&minutes), "{minutes}");
         // (Between its control points, a little shorter than it is.)
         let lap = crate::track::Track::new(&circuits[0].layout).lap_length();
         let rough = rough_length(&circuits[0]) / lap;

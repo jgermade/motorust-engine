@@ -42,16 +42,19 @@ impl Plugin for LoadingPlugin {
             .init_resource::<Settling>()
             .add_systems(
                 PreUpdate,
-                (forget_reloaded_circuits, rebuild_world, settle).chain(),
-            )
-            .add_systems(
-                Update,
+                // (The circuits prepared are put there right after the track
+                // is changed, not in `Update`: the menu chooses there, and
+                // the one just chosen would give what lies beside its roads
+                // to the track of the one left.)
                 (
+                    forget_reloaded_circuits,
+                    rebuild_world,
+                    settle,
                     put_prepared_circuit,
-                    queue_circuits.run_if(preparing_in_the_menus),
                 )
                     .chain(),
             )
+            .add_systems(Update, queue_circuits.run_if(preparing_in_the_menus))
             // The others go when a race starts (and in a championship,
             // which goes from track to track without choosing them, the one
             // left behind): the one raced on is there whole.
@@ -771,6 +774,38 @@ pub mod tests {
         for (&index, work) in work {
             assert_eq!(work.pace.is(Pace::NOW), index == last);
         }
+    }
+
+    /// Chooses, once, the circuit half there, in the very frame it is to be
+    /// made whole.
+    fn choose_the_one_placed(
+        placing: Res<Placing>,
+        mut current: ResMut<CurrentCircuit>,
+        mut chosen: Local<bool>,
+    ) {
+        if let Some((index, ..)) = &placing.0
+            && !*chosen
+        {
+            *chosen = true;
+            current.0 = *index;
+        }
+    }
+
+    pub fn a_circuit_chosen_as_it_is_put_there_gets_its_own_track_on(circuits: &'static Circuits) {
+        let mut app = menu_app(*circuits);
+        app.add_systems(Update, choose_the_one_placed);
+        till(&mut app, |app| {
+            app.world().resource::<CurrentCircuit>().0 != 0 && !loading(app)
+        });
+        app.update();
+        app.update();
+        let chosen = app.world().resource::<CurrentCircuit>().0;
+        assert!(!loading(&app));
+        assert!(there(&mut app).contains(&(chosen, true)));
+        assert_eq!(
+            app.world().resource::<Track>().centerline().len(),
+            Track::new(&circuits.at(chosen).layout).centerline().len()
+        );
     }
 
     pub fn circuits_far_from_the_one_chosen_are_let_go_on(circuits: &'static Circuits) {

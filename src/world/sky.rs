@@ -67,6 +67,10 @@ const HAZE: (f32, f32) = (320.0, 6800.0);
 const MEDITERRANEAN_FOG: (f32, f32) = (300.0, 4200.0);
 /// The haze of a summer day inland: a little nearer than on most days.
 const TEMPERATE_FOG: (f32, f32) = (380.0, 4000.0);
+/// The haze of a clear autumn day: blue, and past the hills nearby, so that
+/// those across the water go one behind another, but a great mountain some
+/// 3 km off keeps its rock dark under its snow.
+const AUTUMN_FOG: (f32, f32) = (1300.0, 6800.0);
 /// Indoors, the colour of the far walls of the room, and a faint haze down
 /// it: the room is a few hundred metres long.
 const INDOOR_HAZE: Color = Color::srgb(0.84, 0.8, 0.74);
@@ -194,6 +198,37 @@ impl Palette {
                     saturation: 0.82,
                     contrast: 1.15,
                     exposure: 0.25,
+                    ..Grade::NONE
+                },
+                glint: GLINT,
+                deep_water: None,
+            },
+            // A clear autumn day in Japan, as a painted game has it rather
+            // than a photograph: a deep, clean blue overhead, that pales to
+            // a band of light blue haze; the sun where the golden hour has
+            // it, a little higher and warm white, so that what it lights
+            // keeps its own colour; the shade deep and blue; and the picture
+            // graded the other way from the film's of the other skies: its
+            // colours a little fuller, its darks dark, its highlights clean.
+            SkyStyle::ClearAutumn => Self {
+                zenith: Color::srgb(0.07, 0.27, 0.66),
+                above_horizon: Color::srgb(0.3, 0.56, 0.88),
+                horizon: Color::srgb(0.68, 0.82, 0.95),
+                glow: 0.35,
+                glow_color: Color::srgb(1.0, 0.94, 0.84),
+                sun_azimuth: 1.35 * std::f32::consts::PI,
+                sun_elevation: 0.42,
+                sun_disc: Color::srgb(1.0, 0.97, 0.88),
+                sunlight: Color::srgb(1.0, 0.93, 0.8),
+                sunlight_strength: 1.35,
+                ambient: Color::srgb(0.62, 0.77, 1.0),
+                ambient_brightness: 430.0,
+                clouds: Color::WHITE,
+                fog: AUTUMN_FOG,
+                grade: Grade {
+                    saturation: 1.05,
+                    contrast: 1.26,
+                    highlight_saturation: 0.9,
                     ..Grade::NONE
                 },
                 glint: GLINT,
@@ -2619,6 +2654,7 @@ mod tests {
             SkyStyle::Cel,
             SkyStyle::Mediterranean,
             SkyStyle::GoldenHour,
+            SkyStyle::ClearAutumn,
             SkyStyle::Dusk,
             SkyStyle::HighCountry,
             SkyStyle::Daybreak,
@@ -2682,6 +2718,20 @@ mod tests {
         assert!(clear.grade.exposure > 0.0);
         assert_eq!(day.grade, Grade::NONE);
         assert_eq!(dusk.grade, Grade::NONE);
+        // The clear autumn day: a deep blue overhead, deeper than the golden
+        // hour's; its sun nearly white, where the golden hour's is; its
+        // shade darker, its colours not dulled, its haze blue.
+        let autumn = Palette::of(SkyStyle::ClearAutumn);
+        assert!(vivid(autumn.sky_color(Vec3::Y)) > vivid(clear.sky_color(Vec3::Y)));
+        let white = autumn.sunlight.to_srgba();
+        assert!(white.red > white.blue && white.red - white.blue < 0.25);
+        assert!(autumn.sun_elevation > clear.sun_elevation);
+        assert_eq!(autumn.sun_azimuth, clear.sun_azimuth);
+        assert!(autumn.ambient_brightness < clear.ambient_brightness);
+        assert!(autumn.grade.saturation > 1.0 && autumn.grade.saturation < 1.1);
+        let haze = autumn.horizon.to_srgba();
+        assert!(haze.blue > haze.red + 0.2);
+        assert!(autumn.fog.1 < super::super::sea::SEA_EXTENT);
         // The Mediterranean summer: graded as a photograph, less saturated,
         // with more contrast, its highlights paler and a touch warm; its
         // sky less vivid than the plain day's and its horizon paler, its
