@@ -32,6 +32,8 @@ const SUNK: f32 = 12.0;
 /// How deep the widest ravines are cut (m), those between them and the
 /// gullies between these; and how many there would be all round.
 const RAVINES: [(f32, f32); 4] = [(34.0, 17.0), (21.0, 39.0), (11.0, 83.0), (5.0, 171.0)];
+/// Nothing is cut within this share of its radius from its middle.
+const TOP: f32 = 0.03;
 /// How high its crags stand (m), about how far apart (m).
 const CRAGS: (f32, f32) = (17.0, 95.0);
 
@@ -105,6 +107,10 @@ impl Peak {
     fn carving(&self, point: Vec2) -> f32 {
         let out = point - self.center;
         let reach = out.length() / self.radius;
+        if reach < TOP {
+            // (Its very top lies no way from its middle.)
+            return 0.0;
+        }
         // (Counted from its back, which is not drawn: no seam shows.)
         let turn = self.facing.angle_to(out) / std::f32::consts::TAU;
         let foot = 1.0 - smoothstep(0.7, 0.98, reach);
@@ -121,7 +127,7 @@ impl Peak {
             let ravine = 1.0 - (2.0 * noise - 1.0).abs();
             cut += depth * drawn * ravine * ravine;
         }
-        let high = smoothstep(0.03, 0.2, reach);
+        let high = smoothstep(TOP, 0.2, reach);
         let (tall, apart) = CRAGS;
         let crag = 1.0 - (2.0 * fbm(point / apart, 3) - 1.0).abs();
         (tall * (crag - 0.75) - cut) * high * foot
@@ -268,6 +274,7 @@ mod tests {
         assert!((floats(Mesh::ATTRIBUTE_NORMAL).iter()).all(|n| n[1] > 0.0));
         // Its triangles face up too.
         let positions = floats(Mesh::ATTRIBUTE_POSITION);
+        assert!(positions.iter().flatten().all(|at| at.is_finite()));
         let indices: Vec<usize> = mesh.indices().unwrap().iter().collect();
         for triangle in indices.chunks(3) {
             let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(positions[triangle[k]]));

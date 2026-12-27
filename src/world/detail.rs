@@ -30,7 +30,10 @@ use bevy::anti_alias::smaa::Smaa;
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::VisibilityRange;
 use bevy::core_pipeline::core_3d::CORE_3D_DEPTH_FORMAT;
-use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
+use bevy::light::{
+    CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap,
+    SimulationLightSystems,
+};
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, WgpuFeatures};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
@@ -54,9 +57,10 @@ pub enum Level {
     /// the shadows soft, blurred at their edges, all the way out (and
     /// lighter to draw than high).
     Soft,
-    /// Three out to 150 m.
+    /// Three out to 220 m.
     Medium,
-    /// Two out to 90 m, 1024 texels each.
+    /// Two out to 160 m; with the screen split (or on the web), 1024 texels
+    /// each, and split no further than 90 m.
     Low,
 }
 
@@ -278,10 +282,15 @@ impl Detail {
 
     /// The sun's shadow cascades (see [`Level`]).
     pub fn cascades(self) -> CascadeShadowConfig {
+        // (Where they end there is a front that goes along ahead of the
+        // bike, light beyond it and shade this side of it: plain to see where
+        // a whole cliff's shade lies on the road, the nearer the plainer. So
+        // the lower levels save on maps, not much on how far they reach.)
         let (num_cascades, first_cascade_far_bound, maximum_distance) = match self.shadows() {
             Level::High | Level::Soft => (4, 25.0, 250.0),
-            Level::Medium => (3, 20.0, 150.0),
-            Level::Low => (2, 20.0, 90.0),
+            Level::Medium => (3, 22.0, 220.0),
+            Level::Low if self.split => (2, 20.0, 90.0),
+            Level::Low => (2, 25.0, 160.0),
         };
         CascadeShadowConfigBuilder {
             num_cascades,
@@ -295,7 +304,8 @@ impl Detail {
     /// How many texels wide each shadow cascade is.
     pub fn shadow_map(self) -> usize {
         match self.shadows() {
-            Level::Low | Level::Soft => 1024,
+            Level::Soft => 1024,
+            Level::Low if self.split || WEB => 1024,
             _ => 2048,
         }
     }
@@ -305,7 +315,8 @@ impl Detail {
 /// (s) each look takes; how long after a change (or the start of a race,
 /// or the pause) the frames are not looked at; under what share of the
 /// target it goes down, and from what share it keeps up; and whether it
-/// goes down several rungs at once when far short.
+/// goes down several rungs at once when far short; and whether a step up
+/// waits until nobody is racing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pace {
     window: f32,
@@ -313,15 +324,19 @@ pub struct Pace {
     falls_short: f32,
     keeps_up: f32,
     jumps: bool,
+    waits: bool,
 }
 
-/// The shadows alone: unhurried.
+/// The shadows alone: unhurried, and never better in the middle of a race:
+/// every shadow in sight changes with a level, and down and up again as the
+/// frame rate comes and goes is a flicker.
 pub const SHADOWS_PACE: Pace = Pace {
     window: 2.0,
     settle: 3.0,
     falls_short: 0.9,
     keeps_up: 0.97,
     jumps: false,
+    waits: true,
 };
 /// The performance forced: a look every second, down as soon as the rate
 /// falls a little short, as many rungs as it falls short by.
@@ -331,6 +346,7 @@ pub const PERFORMANCE_PACE: Pace = Pace {
     falls_short: 0.95,
     keeps_up: 0.98,
     jumps: true,
+    waits: false,
 };
 /// How much faster each rung down is reckoned to draw, to tell how many
 /// to go down at once; and the most at once.
@@ -363,6 +379,10 @@ pub struct AutoQuality {
     /// rest), whose frames are not looked at.
     stepped_up: Option<f32>,
     changed: f32,
+    /// A step up earned in a race, taken once it rests (see [`Pace`]); and
+    /// one just taken so, not raced with yet.
+    earned: bool,
+    untried: bool,
 }
 
 impl Default for AutoQuality {
@@ -376,14 +396,25 @@ impl Default for AutoQuality {
             hold: HOLD.0,
             stepped_up: None,
             changed: f32::NEG_INFINITY,
+            earned: false,
+            untried: false,
         }
     }
 }
 
 impl AutoQuality {
     /// Not looking (in the menus, or paused): what was being looked at
-    /// goes, and the first frames after are let settle.
+    /// goes, and the first frames after are let settle. A step up earned is
+    /// taken now, with no race to see it.
     pub fn rest(&mut self, now: f32) {
+        if self.earned && self.step > 0 {
+            self.step -= 1;
+            self.untried = true;
+        }
+        self.earned = false;
+        if self.untried {
+            self.stepped_up = Some(now);
+        }
         self.frames.clear();
         self.steady = None;
         self.changed = now;
@@ -412,6 +443,7 @@ impl AutoQuality {
         if now - self.changed < pace.settle {
             return self.step;
         }
+        self.untried = false;
         if self.frames.is_empty() {
             self.began = now - dt;
         }
@@ -424,6 +456,7 @@ impl AutoQuality {
         self.frames.clear();
         if rate < target * pace.falls_short {
             self.steady = None;
+            self.earned = false;
             if self.step < last {
                 // A step up soon undone: wait longer before the next one.
                 if self.stepped_up.is_some_and(|up| now - up < UNDONE) {
@@ -440,7 +473,9 @@ impl AutoQuality {
             }
         } else if rate >= target * pace.keeps_up {
             let steady = *self.steady.get_or_insert(began);
-            if now - steady >= self.hold && self.step > 0 {
+            if now - steady >= self.hold && self.step > 0 && pace.waits {
+                self.earned = true;
+            } else if now - steady >= self.hold && self.step > 0 {
                 self.step -= 1;
                 self.stepped_up = Some(now);
                 self.changed = now;
@@ -468,7 +503,11 @@ impl Plugin for DetailPlugin {
                     choose_detail,
                     (shadows_for_detail, reach_for_detail, antialias),
                 )
-                    .chain(),
+                    .chain()
+                    // (The maps are laid as the level says from the first
+                    // frame: laid as the last one said and read as this one
+                    // does, whole shadows are gone for a frame.)
+                    .before(SimulationLightSystems::UpdateDirectionalLightCascades),
             );
     }
 }
@@ -515,8 +554,15 @@ fn adapt_quality(
         None => (settings.fps.target(), &SHADOWS_PACE),
     };
     let rungs = ladder(on);
-    let was = rungs[auto.step.min(rungs.len() - 1)];
-    let step = auto.frame(now, time.delta_secs(), target, pace, rungs.len());
+    let at = auto.step.min(rungs.len() - 1);
+    let was = rungs[at];
+    // (The shadows never get better in the middle of a race, with the
+    // performance forced neither.)
+    let pace = Pace {
+        waits: at > 0 && rungs[at - 1].level != was.level,
+        ..*pace
+    };
+    let step = auto.frame(now, time.delta_secs(), target, &pace, rungs.len());
     // Multisampling on or off, every pipeline is made again: what they
     // draw vanishes a moment, and the frames are not as they will be.
     if rungs[step].msaa != was.msaa {
@@ -607,6 +653,14 @@ fn shadows_for_detail(
     // (A sun new in the sky has them too.)
     if (*done == Some(*detail) && raised.is_empty()) || sunlight.is_empty() {
         return;
+    }
+    if done.is_none_or(|was| was.shadows() != detail.shadows()) {
+        info!(
+            "Shadows: {:?}, out to {:?} m, {} texels",
+            detail.shadows(),
+            detail.cascades().bounds.last(),
+            detail.shadow_map()
+        );
     }
     *done = Some(*detail);
     for mut cascades in &mut sunlight {
@@ -876,13 +930,17 @@ mod tests {
         // Soft: as far as high, as soft as low.
         let soft = at(Level::Soft, false);
         assert_eq!(soft.cascades().bounds, high.cascades().bounds);
-        assert_eq!(soft.shadow_map(), at(Level::Low, false).shadow_map());
+        assert_eq!(soft.shadow_map(), 1024);
         assert_eq!(Level::of(ShadowQuality::Soft), Some(Level::Soft));
         // Split, lighter whatever the level.
         let split = at(Level::High, true);
         assert!(split.reach() < high.reach());
         assert_eq!(split.shadow_map(), 1024);
         assert_eq!(split.cascades().bounds.len(), 2);
+        assert_eq!(split.cascades().bounds.last(), Some(&90.0));
+        // The lowest level's shade does not end right ahead of the bike.
+        let low = at(Level::Low, false).cascades();
+        assert!(*low.bounds.last().unwrap() >= 150.0);
         assert!(split.tree_levels()[0] < high.tree_levels()[0]);
     }
 
@@ -903,7 +961,7 @@ mod tests {
     }
 
     #[test]
-    fn the_automatic_quality_goes_down_while_short_and_back_up_when_it_keeps_up() {
+    fn the_automatic_shadows_go_down_while_short_and_back_up_between_races() {
         let mut auto = AutoQuality::default();
         auto.rest(0.0);
         assert_eq!(level(&auto), Level::High);
@@ -915,19 +973,34 @@ mod tests {
         assert_eq!(level(&auto), Level::Low);
         let now = run(&mut auto, now, 10.0, 45.0);
         assert_eq!(level(&auto), Level::Low);
-        // Keeping up at 60: not at once, but after a while, back up.
-        let now = run(&mut auto, now, 8.0, 60.0);
+        // Keeping up at 60: not at once, nor in the middle of the race, but
+        // once it is over, one level up, and no more for resting longer.
+        let now = run(&mut auto, now, 40.0, 60.0);
         assert_eq!(level(&auto), Level::Low);
-        let now = run(&mut auto, now, 10.0, 60.0);
+        auto.rest(now);
+        assert_eq!(level(&auto), Level::Medium);
+        let now = now + 60.0;
+        auto.rest(now);
         assert_eq!(level(&auto), Level::Medium);
         // That was too much: down again, and the next step up waits twice
         // as long.
         let now = run(&mut auto, now, 5.5, 45.0);
         assert_eq!(level(&auto), Level::Low);
         let now = run(&mut auto, now, 16.0, 60.0);
+        auto.rest(now);
         assert_eq!(level(&auto), Level::Low, "not after the first hold");
-        run(&mut auto, now, 10.0, 60.0);
+        let now = run(&mut auto, now, 28.0, 60.0);
+        auto.rest(now);
         assert_eq!(level(&auto), Level::Medium);
+        // Earned, but short again before the race is over: not taken.
+        let mut auto = AutoQuality {
+            step: 1,
+            ..default()
+        };
+        let now = run(&mut auto, 0.0, 20.0, 60.0);
+        let now = run(&mut auto, now, 4.5, 45.0);
+        auto.rest(now);
+        assert_eq!(level(&auto), Level::Low);
     }
 
     /// `seconds` of frames at `fps` from `from` (s) with the performance

@@ -228,6 +228,7 @@ pub fn bike_effects(
 #[cfg(any(test, feature = "testing"))]
 mod tests {
     use super::*;
+    use bevy::math::Vec2;
 
     #[test]
     fn trigger_effect_substantially_equal_detects_tolerances() {

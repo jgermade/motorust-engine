@@ -3,15 +3,17 @@
 //! from the ground on one side of the tunnel over to that on the other, on
 //! the same grid, of the same grass and rock and in the same colours, up to
 //! the mouths, where it is cut off. The hill goes on over the road with no
-//! seam. (Where another road passes over the tunnel, its rock carries it
-//! instead: see [`super::structures`].)
+//! seam; and where another road passes over the tunnel, up to that road and
+//! under it.
 
 use std::ops::Range;
 
 use bevy::prelude::*;
 
 use super::scenery::{Scenery, Soil};
-use super::structures::{TUNNEL_HEIGHT, TUNNEL_SHELL, indices, road_passes_over};
+use super::structures::{
+    DECK_DROP, DECK_FLAT, DECK_SLOPE, TUNNEL_HEIGHT, TUNNEL_SHELL, indices, passing_over,
+};
 use super::terrain::between;
 use crate::geometry::{fbm, forward, smoothstep};
 use crate::track::{SURFACE_Y, Track, WALL_DISTANCE};
@@ -109,7 +111,7 @@ pub(super) fn roofed(
     (scenery.tunnels.iter())
         .map(|&tunnel| {
             let indices = indices(track, tunnel, track.lap_length());
-            (plain && !road_passes_over(track, &indices)).then(|| roof(track, &indices, grid))
+            plain.then(|| roof(track, &indices, grid))
         })
         .collect()
 }
@@ -191,8 +193,22 @@ fn roof(track: &Track, indices: &[usize], (xs, zs, ground): (&[f32], &[f32], &[f
                     let slope = (over - top(back, 0.0, lateral)) / (4.0 * step);
                     over += slope.clamp(-0.8, 0.8) * out;
                 }
-                over.lerp(here, smoothstep(JOINS, TUNNEL_SHELL, away))
-                    .max(here)
+                // Up, or down, to the road that passes over it there, if any
+                // does.
+                let deck = passing_over(track, indices[0], last, point, road(k)).map(|above| {
+                    let level = track.height_beside(&above) - DECK_DROP;
+                    (level, above.distance)
+                });
+                if let Some((level, distance)) = deck {
+                    let ends = DECK_FLAT + DECK_SLOPE;
+                    over = level.lerp(over, smoothstep(DECK_FLAT, ends, distance));
+                }
+                let height = over
+                    .lerp(here, smoothstep(JOINS, TUNNEL_SHELL, away))
+                    .max(here);
+                // (Never through it.)
+                deck.filter(|&(_, distance)| distance < DECK_FLAT)
+                    .map_or(height, |(level, _)| height.min(level.max(here)))
             } else {
                 here
             };

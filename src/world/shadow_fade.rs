@@ -1,8 +1,8 @@
 //! Bevy draws the sun's shadows out to the end of its last cascade and no
 //! further: a shadow comes in all at once as what casts it crosses that
 //! distance, a pop-in plain to see on an open road. Its shadow shader is
-//! patched as it loads, so that shadows fade out over the last fifth of the
-//! last cascade instead and come in softly. If the code it is patched in is
+//! patched as it loads, so that shadows fade out over the last half of what
+//! they reach instead and come in softly. If the code it is patched in is
 //! not found (another version of Bevy), the shader is left as it is, and a
 //! warning says so.
 
@@ -15,10 +15,10 @@ const MODULE: &str = "bevy_pbr::shadows";
 /// blend between cascades, before it returns.
 const ANCHOR: &str = "    return shadow;\n}\n\nfn cascade_debug_visualization";
 /// The fade, marked so it is put in once.
-const FADE: &str = "    // motorust: fade out over the last fifth of the last cascade, so a
+const FADE: &str = "    // motorust: fade out over the last half of what they reach, so a
     // shadow comes in softly rather than all at once.
     let last_far_bound = (*light).cascades[(*light).num_cascades - 1u].far_bound;
-    shadow = mix(shadow, 1.0, smoothstep(0.8 * last_far_bound, last_far_bound, -view_z));
+    shadow = mix(shadow, 1.0, smoothstep(0.5 * last_far_bound, last_far_bound, -view_z));
 ";
 
 /// `source` (Bevy's shadow shader) with the fade, if it has the place for
@@ -93,7 +93,7 @@ mod tests {
     fn the_far_shadows_fade_once() {
         let shader = "fn fetch_directional_shadow() -> f32 {\n    var shadow = 0.5;\n    return shadow;\n}\n\nfn cascade_debug_visualization() {}\n";
         let patched = fade_far_shadows(shader).expect("the place is there");
-        assert!(patched.contains("smoothstep(0.8 * last_far_bound, last_far_bound, -view_z)"));
+        assert!(patched.contains("smoothstep(0.5 * last_far_bound, last_far_bound, -view_z)"));
         // Before it returns, and only there.
         let fade = patched.find("shadow = mix").unwrap();
         assert!(fade < patched.find("return shadow;").unwrap());

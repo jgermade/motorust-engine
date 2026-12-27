@@ -32,9 +32,9 @@ const OTHER_STRETCH: usize = 60;
 /// Where another stretch passes over a tunnel, the rock carries it: just
 /// below its asphalt as far as this from its centre line (m), and down to
 /// the rest of the rock over this much further.
-const DECK_FLAT: f32 = WALL_DISTANCE + 1.5;
-const DECK_SLOPE: f32 = 12.0;
-const DECK_DROP: f32 = 0.3;
+pub(super) const DECK_FLAT: f32 = WALL_DISTANCE + 1.5;
+pub(super) const DECK_SLOPE: f32 = 12.0;
+pub(super) const DECK_DROP: f32 = 0.3;
 /// The wisps that lie the way the road goes on a sea of clouds, where water
 /// glints: from the blue of their shade to white.
 const WISP: Color = Color::linear_rgb(1.5, 1.7, 2.1);
@@ -645,7 +645,7 @@ impl Tunnels {
 /// over the tunnel through the `count` segments from `from` on, whose road
 /// is at `height` there: the nearest away from the tunnel and its
 /// approaches, if it is above the tunnel's rock.
-fn passing_over(
+pub(super) fn passing_over(
     track: &Track,
     from: usize,
     count: usize,
@@ -656,17 +656,6 @@ fn passing_over(
     let skipped = (count + 2 * OTHER_STRETCH).min(n - 1);
     let over = track.nearest_among(point, (from + count + OTHER_STRETCH) % n, n - skipped);
     (track.height_beside(&over) > height + TUNNEL_HEIGHT + 2.0).then_some(over)
-}
-
-/// Whether another stretch of the road passes over the tunnel through the
-/// points `indices`, over its rock or the slopes that carry it there.
-pub(super) fn road_passes_over(track: &Track, indices: &[usize]) -> bool {
-    let (first, count) = (indices[0], indices.len() - 1);
-    indices.iter().step_by(4).any(|&index| {
-        let here = track.surface_point(index, 0.0);
-        passing_over(track, first, count, here.xz(), here.y)
-            .is_some_and(|over| over.distance < TUNNEL_SHELL + DECK_FLAT + DECK_SLOPE)
-    })
 }
 
 /// Los puntos del trazado de un tramo, en orden de carrera.
@@ -2257,7 +2246,7 @@ pub mod tests {
     pub fn the_land_goes_on_over_a_tunnel_with_no_step_on(
         circuits: &'static crate::circuits::Circuits,
     ) {
-        let mut checked = 0;
+        let (mut checked, mut crossed) = (0, 0);
         for circuit in circuits.iter() {
             let track = Track::new(&circuit.layout);
             if circuit.scenery.tunnels.is_empty() {
@@ -2279,6 +2268,20 @@ pub mod tests {
                             "{}: {over:.1} m over the road at {index}, {lateral}",
                             circuit.name
                         );
+                        // Where another road passes over it, never through
+                        // that road, and close under it.
+                        let first = track.index_at(tunnel.from);
+                        let count = indices(&track, *tunnel, track.lap_length()).len() - 1;
+                        let above = passing_over(&track, first, count, at, road);
+                        if let Some(above) = above.filter(|over| over.distance < WALL_DISTANCE) {
+                            let under = track.height_beside(&above) - roof.height_drawn(at);
+                            assert!(
+                                (0.02..1.2).contains(&under),
+                                "{}: {under:.2} m under the road over it, at {index}, {lateral}",
+                                circuit.name
+                            );
+                            crossed += 1;
+                        }
                     }
                     for side in [-1.0, 1.0] {
                         let at = track.offset_point(index, side * (TUNNEL_SHELL + 5.5));
@@ -2292,7 +2295,10 @@ pub mod tests {
                 }
             }
         }
-        assert!(checked > 0);
+        assert!(
+            checked > 0 && crossed > 0,
+            "{checked} tunnels, {crossed} points"
+        );
     }
 
     pub fn concrete_bridges_have_a_deck_out_to_the_walls_on(
