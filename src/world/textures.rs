@@ -1551,13 +1551,6 @@ fn block_faces() -> Image {
 /// An sRGB texture of `width` × `height` pixels that repeats both ways, with
 /// its mipmaps, from the colour of each pixel.
 fn tiling(width: u32, height: u32, pixel: impl Fn(u32, u32) -> Color) -> Image {
-    let mut image = tiling_level(width, height, pixel);
-    generate_mipmaps(&mut image);
-    image
-}
-
-/// [`tiling`]'s first level alone, opaque, without its mipmaps.
-fn tiling_level(width: u32, height: u32, pixel: impl Fn(u32, u32) -> Color) -> Image {
     // Through the table of the sRGB curve, not its `powf` for each pixel.
     let byte = to_8_bits(true);
     let data = (0..width * height)
@@ -1578,6 +1571,7 @@ fn tiling_level(width: u32, height: u32, pixel: impl Fn(u32, u32) -> Color) -> I
         RenderAssetUsages::RENDER_WORLD,
     );
     image.sampler = sampler(ImageAddressMode::Repeat);
+    generate_mipmaps(&mut image);
     image
 }
 
@@ -1631,39 +1625,42 @@ fn falls() -> Image {
     })
 }
 
-/// How much of the planks' texture down it each board takes (with the gap
-/// before it), and the gap (see [`planks`]).
-pub const PLANK_BOARD: f32 = 1.0 / 8.0;
-pub const PLANK_GAP: f32 = 2.0 / 128.0;
-
 /// Wooden planks laid across: eight boards, each of its own tone, with
-/// grain along them and gaps between them, dark and see-through (alpha 0):
-/// a material that cuts its texture out (`AlphaMode::Mask`), as the wooden
-/// bridges' decks, shows what is under them through the gaps; the rest
-/// draw them dark.
+/// grain along them, their edges worn round, and between them a gap: the
+/// thickness of the board after it, dimmer the deeper, and the dark.
+///
+/// The gap is painted, not cut out: a few centimetres wide, from the saddle
+/// it is under a pixel tall a few metres ahead, and cut out it came and
+/// went in dashes that crawled as the bike moved. Painted, the texture's
+/// smaller levels blend it into its boards as it gets thinner.
 fn planks() -> Image {
-    const SIZE: u32 = 128;
-    const BOARDS: u32 = (1.0 / PLANK_BOARD) as u32;
+    const WIDTH: u32 = 256;
+    const HEIGHT: u32 = 512;
+    const BOARDS: u32 = 8;
+    // Of each board's rows: the dark of the gap, the thickness of the board
+    // seen in it, and how far in its edges are worn.
+    const ROWS: u32 = HEIGHT / BOARDS;
+    const DARK: f32 = 3.0;
+    const THICKNESS: f32 = 4.0;
+    const WORN: f32 = 5.0;
     let wood = Color::srgb(0.58, 0.36, 0.18).to_linear();
-    let gap = |y: u32| (y as f32 / SIZE as f32).rem_euclid(PLANK_BOARD) < PLANK_GAP;
-    let mut image = tiling_level(SIZE, SIZE, |x, y| {
-        let board = y * BOARDS / SIZE;
-        if gap(y) {
-            return Color::srgb(0.16, 0.09, 0.04);
-        }
+    tiling(WIDTH, HEIGHT, |x, y| {
+        let board = y / ROWS;
+        let row = (y % ROWS) as f32 + 0.5;
         let tone = 0.82 + 0.3 * random01(board + 17);
-        let point = Vec2::new(x as f32 / 14.0, y as f32 * 1.6 + board as f32 * 31.0);
+        let point = Vec2::new(x as f32 / 28.0, y as f32 * 0.8 + board as f32 * 31.0);
         let grain = 0.85 + 0.3 * value_noise(point);
-        Color::LinearRgba(wood * (tone * grain))
-    });
-    let data = image.data.as_mut().expect("its pixels");
-    for (i, pixel) in data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        if gap(i as u32 / SIZE) {
-            pixel[3] = 0;
-        }
-    }
-    generate_mipmaps(&mut image);
-    image
+        let top = DARK + THICKNESS;
+        let shade = if row < DARK {
+            0.1
+        } else if row < top {
+            0.16 + 0.34 * (row - DARK) / THICKNESS
+        } else {
+            let worn = ((row - top) / WORN).min((ROWS as f32 - row) / WORN);
+            0.72 + 0.28 * worn.clamp(0.0, 1.0)
+        };
+        Color::LinearRgba(wood * (tone * grain * shade))
+    })
 }
 
 /// Layers of sandstone down the texture: bands of cream, salmon, rust and
@@ -1913,18 +1910,23 @@ mod tests {
     }
 
     #[test]
-    fn the_planks_are_solid_with_see_through_gaps_between_them() {
+    fn the_planks_have_dark_gaps_painted_that_fade_into_them_from_afar() {
         let image = planks();
-        // Eight boards down the texture, each 16 px: its first two rows the
-        // gap before it.
-        for y in 0..128 {
-            let alpha = pixel(&image, 40, y)[3];
-            if y % 16 < 2 {
-                assert_eq!(alpha, 0, "a gap at {y}");
-            } else {
-                assert_eq!(alpha, 255, "a board at {y}");
-            }
+        let light = |y: u32| {
+            let [r, g, b, alpha] = pixel(&image, 80, y);
+            // None of it cut out: a gap thinner than a pixel would flicker.
+            assert_eq!(alpha, 255, "a hole at {y}");
+            u32::from(r) + u32::from(g) + u32::from(b)
+        };
+        // Eight boards down the texture, each 64 rows, the gap before it.
+        for board in 0..8 {
+            let (gap, middle) = (light(board * 64 + 1), light(board * 64 + 36));
+            assert!(3 * gap < 2 * middle, "board {board}: {gap} and {middle}");
         }
+        assert!(
+            image.texture_descriptor.mip_level_count > 6,
+            "smaller levels to blend the gaps in"
+        );
     }
 
     #[test]

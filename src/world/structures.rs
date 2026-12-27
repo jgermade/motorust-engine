@@ -15,7 +15,7 @@ use super::scenery::{
     Scenery, Soil, Span, Water,
 };
 use super::terrain::{CLIFF_NORMAL_Y, GRASS_TILE, Ground, GroundMesh, Terrain};
-use super::textures::{PLANK_BOARD, PLANK_GAP, WorldTextures};
+use super::textures::WorldTextures;
 use crate::geometry::{fbm, random01, smoothstep};
 use crate::track::{Nearest, SURFACE_Y, Track, WALL_DISTANCE};
 
@@ -83,9 +83,6 @@ const DECK_TILE: f32 = 4.0;
 /// and the colours of the wood.
 const PLANK_TILE: f32 = 4.0;
 const PLANK_LIFT: f32 = 0.02;
-/// How thick the boards of a wooden bridge are (m), seen through the gaps
-/// between them.
-const PLANK_THICKNESS: f32 = 0.07;
 const POST_WOOD: Color = Color::srgb(0.34, 0.2, 0.09);
 const RAIL_WOOD: Color = Color::srgb(0.52, 0.33, 0.15);
 /// An old bridge's wood, weathered grey.
@@ -106,7 +103,7 @@ pub fn structure_pieces(
     let mut ground = Vec::new();
     let lap = track.lap_length();
     lamps.extend(super::lava::lights(track, terrain, scenery));
-    for tunnel in scenery.tunnels {
+    for (number, tunnel) in scenery.tunnels.iter().enumerate() {
         // Indoors, a tunnel is only a stretch under something else (a table,
         // another stretch of the road), which draws itself.
         if scenery.soil == Soil::Floor {
@@ -125,7 +122,9 @@ pub fn structure_pieces(
             continue;
         }
         let indices = indices(track, *tunnel, lap);
-        let mut parts = tunnel_meshes(track, terrain, scenery.soil, &indices);
+        let roof = terrain.roof_over(number);
+        let mut parts = tunnel_meshes(track, terrain, roof, scenery.soil, &indices);
+        ground.extend(roof.map(|roof| mouths(track, roof, &indices)));
         // Under a road of plates, a race track's tunnel: dark panels, its
         // lamps and their light in the circuit's first curb colour, and a
         // ring of that light round it every few metres.
@@ -421,8 +420,6 @@ pub fn structure_pieces(
                 StandardMaterial {
                     base_color_texture: Some(textures.planks.clone()),
                     perceptual_roughness: if old { 0.95 } else { 0.85 },
-                    // The gaps between the boards seen through.
-                    alpha_mode: AlphaMode::Mask(0.5),
                     ..default()
                 },
             ));
@@ -661,6 +658,17 @@ fn passing_over(
     (track.height_beside(&over) > height + TUNNEL_HEIGHT + 2.0).then_some(over)
 }
 
+/// Whether another stretch of the road passes over the tunnel through the
+/// points `indices`, over its rock or the slopes that carry it there.
+pub(super) fn road_passes_over(track: &Track, indices: &[usize]) -> bool {
+    let (first, count) = (indices[0], indices.len() - 1);
+    indices.iter().step_by(4).any(|&index| {
+        let here = track.surface_point(index, 0.0);
+        passing_over(track, first, count, here.xz(), here.y)
+            .is_some_and(|over| over.distance < TUNNEL_SHELL + DECK_FLAT + DECK_SLOPE)
+    })
+}
+
 /// Los puntos del trazado de un tramo, en orden de carrera.
 pub fn indices(track: &Track, span: Span, lap: f32) -> Vec<usize> {
     let first = track.index_at(span.from);
@@ -794,7 +802,15 @@ fn voxel_tunnel_materials(
 /// A tunnel, straight inside, with a flat roof, warm lights and its walls
 /// chequered below, as in the arcade racers of the 90s. Outside it is a
 /// block of rock set into the rock walls round it.
-fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]) -> TunnelParts {
+/// Where the land goes on over it (`roof`), none of that rock is drawn: the
+/// land's own is (see [`mouths`]).
+fn tunnel_meshes(
+    track: &Track,
+    terrain: &Terrain,
+    roof: Option<&Terrain>,
+    soil: Soil,
+    indices: &[usize],
+) -> TunnelParts {
     let mut rock = MeshBuilder::default();
     let mut grass = MeshBuilder::default();
     let mut meadows: Vec<(FlowerKind, MeshBuilder)> = Vec::new();
@@ -952,6 +968,9 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
                     Color::srgb(0.6, 0.6, 0.6),
                 );
             }
+            if roof.is_some() {
+                continue;
+            }
             // Los lados de la roca, por fuera.
             let shell = side * TUNNEL_SHELL;
             rock.quad(
@@ -1029,6 +1048,9 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
                 lumens: LAMP_LUMENS,
             });
         }
+        if roof.is_some() {
+            continue;
+        }
         // La roca de encima, en franjas de lado a lado.
         const STRIPS: usize = 12;
         // Whether its top is gentle enough for grass, judged the whole way
@@ -1098,7 +1120,6 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
     }
     // Las bocas: la roca, de lado a lado, con la abertura del túnel en un
     // marco de hormigón que sobresale un poco.
-    const FRAME: f32 = 1.2;
     for (end, outward) in [(indices[0], -1.0), (indices[indices.len() - 1], 1.0)] {
         let (_, heading) = track.pose_at(end);
         let ahead = crate::geometry::forward(heading);
@@ -1113,6 +1134,9 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
             (framed, TUNNEL_SHELL, -6.0),
             (-framed, framed, lintel),
         ] {
+            if roof.is_some() {
+                break;
+            }
             rock.quad(
                 [
                     (at(end, from, bottom), Vec2::new(from / 4.0, 2.0)),
@@ -1158,6 +1182,76 @@ fn tunnel_meshes(track: &Track, terrain: &Terrain, soil: Soil, indices: &[usize]
         pools: pools.build(),
         lamps,
     }
+}
+
+/// How wide the frame of a tunnel's mouth is (m).
+const FRAME: f32 = 1.2;
+/// How far the rock round a tunnel's mouth stands out and in (m), about how
+/// far apart (m).
+const HEWN: (f32, f32) = (1.5, 4.5);
+
+/// The rock round a tunnel's mouths, up to the ground over it (`roof`): not
+/// flat, but as if hewn, of the land's rock.
+fn mouths(track: &Track, roof: &Terrain, indices: &[usize]) -> GroundMesh {
+    let mut triangles = Vec::new();
+    for (end, outward) in [(indices[0], -1.0), (indices[indices.len() - 1], 1.0)] {
+        let (_, heading) = track.pose_at(end);
+        let ahead = crate::geometry::forward(heading);
+        let facing = Vec3::new(ahead.x, 0.0, ahead.y) * outward;
+        let road = track.surface_point(end, 0.0).y + SURFACE_Y;
+        let framed = track.wall_at(end) + FRAME;
+        let lintel = road + TUNNEL_HEIGHT + FRAME;
+        let left = track.offset_point(end, 1.0) - track.offset_point(end, 0.0);
+        let left = Vec3::new(left.x, 0.0, left.y);
+        // How far out it stands: not at the frame nor at the top.
+        let stands = |lateral: f32, height: f32, top: f32| {
+            let (out, apart) = HEWN;
+            let clear = (lateral.abs() - framed).max(height - lintel);
+            let free = smoothstep(0.0, 2.5, clear) * smoothstep(0.0, 2.5, top - height);
+            let noise = fbm(Vec2::new(lateral + 60.0 * outward, height) / apart, 3);
+            out * free * (noise - 0.25)
+        };
+        let corner = |lateral: f32, share: f32, bottom: f32| {
+            let at = track.offset_point(end, lateral);
+            let top = roof.height_drawn(at);
+            let height = bottom.lerp(top, share);
+            let out = |lateral: f32, height: f32| stands(lateral, height, top);
+            let here = out(lateral, height);
+            const NEAR: f32 = 0.3;
+            let across = (out(lateral + NEAR, height) - here) / NEAR;
+            let up = (out(lateral, height + NEAR) - here) / NEAR;
+            let normal = (facing - left * across - Vec3::Y * up).normalize();
+            (Vec3::new(at.x, height, at.y) + facing * here, normal)
+        };
+        for (from, to, bottom) in [
+            (-TUNNEL_SHELL, -framed, road - 6.0),
+            (-framed, framed, lintel),
+            (framed, TUNNEL_SHELL, road - 6.0),
+        ] {
+            let columns = ((to - from) / 1.2).ceil() as usize;
+            let highest = (0..=columns)
+                .map(|c| from.lerp(to, c as f32 / columns as f32))
+                .map(|lateral| roof.height_drawn(track.offset_point(end, lateral)))
+                .fold(lintel, f32::max);
+            let rows = (((highest - bottom) / 1.4).ceil() as usize).max(1);
+            let at = |c: usize, r: usize| {
+                let lateral = from.lerp(to, c as f32 / columns as f32);
+                corner(lateral, r as f32 / rows as f32, bottom)
+            };
+            for c in 0..columns {
+                for r in 0..rows {
+                    let quad = [at(c, r), at(c + 1, r), at(c + 1, r + 1), at(c, r + 1)];
+                    let (a, b) = (quad[1].0 - quad[0].0, quad[2].0 - quad[0].0);
+                    let [p, q, s, t] = quad;
+                    triangles.extend(match a.cross(b).dot(facing) > 0.0 {
+                        true => [[p, q, s], [p, s, t]],
+                        false => [[p, s, q], [p, t, s]],
+                    });
+                }
+            }
+        }
+    }
+    roof.rock_face(&triangles)
 }
 
 /// El tablero de un puente (de hormigón, por debajo de la carretera) y sus
@@ -1711,42 +1805,6 @@ fn wooden_bridge_meshes(
         } else {
             Color::WHITE
         };
-        // The boards' ends either side of each gap between them, as thick
-        // as a board, seen through the gap (see `textures::planks`): the
-        // end of the board before it, facing on along the road, and the
-        // start of the one after, facing back.
-        let forward = (deck(j, 0.0) - deck(i, 0.0)).normalize_or_zero();
-        let first = (v0 / PLANK_BOARD).floor() as i32;
-        for next in first..=(v1 / PLANK_BOARD).ceil() as i32 {
-            let gap = next as f32 * PLANK_BOARD;
-            for (at, facing, of) in [(gap, forward, next - 1), (gap + PLANK_GAP, -forward, next)] {
-                if !(v0..v1).contains(&at) {
-                    continue;
-                }
-                let t = (at - v0) / (v1 - v0);
-                let edge = edge(i) + (edge(j) - edge(i)) * t;
-                let point = |lateral: f32| deck(i, lateral).lerp(deck(j, lateral), t);
-                // Its wood from the middle of its board.
-                let v = (of as f32 + 0.5) * PLANK_BOARD;
-                let thick = Vec3::Y * PLANK_THICKNESS;
-                planks.quad(
-                    [
-                        (point(-edge), Vec2::new(0.0, v)),
-                        (point(edge), Vec2::new(2.0 * edge / PLANK_TILE, v)),
-                        (
-                            point(edge) - thick,
-                            Vec2::new(2.0 * edge / PLANK_TILE, v + PLANK_THICKNESS / PLANK_TILE),
-                        ),
-                        (
-                            point(-edge) - thick,
-                            Vec2::new(0.0, v + PLANK_THICKNESS / PLANK_TILE),
-                        ),
-                    ],
-                    facing,
-                    board,
-                );
-            }
-        }
         // The boards run across the road: along them is U.
         for (lift, facing) in [(Vec3::ZERO, Vec3::Y), (down, Vec3::NEG_Y)] {
             planks.quad(
@@ -2174,46 +2232,67 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
         name: &str,
     ) {
-        let circuit = circuits
-            .iter()
-            .find(|circuit| circuit.name == name)
-            .unwrap();
-        let scenery = &circuit.scenery;
+        let circuit = circuits.named(name);
         let track = Track::new(&circuit.layout);
-        let terrain = Terrain::new(&track, scenery);
-        let lap = track.lap_length();
-        for tunnel in scenery.tunnels {
-            let indices = indices(&track, *tunnel, lap);
-            let parts = tunnel_meshes(&track, &terrain, scenery.soil, &indices);
+        let terrain = Terrain::new(&track, &circuit.scenery);
+        for (number, tunnel) in circuit.scenery.tunnels.iter().enumerate() {
+            let roof = terrain.roof_over(number).expect("the land goes on over it");
             // Its gentle top is grass in flower, as the hill round it,
             // not a strip of lawn over it.
-            let flowered: usize = parts
-                .meadows
-                .iter()
-                .map(|(_, meadow)| meadow.count_vertices())
-                .sum();
-            assert!(flowered > 0);
-            for (kind, meadow) in &parts.meadows {
-                let Some(VertexAttributeValues::Float32x3(positions)) =
-                    meadow.attribute(Mesh::ATTRIBUTE_POSITION)
-                else {
-                    panic!("positions");
-                };
-                // Each of its quads (two triangles, four corners) in the
-                // flowers of the field it is in.
-                for quad in positions.chunks(6).step_by(7) {
-                    let mut corners: Vec<Vec2> = Vec::new();
-                    for p in quad {
-                        let p = Vec2::new(p[0], p[2]);
-                        if !corners.contains(&p) {
-                            corners.push(p);
-                        }
+            let mut flowered = 0;
+            for index in indices(&track, *tunnel, track.lap_length()) {
+                for lateral in [-12.0, -6.0, 0.0, 6.0, 12.0] {
+                    let at = track.offset_point(index, lateral);
+                    if let Some(kind) = roof.flowers_drawn(at) {
+                        flowered += usize::from(terrain.field_flowers(at) == Some(kind));
                     }
-                    let center = corners.iter().sum::<Vec2>() / corners.len() as f32;
-                    assert_eq!(terrain.field_flowers(center), Some(*kind));
+                }
+            }
+            assert!(flowered > 50, "{flowered} places in flower");
+        }
+    }
+
+    /// The land goes on over a tunnel (see [`super::super::roofs`]) clear of
+    /// its ceiling, and from the ground on either side of it with no step.
+    pub fn the_land_goes_on_over_a_tunnel_with_no_step_on(
+        circuits: &'static crate::circuits::Circuits,
+    ) {
+        let mut checked = 0;
+        for circuit in circuits.iter() {
+            let track = Track::new(&circuit.layout);
+            if circuit.scenery.tunnels.is_empty() {
+                continue;
+            }
+            let terrain = Terrain::new(&track, &circuit.scenery);
+            for (number, tunnel) in circuit.scenery.tunnels.iter().enumerate() {
+                let Some(roof) = terrain.roof_over(number) else {
+                    continue;
+                };
+                checked += 1;
+                for index in indices(&track, *tunnel, track.lap_length()) {
+                    let road = track.surface_point(index, 0.0).y;
+                    for lateral in -12..=12 {
+                        let at = track.offset_point(index, lateral as f32);
+                        let over = roof.height_drawn(at) - road;
+                        assert!(
+                            over > TUNNEL_HEIGHT + 1.0,
+                            "{}: {over:.1} m over the road at {index}, {lateral}",
+                            circuit.name
+                        );
+                    }
+                    for side in [-1.0, 1.0] {
+                        let at = track.offset_point(index, side * (TUNNEL_SHELL + 5.5));
+                        let step = roof.height_drawn(at) - terrain.height_drawn(at);
+                        assert!(
+                            step.abs() < 0.02,
+                            "{}: a step of {step:.2} m at {index}",
+                            circuit.name
+                        );
+                    }
                 }
             }
         }
+        assert!(checked > 0);
     }
 
     pub fn concrete_bridges_have_a_deck_out_to_the_walls_on(
@@ -2307,42 +2386,5 @@ pub mod tests {
             }
         }
         assert!(checked > 0, "some circuit has a concrete bridge");
-    }
-
-    pub fn a_wooden_bridge_s_boards_show_their_ends_at_each_gap_on(
-        circuits: &'static crate::circuits::Circuits,
-    ) {
-        let circuit = circuits.named("Loop Island");
-        let bridge = circuit
-            .scenery
-            .bridges
-            .iter()
-            .find(|bridge| bridge.style == BridgeStyle::Wooden)
-            .expect("a circuit has a wooden bridge");
-        let track = Track::new(&circuit.layout);
-        let terrain = Terrain::new(&track, &circuit.scenery);
-        let indices = indices(&track, bridge.span, track.lap_length());
-        let (planks, _) = wooden_bridge_meshes(&track, &terrain, &indices, bridge.fence, false);
-        let Some(VertexAttributeValues::Float32x3(normals)) =
-            planks.attribute(Mesh::ATTRIBUTE_NORMAL)
-        else {
-            panic!("the planks have normals");
-        };
-        // Two ends at each gap, a board apart, facing along the road, each
-        // a quad (four corners).
-        let length = (indices.len() - 1) as f32 * track.step_length();
-        let gaps = length / (PLANK_BOARD * PLANK_TILE);
-        let middle = indices[indices.len() / 2];
-        let line = track.centerline();
-        let along = (line[middle + 1] - line[middle]).normalize();
-        let ends = normals
-            .iter()
-            .filter(|n| Vec3::from(**n).dot(Vec3::new(along.x, 0.0, along.y)).abs() > 0.9)
-            .count()
-            / 4;
-        assert!(
-            (ends as f32 - 2.0 * gaps).abs() <= 4.0,
-            "{ends} ends for {gaps} gaps"
-        );
     }
 }

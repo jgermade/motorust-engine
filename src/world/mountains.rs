@@ -71,10 +71,29 @@ pub enum Mountain {
         rim: f32,
         #[serde(default, deserialize_with = "crate::circuits::data::optional_function")]
         relief: Option<fn(Vec2) -> f32>,
+        /// Drawn finely, with a mesh and colours of its own: ravines, crags
+        /// and thinning snow (see [`super::peak`]).
+        #[serde(default)]
+        carved: bool,
     },
 }
 
 impl Mountain {
+    /// If it is drawn finely (see [`super::peak`]): its middle, how far out
+    /// its foot is and how high it stands (m).
+    pub(super) fn carved(&self) -> Option<(Vec2, f32, f32)> {
+        match *self {
+            Mountain::Cone {
+                center,
+                radius,
+                height,
+                carved: true,
+                ..
+            } => Some((center, radius, height)),
+            _ => None,
+        }
+    }
+
     fn height(&self, point: Vec2) -> f32 {
         match *self {
             Mountain::Range {
@@ -119,6 +138,7 @@ impl Mountain {
                 crater,
                 rim,
                 relief,
+                carved: _,
             } => {
                 let reach = point.distance(center) / radius;
                 let cone = height * (1.0 - reach).max(0.0).powf(steepness);
@@ -243,6 +263,7 @@ mod tests {
             crater: 50.0,
             rim: 0.1,
             relief: None,
+            carved: false,
         }
     }
 

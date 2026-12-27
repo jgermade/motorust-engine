@@ -23,6 +23,7 @@ pub mod loading;
 mod lod;
 pub mod mirror;
 pub mod mountains;
+mod peak;
 pub mod petals;
 pub mod portals;
 pub mod prop_pack;
@@ -31,6 +32,7 @@ pub mod quads;
 pub mod realm;
 pub mod relief;
 pub mod road;
+mod roofs;
 pub mod scenery;
 pub mod sculpt;
 pub mod sea;
@@ -651,6 +653,7 @@ fn build(
         textures: &builder.textures,
         packs: &builder.packs,
         flowers: None,
+        occupied: Vec::new(),
         meshes: &mut builder.meshes,
         materials: &mut builder.materials,
         lava: &mut builder.lava_materials,
@@ -809,6 +812,7 @@ fn finish(commands: &mut Commands, shown: Shown, rest: Rest, builder: &mut Build
         textures: &builder.textures,
         packs: &builder.packs,
         flowers: None,
+        occupied: Vec::new(),
         meshes: &mut builder.meshes,
         materials: &mut builder.materials,
         lava: &mut builder.lava_materials,
@@ -896,6 +900,10 @@ pub struct Assets3d<'a> {
     /// clear of what it put (see [`flowers::spawn_flowers`]), or the world
     /// does after the themes.
     pub flowers: Option<flowers::FlowerPlan>,
+    /// The ground taken so far by what stands by the road, the themes' before
+    /// this one, the houses and the landmarks among it, for a theme to keep
+    /// what it puts everywhere (a wood) clear of the rest.
+    pub occupied: Vec<props::Footprint>,
 }
 
 /// El sol, en el mismo sitio que en la foto del cielo, y la luz ambiente.

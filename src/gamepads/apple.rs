@@ -17,12 +17,13 @@ use bevy::prelude::*;
 use objc2::rc::Retained;
 use objc2_game_controller::{
     GCController, GCControllerButtonInput, GCControllerDirectionPad, GCDevice,
-    GCDualSenseAdaptiveTrigger, GCDualSenseAdaptiveTriggerPositionalAmplitudes, GCDualSenseGamepad,
-    GCExtendedGamepad,
+    GCDualSenseAdaptiveTrigger, GCDualSenseAdaptiveTriggerMode,
+    GCDualSenseAdaptiveTriggerPositionalAmplitudes, GCDualSenseGamepad, GCExtendedGamepad,
 };
 
-use super::{ActiveController, ClaimedPads, VIBRATION_START, vibration_zones};
-use crate::bike::{BikeInput, BikeState, CollisionImpact, LocalPlayer, Player};
+use super::triggers::{Keeper, Mode, TriggerEffect, Why, bike_effects};
+use super::{ActiveController, ClaimedPads, vibration_zones};
+use crate::bike::{BikeState, CollisionImpact, LocalPlayer, Player};
 use crate::lobby::{ControllerBinding, LocalPlayersConfig};
 use crate::menu::GameState;
 use crate::pause::Pause;
@@ -58,125 +59,96 @@ const AXES: [GamepadAxis; 4] = [
 /// Cambios más pequeños que esto no se mandan.
 const CHANGE: f32 = 1e-3;
 
-/// Target effect configuration for a DualSense adaptive trigger.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)]
-pub enum TriggerEffect {
-    /// Effect is turned off (normal free trigger travel).
-    Off,
-    /// Constant resistance from `start_position` onwards.
-    Feedback {
-        start_position: f32,
-        resistive_strength: f32,
-    },
-    /// Linear slope resistance between start and end positions.
-    SlopeFeedback {
-        start_position: f32,
-        end_position: f32,
-        start_strength: f32,
-        end_strength: f32,
-    },
-    /// Haptic vibration directly inside the trigger motor.
-    Vibration {
-        start_position: f32,
-        amplitude: f32,
-        frequency: f32,
-    },
-    /// Weapon-style resistance with a break point.
-    #[allow(dead_code)]
-    Weapon {
-        start_position: f32,
-        end_position: f32,
-        resistive_strength: f32,
-    },
+/// The two adaptive triggers of a connected DualSense, each kept at the
+/// effect it should have (see [`Keeper`]).
+struct DualSenseTriggers {
+    left: Held,
+    right: Held,
 }
 
-impl TriggerEffect {
-    /// Checks whether two effects are close enough in values to skip re-sending redundant HID packets.
-    pub fn is_substantially_equal(&self, other: &Self) -> bool {
-        match (self, other) {
-            (TriggerEffect::Off, TriggerEffect::Off) => true,
-            (
-                TriggerEffect::Feedback {
-                    start_position: s1,
-                    resistive_strength: r1,
-                },
-                TriggerEffect::Feedback {
-                    start_position: s2,
-                    resistive_strength: r2,
-                },
-            ) => (s1 - s2).abs() < 0.04 && (r1 - r2).abs() < 0.04,
-            (
-                TriggerEffect::SlopeFeedback {
-                    start_position: s1,
-                    end_position: e1,
-                    start_strength: st1,
-                    end_strength: et1,
-                },
-                TriggerEffect::SlopeFeedback {
-                    start_position: s2,
-                    end_position: e2,
-                    start_strength: st2,
-                    end_strength: et2,
-                },
-            ) => {
-                (s1 - s2).abs() < 0.04
-                    && (e1 - e2).abs() < 0.04
-                    && (st1 - st2).abs() < 0.04
-                    && (et1 - et2).abs() < 0.04
-            }
-            (
-                TriggerEffect::Vibration {
-                    start_position: s1,
-                    amplitude: a1,
-                    frequency: f1,
-                },
-                TriggerEffect::Vibration {
-                    start_position: s2,
-                    amplitude: a2,
-                    frequency: f2,
-                },
-            ) => (s1 - s2).abs() < 0.04 && (a1 - a2).abs() < 0.04 && (f1 - f2).abs() < 0.04,
-            (
-                TriggerEffect::Weapon {
-                    start_position: s1,
-                    end_position: e1,
-                    resistive_strength: r1,
-                },
-                TriggerEffect::Weapon {
-                    start_position: s2,
-                    end_position: e2,
-                    resistive_strength: r2,
-                },
-            ) => (s1 - s2).abs() < 0.04 && (e1 - e2).abs() < 0.04 && (r1 - r2).abs() < 0.04,
-            _ => false,
+struct Held {
+    trigger: Retained<GCDualSenseAdaptiveTrigger>,
+    keeper: Keeper,
+}
+
+impl Held {
+    fn new(trigger: Retained<GCDualSenseAdaptiveTrigger>) -> Self {
+        let keeper = Keeper::default();
+        Self { trigger, keeper }
+    }
+
+    /// Gives the trigger `target`, if it has not got it (`dt`: since the
+    /// frame before, s).
+    fn hold(&mut self, target: TriggerEffect, dt: f32, which: &str) {
+        // SAFETY: GameController, from the main thread.
+        let mode = unsafe { self.trigger.mode() };
+        let has = match mode {
+            GCDualSenseAdaptiveTriggerMode::Off => Mode::Off,
+            GCDualSenseAdaptiveTriggerMode::Feedback => Mode::Feedback,
+            GCDualSenseAdaptiveTriggerMode::Weapon => Mode::Weapon,
+            GCDualSenseAdaptiveTriggerMode::Vibration => Mode::Vibration,
+            GCDualSenseAdaptiveTriggerMode::SlopeFeedback => Mode::SlopeFeedback,
+            _ => Mode::Unknown,
+        };
+        let Some(why) = self.keeper.step(target, has, dt) else {
+            return;
+        };
+        // SAFETY: as above.
+        unsafe { apply_effect(&self.trigger, target) };
+        if why == Why::Lost && self.keeper.lost <= LOSSES_TOLD {
+            info!(
+                "DualSense: the {which} trigger had lost its effect (in {has:?}, wanted {:?}); \
+                 sent again ({})",
+                target.mode(),
+                self.keeper.lost,
+            );
         }
     }
 }
 
-/// Adaptive trigger handles for a connected DualSense controller.
-pub struct DualSenseTriggers {
-    pub left: Retained<GCDualSenseAdaptiveTrigger>,
-    pub right: Retained<GCDualSenseAdaptiveTrigger>,
-    pub last_left: TriggerEffect,
-    pub last_right: TriggerEffect,
-}
+/// How many times, at most, a trigger's losing its effect is told in the log.
+const LOSSES_TOLD: u32 = 5;
 
 impl DualSenseTriggers {
-    pub fn update(&mut self, left_target: TriggerEffect, right_target: TriggerEffect) {
-        if !self.last_left.is_substantially_equal(&left_target) {
-            self.last_left = left_target;
-            unsafe { apply_effect(&self.left, left_target) };
-        }
-        if !self.last_right.is_substantially_equal(&right_target) {
-            self.last_right = right_target;
-            unsafe { apply_effect(&self.right, right_target) };
-        }
+    fn update(&mut self, (left, right): (TriggerEffect, TriggerEffect), dt: f32) {
+        self.left.hold(left, dt, "left");
+        self.right.hold(right, dt, "right");
     }
 
-    pub fn turn_off(&mut self) {
-        self.update(TriggerEffect::Off, TriggerEffect::Off);
+    /// Both free at once, whatever they had.
+    fn turn_off(&mut self) {
+        for held in [&mut self.left, &mut self.right] {
+            // SAFETY: GameController, from the main thread.
+            unsafe { held.trigger.setModeOff() };
+            held.keeper = Keeper::default();
+        }
     }
+}
+
+/// `controller`'s adaptive triggers, if it is a DualSense: by its extended
+/// profile or, where the system gives it a plain one, its physical one.
+fn dualsense(
+    controller: &GCController,
+    extended: Retained<GCExtendedGamepad>,
+) -> Option<DualSenseTriggers> {
+    let found = extended
+        .downcast::<GCDualSenseGamepad>()
+        .ok()
+        // SAFETY: GameController, from the main thread.
+        .or_else(|| unsafe { controller.physicalInputProfile() }.downcast().ok());
+    let Some(pad) = found else {
+        // SAFETY: as above.
+        let category = unsafe { controller.productCategory() };
+        info!("Without adaptive triggers: macOS calls it \"{category}\"");
+        return None;
+    };
+    info!("DualSense detectado con gatillos adaptativos");
+    // SAFETY: as above.
+    let (left, right) = unsafe { (pad.leftTrigger(), pad.rightTrigger()) };
+    Some(DualSenseTriggers {
+        left: Held::new(left),
+        right: Held::new(right),
+    })
 }
 
 /// Applies an effect to a DualSense adaptive trigger.
@@ -307,8 +279,8 @@ pub fn read_apple_pads(
             info!("Mando desconectado: {}", pad.name);
             if let Some(ds) = &pad.dualsense {
                 unsafe {
-                    ds.left.setModeOff();
-                    ds.right.setModeOff();
+                    ds.left.trigger.setModeOff();
+                    ds.right.trigger.setModeOff();
                 }
             }
             messages.connection(GamepadConnectionEvent::new(
@@ -333,17 +305,7 @@ pub fn read_apple_pads(
         let Some(extended) = (unsafe { controller.extendedGamepad() }) else {
             continue;
         };
-        let dualsense = extended.downcast::<GCDualSenseGamepad>().ok().map(|ds| {
-            info!("DualSense detectado con gatillos adaptativos");
-            unsafe {
-                DualSenseTriggers {
-                    left: ds.leftTrigger(),
-                    right: ds.rightTrigger(),
-                    last_left: TriggerEffect::Off,
-                    last_right: TriggerEffect::Off,
-                }
-            }
-        });
+        let dualsense = dualsense(&controller, extended);
         let name = unsafe { controller.vendorName() }
             .map_or_else(|| "Mando".to_string(), |name| name.to_string());
         info!("Mando: {name} (leído con GameController de macOS)");
@@ -448,262 +410,47 @@ fn axes(gamepad: &GCExtendedGamepad) -> [f32; AXES.len()] {
     }
 }
 
-/// Computes realistic adaptive trigger sensations based on the bike's physical state, inputs, and collision impact.
-/// Both triggers offer gradual resistance (zero at the beginning, subtle resistance at the end of the stroke),
-/// with a soft vibration pulse upon colliding with other bikes.
-/// Returns (LeftTrigger / Brake, RightTrigger / Throttle).
-pub fn compute_bike_trigger_effects(
-    state: &BikeState,
-    _input: &BikeInput,
-    impact: Option<&CollisionImpact>,
-) -> (TriggerEffect, TriggerEffect) {
-    if !state.grounded {
-        // Airborne: free triggers without resistance.
-        return (TriggerEffect::Off, TriggerEffect::Off);
-    }
-
-    // Soft vibration when colliding with other bikes.
-    if let Some(imp) = impact.filter(|i| i.timer > 0.0) {
-        let amplitude = (0.35 + 0.35 * imp.intensity).clamp(0.40, 0.75);
-        let collision_vibe = TriggerEffect::Vibration {
-            start_position: VIBRATION_START,
-            amplitude,
-            frequency: 0.45,
-        };
-        return (collision_vibe, collision_vibe);
-    }
-
-    // Right trigger (Throttle) and Left trigger (Brake): equalized gradual profile.
-    // Free for initial travel, transitioning with a very gentle slope to a soft, light resistance at the end.
-    let gradual_profile = TriggerEffect::SlopeFeedback {
-        start_position: 0.35,
-        end_position: 1.0,
-        start_strength: 0.0,
-        end_strength: 0.16,
-    };
-
-    (gradual_profile, gradual_profile)
-}
-
 /// Updates DualSense adaptive triggers based on the current race state.
 #[allow(clippy::too_many_arguments)]
 pub fn update_dualsense_triggers(
     mut apple: NonSendMut<ApplePads>,
+    time: Res<Time<Real>>,
     game_state: Option<Res<State<GameState>>>,
     pause: Option<Res<Pause>>,
     game_mode: Option<Res<GameMode>>,
     local_players: Option<Res<LocalPlayersConfig>>,
     active_controller: Option<Res<ActiveController>>,
-    p1_bike: Query<(&BikeState, &BikeInput, Option<&CollisionImpact>), With<Player>>,
-    other_bikes: Query<
-        (
-            &BikeState,
-            &BikeInput,
-            Option<&CollisionImpact>,
-            &LocalPlayer,
-        ),
-        Without<Player>,
-    >,
+    p1_bike: Query<(&BikeState, Option<&CollisionImpact>), With<Player>>,
+    other_bikes: Query<(&BikeState, Option<&CollisionImpact>, &LocalPlayer), Without<Player>>,
 ) {
-    let in_race = game_state.is_some_and(|s| *s.get() == GameState::Race);
-    let is_paused = pause.is_some_and(|p| p.is_open());
-
-    // If not in race or paused, turn off all trigger effects.
-    if !in_race || is_paused {
-        for pad in &mut apple.pads {
-            if let Some(ds) = &mut pad.dualsense {
-                ds.turn_off();
-            }
+    let free = (TriggerEffect::Off, TriggerEffect::Off);
+    let racing = game_state.is_some_and(|s| *s.get() == GameState::Race)
+        && !pause.is_some_and(|p| p.is_open());
+    let split = game_mode.is_some_and(|m| *m == GameMode::SplitScreen);
+    let first = p1_bike.iter().next().map(|(s, i)| bike_effects(s, i));
+    let second = (other_bikes.iter())
+        .find(|(_, _, local)| local.0 == 1)
+        .map(|(s, i, _)| bike_effects(s, i));
+    // With one player, only the controller in use feels the bike.
+    let rides = |pad: Entity| {
+        let bound = Some(ControllerBinding::Gamepad(pad));
+        if !racing {
+            None
+        } else if !split {
+            let active = active_controller.as_ref().and_then(|ac| ac.gamepad);
+            first.filter(|_| active == Some(pad))
+        } else if local_players.as_ref().is_some_and(|l| l.p1 == bound) {
+            first
+        } else if local_players.as_ref().is_some_and(|l| l.p2 == bound) {
+            second
+        } else {
+            None
         }
-        return;
-    }
-
-    let is_split = game_mode.is_some_and(|m| *m == GameMode::SplitScreen);
-    let p1_telemetry = p1_bike.iter().next();
-
-    if !is_split {
-        // Modo 1 jugador: solo el mando activo recibe efectos en los gatillos.
-        let active_pad = active_controller.as_ref().and_then(|ac| ac.gamepad);
-        let p1_effects = p1_telemetry
-            .map(|(state, input, impact)| compute_bike_trigger_effects(state, input, impact));
-
-        for pad in &mut apple.pads {
-            let Some(ds) = &mut pad.dualsense else {
-                continue;
-            };
-
-            if active_pad == Some(pad.entity) {
-                if let Some((left, right)) = p1_effects {
-                    ds.update(left, right);
-                } else {
-                    ds.turn_off();
-                }
-            } else {
-                ds.turn_off();
-            }
-        }
-    } else {
-        // Split-screen mode: route telemetry to the bound gamepad entity.
-        let p1_effects = p1_telemetry.map(|(s, i, imp)| compute_bike_trigger_effects(s, i, imp));
-        let p2_effects = other_bikes
-            .iter()
-            .find(|(_, _, _, lp)| lp.0 == 1)
-            .map(|(s, i, imp, _)| compute_bike_trigger_effects(s, i, imp));
-
-        let p1_binding = local_players.as_ref().and_then(|lp| lp.p1);
-        let p2_binding = local_players.as_ref().and_then(|lp| lp.p2);
-
-        for pad in &mut apple.pads {
-            let Some(ds) = &mut pad.dualsense else {
-                continue;
-            };
-
-            let binding = ControllerBinding::Gamepad(pad.entity);
-            if p1_binding == Some(binding) {
-                if let Some((l, r)) = p1_effects {
-                    ds.update(l, r);
-                } else {
-                    ds.turn_off();
-                }
-            } else if p2_binding == Some(binding) {
-                if let Some((l, r)) = p2_effects {
-                    ds.update(l, r);
-                } else {
-                    ds.turn_off();
-                }
-            } else {
-                ds.turn_off();
-            }
-        }
-    }
-}
-
-#[cfg(any(test, feature = "testing"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trigger_effect_substantially_equal_detects_tolerances() {
-        let e1 = TriggerEffect::SlopeFeedback {
-            start_position: 0.10,
-            end_position: 1.0,
-            start_strength: 0.0,
-            end_strength: 0.25,
-        };
-        let e2 = TriggerEffect::SlopeFeedback {
-            start_position: 0.11,
-            end_position: 1.0,
-            start_strength: 0.0,
-            end_strength: 0.26,
-        };
-        assert!(e1.is_substantially_equal(&e2));
-
-        let e3 = TriggerEffect::SlopeFeedback {
-            start_position: 0.10,
-            end_position: 1.0,
-            start_strength: 0.0,
-            end_strength: 0.40,
-        };
-        assert!(!e1.is_substantially_equal(&e3));
-
-        assert!(TriggerEffect::Off.is_substantially_equal(&TriggerEffect::Off));
-        assert!(!TriggerEffect::Off.is_substantially_equal(&e1));
-    }
-
-    #[test]
-    fn airborne_bike_disables_throttle_resistance() {
-        let mut state = BikeState::parked_at((Vec2::ZERO, 0.0));
-        state.grounded = false;
-        state.speed = 30.0;
-        let input = BikeInput {
-            throttle: 1.0,
-            ..default()
-        };
-
-        let (left, right) = compute_bike_trigger_effects(&state, &input, None);
-        assert_eq!(right, TriggerEffect::Off);
-        assert_eq!(left, TriggerEffect::Off);
-    }
-
-    #[test]
-    fn grounded_triggers_provide_gradual_soft_resistance_without_vibration() {
-        let mut state = BikeState::parked_at((Vec2::ZERO, 0.0));
-        state.grounded = true;
-        state.speed = 40.0;
-        state.grass = 1.0;
-        let input = BikeInput {
-            throttle: 1.0,
-            brake: 1.0,
-            ..default()
-        };
-
-        let (left, right) = compute_bike_trigger_effects(&state, &input, None);
-
-        // Right trigger (Throttle): gradual slope resistance starting at zero.
-        match right {
-            TriggerEffect::SlopeFeedback {
-                start_strength,
-                end_strength,
-                start_position,
-                end_position,
-            } => {
-                assert_eq!(start_strength, 0.0);
-                assert!((0.12..=0.20).contains(&end_strength));
-                assert!((0.30..=0.40).contains(&start_position));
-                assert_eq!(end_position, 1.0);
-            }
-            _ => panic!("Expected SlopeFeedback on right trigger"),
-        }
-
-        // Left trigger (Brake): gradual slope resistance starting at zero, no vibration.
-        match left {
-            TriggerEffect::SlopeFeedback {
-                start_strength,
-                end_strength,
-                start_position,
-                end_position,
-            } => {
-                assert_eq!(start_strength, 0.0);
-                assert!((0.12..=0.20).contains(&end_strength));
-                assert!((0.30..=0.40).contains(&start_position));
-                assert_eq!(end_position, 1.0);
-            }
-            _ => panic!("Expected SlopeFeedback on left trigger without vibration"),
-        }
-    }
-
-    #[test]
-    fn collision_impact_triggers_soft_vibration() {
-        let mut state = BikeState::parked_at((Vec2::ZERO, 0.0));
-        state.grounded = true;
-        state.speed = 35.0;
-        let input = BikeInput::default();
-        let impact = CollisionImpact {
-            timer: 0.15,
-            intensity: 0.6,
-            ..Default::default()
-        };
-
-        let (left, right) = compute_bike_trigger_effects(&state, &input, Some(&impact));
-        match (left, right) {
-            (
-                TriggerEffect::Vibration {
-                    amplitude: a1,
-                    start_position: s1,
-                    ..
-                },
-                TriggerEffect::Vibration {
-                    amplitude: a2,
-                    start_position: s2,
-                    ..
-                },
-            ) => {
-                assert!((0.40..=0.75).contains(&a1));
-                assert!((0.40..=0.75).contains(&a2));
-                // Never at rest: the trigger would read as pressed.
-                assert_eq!((s1, s2), (VIBRATION_START, VIBRATION_START));
-            }
-            _ => panic!("Expected soft vibration during collision impact"),
+    };
+    let dt = time.delta_secs();
+    for pad in &mut apple.pads {
+        if let Some(ds) = &mut pad.dualsense {
+            ds.update(rides(pad.entity).unwrap_or(free), dt);
         }
     }
 }
