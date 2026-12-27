@@ -14,7 +14,7 @@ use bevy::{
     render::render_resource::{Extent3d, TextureDimension, TextureFormat},
 };
 
-use crate::bike::{BikeColor, BikeState, LocalPlayer, Player};
+use crate::bike::{BikeColor, BikeState, LocalPlayer, Player, ridden_by};
 use crate::circuits::{Circuits, CurrentCircuit};
 use crate::hud::UiFont;
 use crate::locale::Language;
@@ -413,9 +413,10 @@ fn show_coordinates(
             continue;
         }
         let viewer = label.viewer.unwrap_or(0);
-        let Some((state, ..)) = bikes.iter().find(|(_, player, local)| {
-            local.map_or(usize::from(!*player), |local| local.0) == viewer
-        }) else {
+        let Some((state, ..)) = bikes
+            .iter()
+            .find(|(_, player, local)| ridden_by(*player, *local) == Some(viewer))
+        else {
             continue;
         };
         let coordinates = Coordinates::of(&track, state.position, state.elevation);

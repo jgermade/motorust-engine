@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use super::Outcome;
 use super::hud::pop;
 use crate::bike::stunts::{Done, Landed, Landing};
-use crate::bike::{BikeState, LocalPlayer, Player};
+use crate::bike::{BikeState, LocalPlayer, Player, ridden_by};
 use crate::locale::Language;
 use crate::menu::GameState;
 use crate::settings::Settings;
@@ -110,9 +110,9 @@ fn tell_style(
     mut texts: Query<(&mut Style, &mut Text, &mut TextColor, &mut TextFont)>,
 ) {
     for (mut style, mut text, mut color, mut font) in &mut texts {
-        let player = bikes.iter().find(|(_, player, local)| {
-            local.map_or(usize::from(!*player), |local| local.0) == style.player
-        });
+        let player = bikes
+            .iter()
+            .find(|(_, player, local)| ridden_by(*player, *local) == Some(style.player));
         let Some((state, ..)) = player else { continue };
         let landed = &state.stunt.last;
         // (What was landed before it was first looked at is not told.)
@@ -179,5 +179,37 @@ mod tests {
                 .0
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_rival_s_tricks_are_not_told_to_the_second_player() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Settings>()
+            .add_systems(Update, tell_style);
+        let state = || BikeState::parked_at((Vec2::ZERO, 0.0));
+        // The rivals first, as on the grid.
+        let rival = app.world_mut().spawn(state()).id();
+        let second = app.world_mut().spawn((state(), LocalPlayer(1))).id();
+        app.world_mut().spawn((state(), Player, LocalPlayer(0)));
+        let text = (Text::new(""), TextColor(GOLD), TextFont::default());
+        let told = app.world_mut().spawn((Style::of(1, 20.0), text)).id();
+        app.update();
+        let mut land = |bike: Entity| {
+            let mut state = app.world_mut().get_mut::<BikeState>(bike).unwrap();
+            state.stunt.last = Landed {
+                count: state.stunt.last.count + 1,
+                done: Done {
+                    back: 1,
+                    ..default()
+                },
+                landing: Landing::Clean,
+                boost: 1.0,
+            };
+            app.update();
+            app.world().get::<Text>(told).unwrap().0.clone()
+        };
+        assert_eq!(land(rival), "");
+        assert!(land(second).contains("+1.0 s"));
     }
 }

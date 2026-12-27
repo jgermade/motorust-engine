@@ -6,7 +6,10 @@
 //! Se calcula una vez al arrancar sobre una rejilla: fina cerca del circuito
 //! y cada vez más gruesa hacia el horizonte.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 use bevy::{
     asset::RenderAssetUsages, camera::visibility::RenderLayers, mesh::Indices, prelude::*,
@@ -17,8 +20,10 @@ use super::cavern::excavation_width;
 use super::dam::{DamGround, LakeGround};
 use super::dunes::{barren, sand_color};
 use super::flowers::{FlowerMap, phlox_color};
+use super::peak::Peak;
 use super::realm::Realm;
 use super::road::rampart;
+use super::roofs::{Over, Roofed, roofed};
 use super::scenery::{
     Bridge, BridgeStyle, Coast, Desert, FlowerKind, Greens, Pit, RockTint, Scenery, Side, SnowLine,
     Snowfield, Soil, Turf, Water, over_some, span,
@@ -150,7 +155,7 @@ pub struct Terrain {
     /// Its lakes and rivers, and its sea's shores, if they are shapes.
     waters: Option<Waters>,
     /// Where the grass is in flower, if anywhere.
-    flowers: Option<FlowerMap>,
+    flowers: Option<Arc<FlowerMap>>,
     /// Where the ground stays grass however steep it is.
     turf: &'static [Turf],
     /// Where the land is dry (see [`dry`]).
@@ -190,6 +195,17 @@ pub struct Terrain {
     /// The ground's blocks, where it is drawn as voxels (see
     /// [`super::scenery::Look::Voxel`] and [`VoxelGrid`]).
     voxel: Option<VoxelGrid>,
+    /// The ground over each of the circuit's tunnels, in order, where the
+    /// land goes on over it (see [`super::roofs`]): a piece of the grid of
+    /// its own.
+    roofs: Vec<Option<Terrain>>,
+    /// If it is one of those, which part of it is drawn.
+    over: Option<Over>,
+    /// The normals of the points of the grid beside those, as the land goes
+    /// on over them, not down to the road.
+    banks: Vec<(usize, Vec3)>,
+    /// The mountains drawn with meshes of their own (see [`super::peak`]).
+    peaks: Vec<Peak>,
 }
 
 /// How many of a tile's blocks there are along each of its sides, at its
@@ -475,6 +491,8 @@ pub enum Plain {
     Blocks,
     /// The flat verges beside the roads (see [`Verge`]).
     Verges,
+    /// A mountain drawn with a mesh of its own (see [`super::peak`]).
+    Peak,
 }
 
 /// About how long a side of each square of the blocks is (m): see
@@ -529,7 +547,8 @@ impl Terrain {
         // reparte entre los núcleos del procesador.
         let heights = on_cores(&points, threads, heights_of);
         let fields = scenery.flowers;
-        let flowers = (!fields.is_empty()).then(|| FlowerMap::new(track, fields));
+        let flowers = (!fields.is_empty()).then(|| Arc::new(FlowerMap::new(track, fields)));
+        let roofs = roofed(track, scenery, (&xs, &zs, &heights));
         // And what the ground looks like at each point, but for the way it
         // faces: the flowers in it are worked out with the roads near too.
         let grid: Vec<Vec3> = points
@@ -542,7 +561,14 @@ impl Terrain {
             .map(|&point| smoothstep(2.0, 40.0, scenery.mountains.height(point)))
             .collect();
         let hollow = hollows(&xs, &zs, &heights, &mountain);
-        let up = ups(&xs, &zs, &heights);
+        let mut up = ups(&xs, &zs, &heights);
+        // Beside the ground over a tunnel, as that goes on from it.
+        let banks: Vec<(usize, Vec3)> = (roofs.iter().flatten())
+            .flat_map(|roof| roof.banks.iter().copied())
+            .collect();
+        for &(index, normal) in &banks {
+            up[index] = normal.y;
+        }
         let grid: Vec<(Vec3, f32, f32, f32)> = grid
             .into_iter()
             .zip(hollow.iter().zip(&mountain).zip(&up))
@@ -568,7 +594,7 @@ impl Terrain {
                     site(
                         p,
                         soil,
-                        flowers.as_ref(),
+                        flowers.as_ref().and_then(|map| map.at(Vec2::new(p.x, p.z))),
                         turf,
                         hollow,
                         mountain,
@@ -582,7 +608,15 @@ impl Terrain {
                 })
                 .collect::<Vec<_>>()
         });
-        Self {
+        let peaks = (scenery.mountains.0.iter())
+            .filter_map(|mountain| mountain.carved())
+            .map(|(middle, radius, height)| {
+                Peak::new(middle, radius, height, center, threads, |point| {
+                    shaper.height_at(point, None)
+                })
+            })
+            .collect();
+        let mut terrain = Self {
             xs,
             zs,
             heights,
@@ -609,7 +643,69 @@ impl Terrain {
             voxel: scenery.look.voxel_size().map(|size| {
                 VoxelGrid::new(track, scenery, fine, size, scenery.look.voxel_shades())
             }),
-        }
+            roofs: Vec::new(),
+            over: None,
+            banks,
+            peaks,
+        };
+        terrain.roofs = (roofs.into_iter())
+            .map(|roof| roof.map(|roof| terrain.roof(roof)))
+            .collect();
+        terrain
+    }
+
+    /// The ground over a tunnel, `roof`, as a piece of this one's grid.
+    fn roof(&self, roof: Roofed) -> Terrain {
+        let width = self.xs.len();
+        let (columns, rows) = (roof.columns, roof.rows);
+        let part = |values: &[f32]| -> Vec<f32> {
+            (rows.clone())
+                .flat_map(|j| columns.clone().map(move |i| values[j * width + i]))
+                .collect()
+        };
+        let (xs, zs) = (
+            self.xs[columns.clone()].to_vec(),
+            self.zs[rows.clone()].to_vec(),
+        );
+        let points: Vec<Vec3> = zs
+            .iter()
+            .flat_map(|&z| xs.iter().map(move |&x| Vec2::new(x, z)))
+            .zip(&roof.heights)
+            .map(|(point, &height)| Vec3::new(point.x, height, point.y))
+            .collect();
+        let mut ground = Terrain {
+            up: ups(&xs, &zs, &roof.heights),
+            mountain: part(&self.mountain),
+            hollow: part(&self.hollow),
+            xs,
+            zs,
+            heights: roof.heights,
+            sites: Vec::new(),
+            flowers: self.flowers.clone(),
+            lakes: Vec::new(),
+            voxel: None,
+            roofs: Vec::new(),
+            over: Some(roof.over),
+            banks: Vec::new(),
+            peaks: Vec::new(),
+            ..*self
+        };
+        ground.sites = points.into_iter().map(|p| ground.site(p)).collect();
+        ground
+    }
+
+    /// The ground over the circuit's tunnel `tunnel` (counted from 0), if the
+    /// land goes on over it.
+    pub fn roof_over(&self, tunnel: usize) -> Option<&Terrain> {
+        self.roofs.get(tunnel)?.as_ref()
+    }
+
+    /// The height of the ground as drawn at a point: of the triangle of its
+    /// meshes it is in.
+    pub fn height_drawn(&self, point: Vec2) -> f32 {
+        let ([a, b, c], _) = self.triangle_at(point);
+        let normal = (b - a).cross(c - a);
+        a.y - ((point.x - a.x) * normal.x + (point.y - a.z) * normal.z) / normal.y
     }
 
     /// How many points its grid has.
@@ -636,12 +732,7 @@ impl Terrain {
     /// One of the values kept for each point of the grid, at a point
     /// between them (interpolated).
     fn on_grid(&self, values: &[f32], point: Vec2) -> f32 {
-        let (i, tx) = locate(&self.xs, point.x);
-        let (j, tz) = locate(&self.zs, point.y);
-        let at = |i: usize, j: usize| values[j * self.xs.len() + i];
-        let bottom = at(i, j).lerp(at(i + 1, j), tx);
-        let top = at(i, j + 1).lerp(at(i + 1, j + 1), tx);
-        bottom.lerp(top, tz)
+        between(&self.xs, &self.zs, values, point)
     }
 
     /// Where the earth rises beside the road, at each point of the centre
@@ -779,7 +870,11 @@ impl Terrain {
         site(
             p,
             self.soil,
-            self.flowers.as_ref(),
+            // (Over a tunnel, the field's: the road there is under it.)
+            (self.flowers.as_ref()).and_then(|map| match self.over {
+                Some(_) => map.field_at(point),
+                None => map.at(point),
+            }),
             self.turf,
             self.on_grid(&self.hollow, point),
             self.on_grid(&self.mountain, point),
@@ -1016,12 +1111,19 @@ impl Terrain {
                 if blocks.is_some_and(|grid| grid.contains(middle)) {
                     continue;
                 }
+                // Nor where a mountain has a mesh of its own.
+                if self.peaks.iter().any(|peak| peak.covers(middle)) {
+                    continue;
+                }
                 let corners = [(i, j), (i, j + 1), (i + 1, j), (i + 1, j + 1)];
                 // Dos triángulos por celda, en sentido antihorario visto desde arriba.
                 for triangle in [[0, 1, 2], [2, 1, 3]] {
                     let indices = triangle.map(|k| corners[k].1 * width + corners[k].0);
                     let points = triangle.map(|k| position(corners[k].0, corners[k].1));
                     let [a, b, c] = points;
+                    if (self.over.as_ref()).is_some_and(|over| !over.drawn(indices)) {
+                        continue;
+                    }
                     if side.is_some_and(|side| Realm::of_triangle(points) != side) {
                         continue;
                     }
@@ -1046,7 +1148,16 @@ impl Terrain {
                             (Ground::Snow, _) => &mut snow,
                         };
                         let shared = builder.shared_vertices.is_some();
-                        for w in weights {
+                        // Over a tunnel, up to its mouths.
+                        let cut_off;
+                        let weights = match &self.over {
+                            Some(over) => {
+                                cut_off = over.within_mouths(points, weights);
+                                cut_off.as_slice()
+                            }
+                            None => &weights,
+                        };
+                        for &w in weights {
                             // A point of the grid, or one on a border.
                             let grid = (0..3)
                                 .find(|&k| w[k] == 1.0)
@@ -1076,44 +1187,7 @@ impl Terrain {
                                     false if self.soil == Soil::Checkered => {
                                         rock_projection(p, face)
                                     }
-                                    false => {
-                                        // Continuous 3D domain warp based on world coordinates before projection.
-                                        // Warping in 3D breaks world-elevation synchronicity and introduces
-                                        // natural undulating strata following the mountain curvature.
-                                        let warp_x = fbm(
-                                            Vec2::new(p.z * 0.022 + 13.0, p.y * 0.032 - 7.0),
-                                            3,
-                                        ) - 0.5;
-                                        let warp_y = fbm(
-                                            Vec2::new(p.x * 0.025 - 29.0, p.z * 0.025 + 41.0),
-                                            3,
-                                        ) - 0.5;
-                                        let warp_z = fbm(
-                                            Vec2::new(p.x * 0.022 + 37.0, p.y * 0.032 + 19.0),
-                                            3,
-                                        ) - 0.5;
-                                        let warped_p =
-                                            p + Vec3::new(warp_x * 9.0, warp_y * 7.5, warp_z * 9.0);
-
-                                        let proj = rock_projection(warped_p, face);
-
-                                        // Apply 14-degree geological dip angle so rock layers follow a realistic tilt
-                                        let dip_angle = 0.244f32;
-                                        let cos_dip = dip_angle.cos();
-                                        let sin_dip = dip_angle.sin();
-                                        let tilted_u = proj.x * cos_dip - proj.y * sin_dip;
-                                        let tilted_v = proj.x * sin_dip + proj.y * cos_dip;
-
-                                        let micro_warp = Vec2::new(
-                                            fbm(Vec2::new(tilted_u, tilted_v) * 0.05, 2) - 0.5,
-                                            fbm(
-                                                Vec2::new(tilted_v + 50.0, tilted_u - 30.0) * 0.05,
-                                                2,
-                                            ) - 0.5,
-                                        ) * 2.5;
-
-                                        Vec2::new(tilted_u + micro_warp.x, tilted_v + micro_warp.y)
-                                    }
+                                    false => warped_rock(p, face),
                                 };
                                 let earth = self.soil == Soil::Lunar
                                     && style.map_or(is_earth_realm(Vec2::new(p.x, p.z)), |style| {
@@ -1210,6 +1284,31 @@ impl Terrain {
         self.meshes_as(threads, None, None)
     }
 
+    /// The normals of the points of its grid, by rows, from the points either
+    /// side of each; worked out on `threads` threads.
+    fn normals(&self, threads: usize) -> Vec<Vec3> {
+        let (width, depth) = (self.xs.len(), self.zs.len());
+        let position =
+            |i: usize, j: usize| Vec3::new(self.xs[i], self.heights[j * width + i], self.zs[j]);
+        let rows: Vec<usize> = (0..depth).collect();
+        let mut normals: Vec<Vec3> = on_cores(&rows, threads, |rows| {
+            rows.iter()
+                .flat_map(|&j| (0..width).map(move |i| (i, j)))
+                .map(|(i, j)| {
+                    let (left, right) = (i.saturating_sub(1), (i + 1).min(width - 1));
+                    let (back, front) = (j.saturating_sub(1), (j + 1).min(depth - 1));
+                    let along_x = position(right, j) - position(left, j);
+                    let along_z = position(i, front) - position(i, back);
+                    along_z.cross(along_x).normalize()
+                })
+                .collect()
+        });
+        for &(index, normal) in &self.banks {
+            normals[index] = normal;
+        }
+        normals
+    }
+
     /// The ground's meshes as [`Self::meshes`] makes them, but, on a circuit
     /// split between the Earth and the Moon (see [`super::realm`]), all of
     /// it drawn as the ground of `style` (Earth's grass or the Moon's
@@ -1223,22 +1322,7 @@ impl Terrain {
         style: Option<Realm>,
         side: Option<Realm>,
     ) -> Vec<GroundMesh> {
-        let (width, depth) = (self.xs.len(), self.zs.len());
-        let position =
-            |i: usize, j: usize| Vec3::new(self.xs[i], self.heights[j * width + i], self.zs[j]);
-        let rows: Vec<usize> = (0..depth).collect();
-        let normals: Vec<Vec3> = on_cores(&rows, threads, |rows| {
-            rows.iter()
-                .flat_map(|&j| (0..width).map(move |i| (i, j)))
-                .map(|(i, j)| {
-                    let (left, right) = (i.saturating_sub(1), (i + 1).min(width - 1));
-                    let (back, front) = (j.saturating_sub(1), (j + 1).min(depth - 1));
-                    let along_x = position(right, j) - position(left, j);
-                    let along_z = position(i, front) - position(i, back);
-                    along_z.cross(along_x).normalize()
-                })
-                .collect()
-        });
+        let normals = self.normals(threads);
         // The ground in squares of about `CHUNK` metres (the grid's cells
         // grow far off, so the squares there are bigger), so that the
         // cameras and the sun's shadow cascades draw only those they reach.
@@ -1271,6 +1355,13 @@ impl Terrain {
                 .collect()
         });
         bands.sort_by_key(|(square, _)| *square);
+        // And over the tunnels.
+        for (k, roof) in (self.roofs.iter().flatten()).enumerate() {
+            let (columns, rows) = (0..roof.xs.len() - 1, 0..roof.zs.len() - 1);
+            let normals = roof.normals(1);
+            let band = roof.band(rows, columns, &normals, style, side, None);
+            bands.push((squares.len() + k, band));
+        }
         let tile = |ground: Ground| tile_of(ground, self.soil);
         let layers = style.map(|style| match side {
             Some(side) if side != style => style.beyond_layers(),
@@ -1313,6 +1404,10 @@ impl Terrain {
                     }),
             );
         }
+        meshes.extend(self.peaks.iter().map(|peak| GroundMesh {
+            plain: Some(Plain::Peak),
+            ..ground(Ground::Rock, None, peak.mesh())
+        }));
         if let Some(grid) = self.voxel.as_ref().filter(|_| side.is_none()) {
             // Dealt out to the threads in turn, as the bands are, so that
             // each gets some of the squares dense with the smallest blocks.
@@ -1374,6 +1469,37 @@ impl Terrain {
             _ => colors.grass,
         };
         grid.paints = [linear(grass), linear(colors.sand), linear(rock), Vec3::ONE];
+    }
+
+    /// A face of rock of the circuit's, such as a tunnel's mouth is cut in:
+    /// `triangles` of it, each corner with its normal, textured and coloured
+    /// as the land's rock is.
+    pub fn rock_face(&self, triangles: &[[(Vec3, Vec3); 3]]) -> GroundMesh {
+        let mut rock = Builder::default();
+        for triangle in triangles {
+            let [a, b, c] = triangle.map(|(p, _)| p);
+            let face = (b - a).cross(c - a).normalize_or_zero();
+            for (p, normal) in *triangle {
+                let uv = match self.soil {
+                    Soil::Checkered => rock_projection(p, face),
+                    _ => warped_rock(p, face),
+                };
+                let color = match self.soil {
+                    Soil::Granite => {
+                        tinted(granite_vertex_color(p, normal, 0.0), p, self.rock_tints)
+                    }
+                    _ => self.ground_color(Ground::Rock, p, normal),
+                };
+                rock.push(None, || (p, normal, uv, color));
+            }
+        }
+        GroundMesh {
+            ground: Ground::Rock,
+            flowers: None,
+            mesh: rock.build(tile_of(Ground::Rock, self.soil)),
+            layers: None,
+            plain: None,
+        }
     }
 
     /// The top of the column of blocks `block` metres on a side whose corner
@@ -1870,7 +1996,7 @@ struct Site {
 fn site(
     p: Vec3,
     soil: Soil,
-    flowers: Option<&FlowerMap>,
+    flowers: Option<FlowerKind>,
     turf: &[Turf],
     hollow: f32,
     mountain: f32,
@@ -1883,7 +2009,7 @@ fn site(
         height: p.y,
         snow_line,
         tree_line,
-        flowers: flowers.and_then(|map| map.at(ground)),
+        flowers,
         mountain,
         turf: turf
             .iter()
@@ -2564,7 +2690,7 @@ pub fn interpolate(points: &[(f32, f32)], lap: f32, along: f32) -> f32 {
 }
 
 /// Distancia con signo de un punto a un polígono cerrado: positiva dentro.
-pub(super) fn signed_distance(polygon: &[Vec2], point: Vec2) -> f32 {
+pub fn signed_distance(polygon: &[Vec2], point: Vec2) -> f32 {
     let mut distance = f32::INFINITY;
     let mut inside = false;
     let n = polygon.len();
@@ -2594,6 +2720,33 @@ fn road_height_field(road_field: &[(Vec2, f32)], point: Vec2) -> f32 {
     sum / weights
 }
 
+/// Where the rock's texture lies on a face of it at `p`, facing `face` (m).
+fn warped_rock(p: Vec3, face: Vec3) -> Vec2 {
+    // Continuous 3D domain warp based on world coordinates before projection.
+    // Warping in 3D breaks world-elevation synchronicity and introduces
+    // natural undulating strata following the mountain curvature.
+    let warp_x = fbm(Vec2::new(p.z * 0.022 + 13.0, p.y * 0.032 - 7.0), 3) - 0.5;
+    let warp_y = fbm(Vec2::new(p.x * 0.025 - 29.0, p.z * 0.025 + 41.0), 3) - 0.5;
+    let warp_z = fbm(Vec2::new(p.x * 0.022 + 37.0, p.y * 0.032 + 19.0), 3) - 0.5;
+    let warped_p = p + Vec3::new(warp_x * 9.0, warp_y * 7.5, warp_z * 9.0);
+
+    let proj = rock_projection(warped_p, face);
+
+    // Apply 14-degree geological dip angle so rock layers follow a realistic tilt
+    let dip_angle = 0.244f32;
+    let cos_dip = dip_angle.cos();
+    let sin_dip = dip_angle.sin();
+    let tilted_u = proj.x * cos_dip - proj.y * sin_dip;
+    let tilted_v = proj.x * sin_dip + proj.y * cos_dip;
+
+    let micro_warp = Vec2::new(
+        fbm(Vec2::new(tilted_u, tilted_v) * 0.05, 2) - 0.5,
+        fbm(Vec2::new(tilted_v + 50.0, tilted_u - 30.0) * 0.05, 2) - 0.5,
+    ) * 2.5;
+
+    Vec2::new(tilted_u + micro_warp.x, tilted_v + micro_warp.y)
+}
+
 /// Coordenadas de una rejilla en un eje: cada `FINE_SPACING` m entre `from` y
 /// `to`, y por fuera celdas cada vez mayores hasta `EXTENT` m de `center`.
 fn axis(from: f32, to: f32, center: f32) -> Vec<f32> {
@@ -2615,6 +2768,17 @@ fn axis(from: f32, to: f32, center: f32) -> Vec<f32> {
         coordinates.push(at);
     }
     coordinates
+}
+
+/// One of the `values` kept for each point of the grid of `xs` by `zs`, by
+/// rows, at a point between them (interpolated).
+pub(super) fn between(xs: &[f32], zs: &[f32], values: &[f32], point: Vec2) -> f32 {
+    let (i, tx) = locate(xs, point.x);
+    let (j, tz) = locate(zs, point.y);
+    let at = |i: usize, j: usize| values[j * xs.len() + i];
+    let bottom = at(i, j).lerp(at(i + 1, j), tx);
+    let top = at(i, j + 1).lerp(at(i + 1, j + 1), tx);
+    bottom.lerp(top, tz)
 }
 
 /// Celda de la rejilla que contiene `value` y la posición dentro de ella (0..1).

@@ -416,6 +416,13 @@ pub fn autopilot(bike: &mut EntityCommands, lateral: f32) {
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct LocalPlayer(pub usize);
 
+/// Which player rides a bike, 0 or 1: with the screen split its
+/// [`LocalPlayer`] says so, and alone it is the [`Player`]'s. None rides a
+/// rival's, which must not be taken for the second player's.
+pub fn ridden_by(player: bool, local: Option<&LocalPlayer>) -> Option<usize> {
+    local.map(|local| local.0).or(player.then_some(0))
+}
+
 /// Registra el impacto de un choque reciente con otra moto para feedback háptico.
 #[derive(Component, Default, Clone, Copy, Debug, PartialEq)]
 pub struct CollisionImpact {

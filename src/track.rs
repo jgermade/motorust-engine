@@ -18,7 +18,7 @@ use grid::SegmentGrid;
 pub const SURFACE_Y: f32 = 0.05;
 
 /// El trazado de una pista.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Layout {
     /// Puntos de control, en metros sobre el plano XZ y en orden de carrera.
@@ -3488,12 +3488,20 @@ pub mod tests {
             .collect();
         // A bridge over a lake and another over an inlet.
         assert!(narrowed.len() >= 2, "{} tracks", narrowed.len());
-        for (layout, narrow) in narrowed.iter().flat_map(|circuit| {
+        for (whole, narrow) in narrowed.iter().flat_map(|circuit| {
             let layout = &circuit.layout;
             layout.narrows.iter().map(move |narrow| (layout, narrow))
         }) {
+            // On its own: one within another (the top of a city's walls, in
+            // its streets) is as narrow as the narrowest.
+            let layout = &Layout {
+                narrows: std::slice::from_ref(narrow),
+                ..whole.clone()
+            };
+            let together = Track::new(whole);
             let track = Track::new(layout);
             let middle = track.index_at((narrow.from + narrow.to) / 2.0);
+            assert!(together.wall_at(middle) <= track.wall_at(middle) + 1e-4);
             // Narrower than the rest, and the road ends short of them.
             assert!(narrow.wall < track.wall());
             assert!((track.wall_at(middle) - narrow.wall).abs() < 1e-4);

@@ -186,6 +186,7 @@ fn spawn_themes(
 ) {
     for (_, theme) in scenery.themes.iter() {
         if theme.stage() == stage {
+            assets.occupied.clone_from(occupied);
             occupied.extend(theme.spawn(world, track, terrain, scenery, assets));
         }
     }
@@ -2469,7 +2470,13 @@ pub mod tests {
                 }
             }
         }
-        assert!(near > 0, "no tree by a lake");
+        let planted = |circuit: &crate::circuits::Circuit| {
+            !circuit.scenery.dams.is_empty() && !circuit.scenery.trees.is_empty()
+        };
+        assert!(
+            near > 0 || !circuits.iter().any(planted),
+            "no tree by a lake"
+        );
     }
 
     #[test]

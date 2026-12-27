@@ -9,7 +9,7 @@ use bevy::prelude::*;
 
 use super::style::Style;
 use super::{Mode, Outcome, Progress, Rules, Standing, Watching};
-use crate::bike::{LocalPlayer, Player, Race, Retired, Rider, Roster};
+use crate::bike::{LocalPlayer, Player, Race, Retired, Rider, Roster, ridden_by};
 use crate::geometry::smoothstep;
 use crate::hud::UiFont;
 use crate::locale::Language;
@@ -596,11 +596,9 @@ fn show_race_info(
     let lang = settings.language;
     let target = rules.mode.laps(rules.laps);
     for (info, mut text, mut color, mut font, figured, lift) in &mut texts {
-        let Some((rider, progress, _, _, retired)) =
-            bikes.iter().find(|(_, _, player, local, _)| {
-                let index = local.map_or(usize::from(!*player), |local| local.0);
-                index == info.player
-            })
+        let Some((rider, progress, _, _, retired)) = bikes
+            .iter()
+            .find(|(_, _, player, local, _)| ridden_by(*player, *local) == Some(info.player))
         else {
             continue;
         };
@@ -744,8 +742,7 @@ fn show_place_total(
     let now = time.elapsed_secs();
     for (mut total, mut figured, mut transform, node) in &mut totals {
         let rider = bikes.iter().find_map(|(rider, player, local)| {
-            let index = local.map_or(usize::from(!player), |local| local.0);
-            (index == total.player).then_some(rider.0)
+            (ridden_by(player, local) == Some(total.player)).then_some(rider.0)
         });
         let among = rider
             .filter(|_| outcome.is_none() && rules.mode != Mode::Checkpoint)
@@ -1061,6 +1058,45 @@ pub mod tests {
             // Up from the notices' own place, where the arch hid it.
             assert!(false_start_lift(size, height) > 0.0);
         }
+    }
+
+    #[test]
+    fn a_rival_s_laps_and_place_are_not_the_second_player_s() {
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<Settings>()
+            .init_resource::<Race>()
+            .insert_resource(*crate::testing::DEMO_ROSTER)
+            .insert_resource(Rules {
+                mode: Mode::Race,
+                laps: 5,
+            })
+            .insert_resource(Standing {
+                order: vec![0, 2, 1],
+                ..default()
+            })
+            .add_systems(Update, show_race_info);
+        let laps = |laps| Progress { laps, ..default() };
+        // The rivals first, as on the grid.
+        app.world_mut().spawn((Rider(0), laps(4)));
+        app.world_mut().spawn((Rider(1), laps(1), LocalPlayer(1)));
+        app.world_mut()
+            .spawn((Rider(2), laps(2), Player, LocalPlayer(0)));
+        let mut text = |player, kind| {
+            let text = (Text::new(""), TextColor(GOLD), TextFont::default());
+            app.world_mut()
+                .spawn((Info { player, kind }, Figured::default(), text))
+                .id()
+        };
+        let texts = [
+            text(0, InfoKind::Lap),
+            text(0, InfoKind::Place),
+            text(1, InfoKind::Lap),
+            text(1, InfoKind::Place),
+        ];
+        app.update();
+        let said = texts.map(|text| app.world().get::<Figured>(text).unwrap().text.clone());
+        assert_eq!(said, ["3", "2", "2", "3"]);
     }
 
     pub fn the_top_left_clears_once_the_race_is_over_for_the_players_on(

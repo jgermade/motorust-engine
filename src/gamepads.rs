@@ -19,6 +19,7 @@
 
 #[cfg(target_os = "macos")]
 mod apple;
+mod triggers;
 
 use core::time::Duration;
 
