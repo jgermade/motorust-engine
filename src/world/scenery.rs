@@ -1252,13 +1252,17 @@ pub const fn by_road<M: Copy>(model: M, along: f32, lateral: f32) -> Prop<M> {
 /// [`Scenery::turf`]): grass up to `steepest`, the upward part of the
 /// ground's normal under which it is rock (0.45: all but sheer faces; more,
 /// grass on the ledges and gentler slopes of a rock face, rock between); and
-/// its granite green with moss over much of it.
+/// its granite green with moss over much of it. With `banks`, the grass goes
+/// down to the water's edge, with no beach of sand, as a pond's or a slow
+/// river's banks.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Turf {
     pub center: Vec2,
     pub radius: f32,
     pub steepest: f32,
+    #[serde(default)]
+    pub banks: bool,
 }
 
 /// A round stretch of dry land (see [`Scenery::deserts`]): sand where there

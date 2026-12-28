@@ -37,6 +37,11 @@ pub struct Circuit {
     /// seconds at a pace this much slower (see
     /// [`crate::race::CheckpointTimes::at`]).
     pub pace: f32,
+    /// How fast its rivals go against how fast they would of themselves (1):
+    /// a little more or less, so that a good rider beats them by as much on
+    /// every track (see [`crate::settings::Difficulty::falls_to_spare`]).
+    #[serde(default = "data::one")]
+    pub rivals: f32,
     /// The names it had before, if it was renamed: the records saved under
     /// them are moved to its name as the circuits are read.
     #[serde(default, deserialize_with = "data::texts")]

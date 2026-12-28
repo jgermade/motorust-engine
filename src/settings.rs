@@ -264,12 +264,9 @@ impl SpeedUnits {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 pub enum Difficulty {
     Easy,
-    /// The rivals as they have always been.
     #[default]
     Medium,
     Hard,
-    /// The rivals beyond what they dare on hard: braking later and riding
-    /// the corners harder (see [`crate::bike::ai`]).
     VeryHard,
 }
 
@@ -295,26 +292,71 @@ impl Difficulty {
         }
     }
 
-    /// How much of its bike a rival dares to use, for one that uses
-    /// `skill` on medium: less on easy, more on hard (never more than all);
-    /// on very hard, more than all for most of them: past 1, a rival brakes
-    /// later and rides the corners harder, its top speed the bike's (see
-    /// [`crate::bike::ai::decide`]).
+    /// How much of its bike a rival dares to use, for one that uses `skill`
+    /// of [`crate::bike::GRID`]. Up to 1, its top speed and the grip it has
+    /// with the steering short of its stop; past 1, the bends more and more
+    /// as hard as a good rider takes them, with the grip there is near the
+    /// stop, and the brakes later (see [`crate::bike::ai::decide`]).
     ///
-    /// On bikes that hover, hard and very hard ask for a smaller step:
-    /// hardly a bend of theirs is braked for, so that a lap is ridden at the speed a rival
-    /// dares, and there is nowhere to win back what a mistake costs. A point
-    /// of it there is worth twice what it is on wheels.
+    /// Set for a good rider to be able to win with as many falls as
+    /// [`Self::falls_to_spare`], on easy and medium one a good deal slower.
+    /// Bikes that hover have hardly a bend to brake for: a point of it is
+    /// worth more there, and the pack rides into each other past 1.
     pub fn rival_skill(self, skill: f32, machines: Machines) -> f32 {
         let hover = machines == Machines::Hover;
+        skill
+            + match self {
+                Difficulty::Easy if hover => -0.095,
+                Difficulty::Easy => -0.01,
+                Difficulty::Medium if hover => -0.04,
+                Difficulty::Medium => 0.045,
+                Difficulty::Hard if hover => 0.022,
+                Difficulty::Hard => 0.1,
+                Difficulty::VeryHard if hover => 0.033,
+                Difficulty::VeryHard if machines == Machines::Motocross => 0.115,
+                Difficulty::VeryHard => 0.14,
+            }
+    }
+
+    /// How many times a rider may fall and still win: three on easy, two on
+    /// medium, one on hard and none on very hard.
+    pub fn falls_to_spare(self) -> u32 {
         match self {
-            Difficulty::Easy => skill - 0.07,
-            Difficulty::Medium => skill,
-            Difficulty::Hard if hover => (skill + 0.022).min(1.0),
-            Difficulty::Hard => (skill + 0.045).min(1.0),
-            Difficulty::VeryHard if hover => skill + 0.045,
-            Difficulty::VeryHard => skill + VERY_HARD,
+            Difficulty::Easy => 3,
+            Difficulty::Medium => 2,
+            Difficulty::Hard => 1,
+            Difficulty::VeryHard => 0,
         }
+    }
+
+    /// How much faster the rivals go in a race of `laps` than in one of the
+    /// usual length (1), which [`Self::rival_skill`] is for: a fall costs as
+    /// much in a short race as in a long one, but what they lose to a good
+    /// rider each lap adds up.
+    pub fn rival_pace(self, laps: Option<u32>, machines: Machines) -> f32 {
+        // What a fall costs (s), getting back on and up to speed, measured
+        // in the players' rides; and how long the usual race is, about.
+        let fall = match machines {
+            Machines::Road => 5.0,
+            Machines::Motocross => 3.0,
+            Machines::Hover => 3.6,
+        };
+        const USUAL: f32 = 300.0;
+        let Some(laps) = laps else {
+            return 1.0;
+        };
+        // Room for the falls it forgives and half of another.
+        let lost = (self.falls_to_spare() as f32 + 0.5) * fall / USUAL;
+        // (In a race of a lap or two there is no time to win it all back.)
+        let laps = laps.max(2) as f32;
+        // On wheels, on very hard, they ride the bends as hard as on hard,
+        // or nearly: the rest comes of a little more of everything.
+        let more = match (self, machines) {
+            (Difficulty::VeryHard, Machines::Road) => 1.01,
+            (Difficulty::VeryHard, Machines::Motocross) => 1.003,
+            _ => 1.0,
+        };
+        more / (1.0 + lost * (crate::race::DEFAULT_LAPS as f32 / laps - 1.0))
     }
 }
 
@@ -341,9 +383,6 @@ impl Difficulty {
         }
     }
 }
-
-/// How much more a rival dares on very hard than on medium.
-const VERY_HARD: f32 = 0.12;
 
 /// The frame latencies that can be chosen, and Bevy's own.
 pub const FRAME_LATENCIES: [u32; 3] = [1, 2, 3];
@@ -2612,26 +2651,36 @@ mod tests {
             .into_iter()
             .flat_map(|k| every.map(|on| (k, on)))
         {
-            let asked = |difficulty: Difficulty| difficulty.rival_skill(skill, on);
-            assert_eq!(asked(Difficulty::Medium), skill);
-            assert!(asked(Difficulty::Easy) < skill - 0.05);
-            assert!(asked(Difficulty::Hard) > skill && asked(Difficulty::Hard) <= 1.0);
-            // Very hard, more than hard: on wheels, the quickest past what
-            // the bike gives (braking later and riding the corners harder).
-            assert!(asked(Difficulty::VeryHard) > asked(Difficulty::Hard));
-            // On bikes that hover, each step is a smaller one.
-            for difficulty in [Difficulty::Hard, Difficulty::VeryHard] {
-                assert!(difficulty.rival_skill(skill, Machines::Hover) <= asked(difficulty));
+            for pair in DIFFICULTIES.windows(2) {
+                assert!(pair[0].rival_skill(skill, on) < pair[1].rival_skill(skill, on));
+                assert!(pair[0].falls_to_spare() > pair[1].falls_to_spare());
             }
         }
-        // (Hovering, about all it gives: the pack rides into each other with
-        // more.)
+        // The quickest of them past what the bike gives short of the stop of
+        // its steering; but not hovering, where the pack rides into each
+        // other with more.
         for on in [Machines::Road, Machines::Motocross] {
-            assert!(Difficulty::VeryHard.rival_skill(0.95, on) > 1.0);
+            assert!(Difficulty::Hard.rival_skill(0.95, on) > 1.0);
         }
-        assert!(Difficulty::VeryHard.rival_skill(0.95, Machines::Hover) > 0.99);
+        assert!(Difficulty::VeryHard.rival_skill(0.95, Machines::Hover) < 1.0);
         assert_eq!(DIFFICULTIES.last(), Some(&Difficulty::VeryHard));
         assert_eq!(Difficulty::VeryHard.name(Language::Spanish), "Muy difícil");
+    }
+
+    #[test]
+    fn a_race_forgives_as_many_falls_however_long_it_is() {
+        for on in [Machines::Road, Machines::Motocross, Machines::Hover] {
+            for difficulty in DIFFICULTIES {
+                let pace = |laps| difficulty.rival_pace(Some(laps), on);
+                assert!((1.0..1.02).contains(&pace(crate::race::DEFAULT_LAPS)));
+                // Slower in a short one, faster in a long one, by little.
+                let usual = pace(crate::race::DEFAULT_LAPS);
+                assert!(pace(3) < usual && pace(9) > usual);
+                assert!((0.9..1.03).contains(&pace(1)) && pace(9) < 1.04);
+                // Riding free, as ever.
+                assert_eq!(difficulty.rival_pace(None, on), 1.0);
+            }
+        }
     }
 
     #[test]

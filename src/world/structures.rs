@@ -414,7 +414,8 @@ pub fn structure_pieces(
         }
         if bridge.style.wooden() {
             let old = bridge.style == BridgeStyle::OldWooden;
-            let (planks, logs) = wooden_bridge_meshes(track, terrain, &indices, bridge.fence, old);
+            let decked = decked(track, &indices);
+            let (planks, logs) = wooden_bridge_meshes(track, terrain, &decked, bridge.fence, old);
             pieces.push((
                 planks,
                 StandardMaterial {
@@ -1757,6 +1758,14 @@ fn truss_bridge_meshes(track: &Track, terrain: &Terrain, indices: &[usize]) -> (
     (deck.build(), steel.build())
 }
 
+/// The points a wooden bridge's planks go between: those of its span and the
+/// one after them, where the asphalt begins again (the road has none from
+/// the last of them on to it: see `road`).
+fn decked(track: &Track, indices: &[usize]) -> Vec<usize> {
+    let after = indices.last().map(|last| (last + 1) % track.sample_count());
+    indices.iter().copied().chain(after).collect()
+}
+
 /// A wooden bridge: planks laid across from fence to fence over the road and
 /// on the sides and underside of the deck (the first mesh), and the logs
 /// (the second): a fence of posts and two rails on each side, and piers of
@@ -2392,5 +2401,22 @@ pub mod tests {
             }
         }
         assert!(checked > 0, "some circuit has a concrete bridge");
+    }
+
+    #[test]
+    fn a_wooden_bridge_s_planks_go_on_to_where_the_asphalt_begins_again() {
+        for circuit in crate::testing::DEMO.iter() {
+            let track = Track::new(&circuit.layout);
+            let lap = track.lap_length();
+            let span = crate::world::scenery::span(100.0, 160.0);
+            let bare = indices(&track, span, lap);
+            let planks = decked(&track, &bare);
+            assert_eq!(planks.len(), bare.len() + 1);
+            let after = *planks.last().unwrap();
+            assert!(!span.contains(after as f32 * track.step_length(), lap));
+            // And across the finish line.
+            let last = track.sample_count() - 1;
+            assert_eq!(decked(&track, &[last]), [last, 0]);
+        }
     }
 }

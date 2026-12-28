@@ -326,7 +326,7 @@ pub fn laps_after(laps: u32, step: i32) -> u32 {
 /// While the circuit chosen is still on its way ([`CircuitLoading`]),
 /// going on to the bikes waits for it.
 #[allow(clippy::too_many_arguments)]
-fn choose_track(
+pub(crate) fn choose_track(
     mut input: MenuInput,
     keys: Res<ButtonInput<KeyCode>>,
     mut choice: ResMut<CurrentCircuit>,

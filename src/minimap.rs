@@ -69,7 +69,9 @@ pub struct MinimapPlugin;
 impl Plugin for MinimapPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(PreStartup, create_map)
-            .add_systems(Update, redraw_map)
+            // In the very frame another circuit is chosen in the tracks menu,
+            // as its name.
+            .add_systems(Update, redraw_map.after(crate::track_select::choose_track))
             .add_systems(OnEnter(GameState::Race), spawn_hud_map)
             .add_systems(
                 Update,
@@ -124,6 +126,10 @@ fn create_map(
     });
 }
 
+/// The map drawn again as the circuit or its track changes. The track changes
+/// the frame after the circuit chosen, and the work on it may stop the next
+/// one (on the web, for seconds): it is drawn from the circuit's own layout,
+/// at once.
 fn redraw_map(
     circuit: Option<Res<CurrentCircuit>>,
     circuits: Option<Res<Circuits>>,
@@ -135,13 +141,15 @@ fn redraw_map(
     if (!track.is_changed() && !circuit_changed) || track.is_added() {
         return;
     }
-    let checkpoints = circuit
-        .zip(circuits)
-        .map(|(c, circuits)| circuits.get(*c).checkpoints())
-        .unwrap_or_default();
-    map.projection = Projection::new(&track);
+    let chosen = circuit.zip(circuits).map(|(c, circuits)| circuits.get(*c));
+    let checkpoints = chosen.map(|c| c.checkpoints()).unwrap_or_default();
+    let on_its_way = chosen
+        .filter(|_| circuit_changed && !track.is_changed())
+        .map(|c| Track::new(&c.layout));
+    let track = on_its_way.as_ref().unwrap_or(&track);
+    map.projection = Projection::new(track);
     images
-        .insert(&map.image, draw(&track, &checkpoints))
+        .insert(&map.image, draw(track, &checkpoints))
         .expect("la imagen del plano sigue existiendo");
 }
 
@@ -626,6 +634,40 @@ mod tests {
                 assert_eq!(alpha(x, y), 0, "borde en ({x}, {y})");
             }
         }
+    }
+
+    #[test]
+    fn the_map_is_the_chosen_circuits_before_its_track_is_there() {
+        // The track is still the one left: a square, unlike the demo's.
+        let corners = [(0.0, 0.0), (300.0, 0.0), (300.0, 300.0), (0.0, 300.0)];
+        let points: Vec<Vec2> = corners.map(Vec2::from).to_vec();
+        let left = Track::new(&crate::track::Layout {
+            control_points: points.leak(),
+            elevation: &[(0.0, 0.0)],
+            ..crate::testing::demo_circuit().layout.clone()
+        });
+        let mut app = App::new();
+        app.init_resource::<Assets<Image>>()
+            .insert_resource(*crate::testing::DEMO)
+            .init_resource::<CurrentCircuit>()
+            .insert_resource(left)
+            .add_systems(PreStartup, create_map)
+            .add_systems(Update, redraw_map);
+        app.update();
+        let shown = |app: &App| {
+            let map = app.world().resource::<TrackMap>();
+            let images = app.world().resource::<Assets<Image>>();
+            images.get(&map.image).unwrap().data.clone().unwrap()
+        };
+        let demo = crate::testing::demo_circuit();
+        let wanted = draw(&Track::new(&demo.layout), &demo.checkpoints());
+        app.update();
+        assert!(shown(&app) != wanted.data.clone().unwrap());
+        app.world_mut()
+            .resource_mut::<CurrentCircuit>()
+            .set_changed();
+        app.update();
+        assert!(shown(&app) == wanted.data.unwrap());
     }
 
     #[test]

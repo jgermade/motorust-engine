@@ -11,10 +11,13 @@
 //! back on itself, and, every few seconds, how evenly the frames came. The
 //! player marks a moment that feels wrong with the B key or the right stick
 //! pressed in: a line of its own, and a word on screen to say it was noted.
+//! And, once a second, how far every bike of the race has gone (`pack`), the
+//! rivals' too, until the player leaves the race: the margins it was won or
+//! lost by, to tell how hard the rivals are.
 //!
 //! Written as lines of `key=value` pairs, each after what it is of (`ride`,
 //! `controls`, `at`, `hand`, `bend`, `flight`, `hit`, `fall`, `off`, `slow`,
-//! `late`, `frames`, `mark`, `lap`, `end`), to a file of its own for each session (`*.ride.log`)
+//! `late`, `frames`, `mark`, `lap`, `pack`, `end`), to a file of its own for each session (`*.ride.log`)
 //! beside the performance log's and while that is on (see
 //! [`crate::perf_log`]). `tools/ride_report.py` reads it.
 
@@ -41,7 +44,7 @@ use crate::hud::UiFont;
 use crate::menu::GameState;
 use crate::pause::DebugOptions;
 use crate::perf_log::{folder, log_name};
-use crate::race::Rules;
+use crate::race::{Progress, Rules, Standing};
 use crate::settings::{SHORTCUT_HELD, Settings};
 use crate::track::Track;
 
@@ -58,6 +61,8 @@ const TOUCH_AGAIN: f32 = 0.5;
 const SAMPLE_EVERY: f32 = 0.1;
 /// How often what the hands do is, while the bike is steered (s).
 const HAND_EVERY: f32 = 0.025;
+/// How often how far every bike has gone is written (s).
+const PACK_EVERY: f32 = 1.0;
 /// How long the frames are counted for before how they came is written (s).
 const FRAMES_FOR: f32 = 5.0;
 /// A frame this many times as long as the middling one is a hitch.
@@ -93,7 +98,12 @@ impl Plugin for RideLogPlugin {
             return;
         }
         app.init_resource::<RideLog>()
-            .add_systems(FixedPostUpdate, log_rides.run_if(in_state(GameState::Race)))
+            .add_systems(
+                FixedPostUpdate,
+                (log_rides, log_pack)
+                    .chain()
+                    .run_if(in_state(GameState::Race)),
+            )
             .add_systems(
                 Update,
                 (note_frames, mark, fade_noted).run_if(in_state(GameState::Race)),
@@ -1117,6 +1127,49 @@ fn log_rides(
     }
 }
 
+/// How far each bike of a race has gone, as the log says it: the bike of the
+/// roster, how far (m), a `!` if it is down, and, over the line for good,
+/// when it crossed it (s on the clock).
+fn pack_said(mut bikes: Vec<(usize, &Progress, bool)>, lap: f32) -> String {
+    bikes.sort_by_key(|(rider, ..)| *rider);
+    let each = bikes.iter().map(|(rider, progress, down)| {
+        let done = (progress.finished).map_or_else(String::new, |time| format!("@{time:.2}"));
+        let down = if *down { "!" } else { "" };
+        format!("{rider}:{:.1}{down}{done}", progress.distance(lap))
+    });
+    each.collect::<Vec<_>>().join(",")
+}
+
+/// Writes down how far every bike has gone, the rivals' too, once a second
+/// from the start until the race is left: the players' rides are over at the
+/// line, but the others are still to come in.
+fn log_pack(
+    (race, standing): (Res<Race>, Res<Standing>),
+    settings: Res<Settings>,
+    track: Res<Track>,
+    system: Option<Res<SystemInfo>>,
+    bikes: Query<(&Rider, &Progress, &CrashState)>,
+    mut log: ResMut<RideLog>,
+    mut next: Local<f32>,
+) {
+    if !race.started {
+        *next = 0.0;
+        return;
+    }
+    if !settings.performance_log || standing.clock < *next || bikes.iter().len() < 2 {
+        return;
+    }
+    *next = standing.clock + PACK_EVERY;
+    let pack = (bikes.iter())
+        .map(|(rider, progress, crash)| (rider.0, progress, crash.is_down()))
+        .collect();
+    let said = pack_said(pack, track.lap_length());
+    log.write(
+        format_args!("pack t={:.2} bikes={said}", standing.clock),
+        system.as_deref(),
+    );
+}
+
 /// Keeps the longest frame for the samples, and writes down the late ones.
 fn note_frames(time: Res<Time<Real>>, system: Option<Res<SystemInfo>>, mut log: ResMut<RideLog>) {
     let frame = time.delta_secs();
@@ -1267,6 +1320,21 @@ pub mod tests {
     use crate::bike::advance;
     use crate::bike::ai::{Rival, decide};
     use crate::circuits::Circuit;
+
+    #[test]
+    fn the_pack_is_said_bike_by_bike() {
+        let ridden = |laps, along, finished| {
+            let mut progress = Progress::default();
+            (progress.laps, progress.along) = (laps, along);
+            progress.finished = finished;
+            progress
+        };
+        let (first, second) = (ridden(2, 10.0, Some(61.5)), ridden(1, 400.25, None));
+        assert_eq!(
+            pack_said(vec![(3, &second, true), (0, &first, false)], 1000.0),
+            "0:2010.0@61.50,3:1400.2!"
+        );
+    }
 
     /// How a rival of `skill`, alone, rides `circuit`: its second lap, and
     /// what happens on it; `None` if it is not round in time.

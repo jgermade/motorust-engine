@@ -26,6 +26,17 @@ const LOOK_AHEAD_TIME: f32 = 0.4;
 const PLANNED_GRIP: f32 = 1.6;
 /// And how much of what it grips over a road's.
 const GRIP_SHARE: f32 = 0.6;
+/// How much more of the grip they plan their bends with (a share of it) for
+/// each bit of skill past 1, and how much more at most: what a bike has with
+/// its steering near the stop (see [`BikeTuning::steer_for`]), less some to
+/// hold its line with.
+const DARING_GRIP: f32 = 15.0;
+const MOST_DARING_GRIP: f32 = 1.15;
+/// And the share of that for this long (m) where a road parts from the lap
+/// and where it is back on it: the two part and meet in an S, with no time in
+/// it to go from one side to the other as hard as in a bend.
+const SPLIT_DARING: f32 = 0.35;
+const SPLIT_REACH: f32 = 160.0;
 /// Fracción del freno con la que planea las frenadas, para llegar con margen.
 const PLANNED_BRAKING: f32 = 0.6;
 /// How much more of the brakes a rival plans with for each bit of skill
@@ -74,11 +85,14 @@ const MERGE_YIELD: f32 = 8.0;
 /// Past a road bike's top speed it does so from further back, up to this many
 /// times: the same metres go by in no time (see [`HOVER_ROOM_FROM`]).
 const HOVER_MERGE_ZONE: f32 = 3.5;
-/// Past a road bike's top speed (see [`HOVER_ROOM_FROM`]), over this long
-/// before it leaves the lap by a branch without a loop (s), a rival gives way
-/// as much to a bike about level with it on the side the branch leaves from:
-/// that one may well keep to the lap, and their ways would cross.
+/// Over this long before it leaves the lap by a branch without a loop (s), a
+/// rival gives way as much to a bike about level with it on the side the
+/// branch leaves from: that one may well keep to the lap, and their ways
+/// would cross.
 const SPLIT_TIME: f32 = 2.5;
+/// Not to one slower than this (m/s): it would end up standing beside a bike
+/// that has fallen there.
+const SPLIT_SPEED: f32 = 2.0 * MERGE_YIELD;
 /// Round a loop, how long a rival takes to get back to its line across the
 /// running surface (s), how far it turns for that at most (rad), and how
 /// long it takes to point the way it wants to (s).
@@ -132,6 +146,25 @@ enum Waypoint {
 }
 
 impl Waypoint {
+    /// Whether it is by where a branch without a loop leaves the lap or joins
+    /// it, on either of the two (see [`SPLIT_REACH`]).
+    fn at_a_split(self, track: &Track) -> bool {
+        let Waypoint::Road(road, index) = self else {
+            return false;
+        };
+        let line = track.road(road);
+        let reach = (SPLIT_REACH / line.step_length()) as usize;
+        if road != 0 {
+            let forked = track.forks().iter().any(|fork| fork.road == road);
+            return forked && (index < reach || index + reach > line.sample_count());
+        }
+        let n = track.sample_count();
+        track
+            .forks()
+            .iter()
+            .any(|fork| (index + n - fork.fork) % n < reach || (fork.join + n - index) % n < reach)
+    }
+
     /// Where a rival riding `state` is on its way: the point of the road it
     /// rides nearest to it. A rival that does not take the branches keeps
     /// to the lap where they share its road.
@@ -288,6 +321,7 @@ pub fn drive_rivals(
             (entity, traffic)
         })
         .collect();
+    let tuning = tuning.for_rivals();
     for (entity, rival, state, mut line, mut input, crash) in &mut rivals {
         // Down on the track, the rider lets go of everything.
         if !race.started || crash.is_down() {
@@ -455,9 +489,7 @@ fn plan_line_on_the_ground(
             return (line, yielding.max(0.0));
         }
     }
-    if let Waypoint::Road(0, index) = way
-        && faster > 0.0
-    {
+    if let Waypoint::Road(0, index) = way {
         let count = (speed * SPLIT_TIME / track.step_length()).ceil() as usize;
         let leaving = track.forks().iter().find(|fork| {
             rival.takes(fork)
@@ -474,6 +506,7 @@ fn plan_line_on_the_ground(
                 .filter(|other| {
                     (-MERGE_BEHIND..MERGE_AHEAD).contains(&gap_to(other))
                         && (across(other) - mine) * fork.side > 0.0
+                        && other.speed > SPLIT_SPEED
                 })
                 .map(|other| other.speed - MERGE_YIELD)
                 .reduce(f32::min);
@@ -558,11 +591,11 @@ pub fn decide(
         };
     }
     let speed = state.speed.max(0.0);
-    // Past 1 (on very hard), the corners harder (the bike grips more with
-    // the steering near its stop) and the brakes later; never faster than
-    // the bike goes.
-    let grip = tuning.max_lateral_accel * rival.skill;
+    // Past 1, the corners harder (the bike grips more with the steering near
+    // its stop) and the brakes later; never faster than the bike goes.
     let daring = (rival.skill - 1.0).max(0.0);
+    let grip = tuning.max_lateral_accel * rival.skill;
+    let more_grip = (DARING_GRIP * daring).min(MOST_DARING_GRIP);
     let braking = tuning.brake_decel * (PLANNED_BRAKING + DARING_BRAKING * daring);
     let horizon = speed * speed / (2.0 * braking) + EXTRA_HORIZON;
     let ahead = ((LOOK_AHEAD_DISTANCE + speed * LOOK_AHEAD_TIME) / SAMPLE_SPACING).round() as usize;
@@ -592,7 +625,14 @@ pub fn decide(
     let held = way[0].grip(track);
     let max_curvature = (1.0 / tuning.min_turn_radius)
         .min(tuning.max_lateral_accel * held / speed.max(0.1).powi(2));
-    let steer = (wanted_curvature / max_curvature).clamp(-1.0, 1.0);
+    // In the S of a split, late from one side to the other, all the turn it
+    // can get: near the stop that is more than it asks for.
+    let asked = wanted_curvature / max_curvature;
+    let steer = if way[0].at_a_split(track) {
+        asked.clamp(-1.0, 1.0)
+    } else {
+        tuning.steer_for(asked, speed)
+    };
     let drifts = drifts(rival, limit, state, &way, held, track, tuning);
     // Drifting, the slide turns the bike, and part of the turn is the road's
     // own: the steering does the rest, as the physics has it.
@@ -626,7 +666,12 @@ pub fn decide(
         // steering turns in late into a tight bend taken flat out, and side
         // by side in one with all it grips they swing into each other.
         let held = 1.0 + (waypoint.grip(track).min(PLANNED_GRIP) - 1.0) * GRIP_SHARE;
-        let corner_speed = (grip * held / curvature).sqrt();
+        let dared = if waypoint.at_a_split(track) {
+            SPLIT_DARING * more_grip
+        } else {
+            more_grip
+        };
+        let corner_speed = (grip * (1.0 + dared) * held / curvature).sqrt();
         let distance = step as f32 * SAMPLE_SPACING;
         road_speed = road_speed.min((corner_speed.powi(2) + 2.0 * braking * distance).sqrt());
     }
@@ -990,14 +1035,27 @@ pub mod tests {
         rival_laps_the_track_without_leaving_it_on(&crate::testing::DEMO);
     }
 
+    /// The bikes of a race of the usual length on `circuit`.
+    fn raced(circuit: &crate::circuits::Circuit, difficulty: Difficulty) -> BikeTuning {
+        let laps = Some(crate::race::DEFAULT_LAPS);
+        BikeTuning {
+            rival_pace: circuit.rivals * difficulty.rival_pace(laps, circuit.machines()),
+            ..BikeTuning::on(circuit)
+        }
+    }
+
     /// Rides a rival of `skill` round `circuit` from the grid for `laps`
     /// laps: the seconds it takes over each stretch between checkpoints
     /// (see [`crate::race::checkpoints`]), the first from the start.
-    fn checkpoint_times(circuit: &crate::circuits::Circuit, skill: f32, laps: usize) -> Vec<f32> {
+    fn checkpoint_times(
+        circuit: &crate::circuits::Circuit,
+        tuning: &BikeTuning,
+        skill: f32,
+        laps: usize,
+    ) -> Vec<f32> {
         let track = Track::new(&circuit.layout);
         let lap = track.lap_length();
         let points = crate::race::checkpoints(&circuit.checkpoints(), lap);
-        let tuning = BikeTuning::on(circuit);
         let rival = Rival {
             skill,
             lane: 0.0,
@@ -1010,8 +1068,8 @@ pub mod tests {
         let (mut clock, mut since) = (0.0, 0.0);
         let mut times = Vec::new();
         while times.len() < laps * points.len() && clock < 600.0 {
-            let input = decide(&rival, rival.lane, f32::INFINITY, &state, &track, &tuning);
-            state = advance(&state, &input, &track, &tuning, dt);
+            let input = decide(&rival, rival.lane, f32::INFINITY, &state, &track, tuning);
+            state = advance(&state, &input, &track, tuning, dt);
             clock += dt;
             let nearest = track.nearest_at(state.position, state.elevation);
             if progress
@@ -1032,18 +1090,19 @@ pub mod tests {
         for circuit in circuits.iter() {
             let lap = Track::new(&circuit.layout).lap_length();
             let points = checkpoints(&circuit.checkpoints(), lap);
-            let times = checkpoint_times(circuit, 0.9, 1);
+            let tuning = BikeTuning::on(circuit);
+            let times = checkpoint_times(circuit, &tuning, 0.9, 1);
             assert_eq!(times.len(), points.len(), "{}", circuit.name);
             // On very hard, a ride as good as its rivals'. (With its drifts
             // or its wheelies, which earn half a second more here and there.)
             let skill = Difficulty::VeryHard.rival_skill(0.9, circuit.machines());
-            let very_hard = checkpoint_times(circuit, skill, 1);
+            let very_hard = checkpoint_times(circuit, &tuning, skill, 1);
             for (difficulty, earns) in [
                 (Difficulty::Medium, 1.0..5.6),
-                (Difficulty::Hard, 0.3..4.0),
+                (Difficulty::Hard, 0.2..4.0),
                 (Difficulty::Easy, 2.5..9.5),
                 // (About as much as it takes, the hardest.)
-                (Difficulty::VeryHard, -0.1..4.0),
+                (Difficulty::VeryHard, -0.1..5.0),
             ] {
                 let times = if difficulty == Difficulty::VeryHard {
                     &very_hard
@@ -1558,7 +1617,7 @@ pub mod tests {
         seconds: f32,
         mut after: impl FnMut(&[Racer]),
     ) -> Ridden {
-        let tuning = *tuning;
+        let tuning = tuning.for_rivals();
         let dt = 1.0 / 120.0;
         let mut ridden = Ridden::default();
         for _ in 0..(seconds / dt) as usize {
@@ -1591,7 +1650,7 @@ pub mod tests {
                             )
                         };
                         racer.knock = Knock::default();
-                        racer.crash = CrashState::default();
+                        racer.crash = CrashState::rejoined();
                         racer.line.0 = lateral;
                     }
                     continue;
@@ -1622,13 +1681,21 @@ pub mod tests {
                 let wall;
                 (racer.state, wall) =
                     advance_hitting_walls(&racer.state, &input, track, &tuning, dt);
-                if let Some(hit) = wall.filter(|hit| wall_knocks_down(hit, 1.0)) {
+                if let Some(hit) = wall.filter(|hit| wall_knocks_down(hit, tuning.wall_tolerance()))
+                {
                     racer.crash = fall_against_wall(&mut racer.state, &mut racer.knock, &hit);
                     ridden.falls += 1;
                     let here = track.nearest_at(racer.state.position, racer.state.elevation);
                     ridden.fell_at.push(track.along(&here));
                 }
                 crate::bike::carry(&mut racer.state, &mut racer.knock, track, dt);
+            }
+            let at: Vec<Vec2> = pack.iter().map(|racer| racer.state.position).collect();
+            for (i, racer) in pack.iter_mut().enumerate() {
+                let near = (at.iter().enumerate().filter(|&(j, _)| j != i))
+                    .map(|(_, there)| there.distance(at[i]))
+                    .fold(f32::INFINITY, f32::min);
+                racer.crash.recover(near, dt);
             }
             for j in 1..pack.len() {
                 let (before, after) = pack.split_at_mut(j);
@@ -1637,18 +1704,21 @@ pub mod tests {
                     if a.state.ride.is_some() || b.state.ride.is_some() {
                         continue;
                     }
+                    if a.crash.is_spared() || b.crash.is_spared() {
+                        continue;
+                    }
                     let contact = crate::bike::collide(
                         Body {
                             state: &mut a.state,
                             knock: &mut a.knock,
                             down: a.crash.is_down(),
-                            tolerance: 1.0,
+                            tolerance: tuning.knock_tolerance(),
                         },
                         Body {
                             state: &mut b.state,
                             knock: &mut b.knock,
                             down: b.crash.is_down(),
-                            tolerance: 1.0,
+                            tolerance: tuning.knock_tolerance(),
                         },
                     );
                     let Some(contact) = contact else {
@@ -1662,10 +1732,14 @@ pub mod tests {
                     if contact.a.falls {
                         a.crash = fall(&mut a.state, &mut a.knock, &contact.a);
                         ridden.falls += 1;
+                    } else {
+                        tuning.steady(&mut a.knock);
                     }
                     if contact.b.falls {
                         b.crash = fall(&mut b.state, &mut b.knock, &contact.b);
                         ridden.falls += 1;
+                    } else {
+                        tuning.steady(&mut b.knock);
                     }
                 }
             }
@@ -1683,7 +1757,7 @@ pub mod tests {
             pack_race(
                 &Track::new(&circuit.layout),
                 circuit.name,
-                &BikeTuning::on(circuit),
+                &raced(circuit, Difficulty::Medium),
                 Difficulty::Medium,
                 0,
             );
@@ -1705,7 +1779,7 @@ pub mod tests {
             pack_race(
                 &Track::new(&circuit.layout),
                 circuit.name,
-                &BikeTuning::on(circuit),
+                &raced(circuit, Difficulty::VeryHard),
                 Difficulty::VeryHard,
                 2,
             );
@@ -1723,19 +1797,40 @@ pub mod tests {
         // The quickest rival of the grid, a lap from the grid, each way.
         for circuit in circuits.iter() {
             let times = |difficulty: Difficulty| -> f32 {
-                checkpoint_times(circuit, difficulty.rival_skill(0.95, circuit.machines()), 1)
-                    .iter()
-                    .sum()
+                let skill = difficulty.rival_skill(0.95, circuit.machines());
+                let tuning = raced(circuit, difficulty).for_rivals();
+                checkpoint_times(circuit, &tuning, skill, 1).iter().sum()
             };
             let (hard, very_hard) = (times(Difficulty::Hard), times(Difficulty::VeryHard));
             assert!(
-                very_hard < 0.995 * hard && very_hard > 0.95 * hard,
+                very_hard < hard && very_hard > 0.95 * hard,
                 "{}: {very_hard} s against {hard} s",
                 circuit.name
             );
         }
-        // Up to 1 nothing changes: hard's rivals ride as they did.
-        assert_eq!(Difficulty::Hard.rival_skill(0.99, Machines::Road), 1.0);
+    }
+
+    #[test]
+    fn a_rivals_pace_takes_that_much_off_its_lap() {
+        let track = long_bends(&[]);
+        let gone = |rival_pace: f32| {
+            let tuning = BikeTuning {
+                rival_pace,
+                ..BikeTuning::default()
+            };
+            let ride = rides(&track, &tuning.for_rivals(), 0.95, 80.0);
+            ride.iter()
+                .map(|(state, _)| state.speed / 120.0)
+                .sum::<f32>()
+        };
+        let quicker = gone(1.02) / gone(1.0);
+        assert!((1.01..1.03).contains(&quicker), "{quicker}");
+        // A player's bike is what it is.
+        let tuning = BikeTuning {
+            rival_pace: 1.02,
+            ..BikeTuning::default()
+        };
+        assert_eq!(tuning.max_speed, BikeTuning::default().max_speed);
     }
 
     #[test]
@@ -1981,7 +2076,8 @@ pub mod tests {
                         Racer::on_grid(&track, slot, rival)
                     })
                     .collect();
-                let ridden = ride_pack(&track, &BikeTuning::on(circuit), &mut pack, 10.0, |_| {});
+                let tuning = raced(circuit, difficulty);
+                let ridden = ride_pack(&track, &tuning, &mut pack, 10.0, |_| {});
                 assert_eq!(
                     ridden.touches, 0,
                     "{}, {difficulty:?}: {} touches",

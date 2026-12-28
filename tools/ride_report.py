@@ -7,7 +7,7 @@ With nothing said, the logs in the game's own folder (on macOS,
 ~/Library/Application Support/motorust/logs). For each track ridden: how
 fast its laps were, the places where the riders fall, hit, ride off, run out
 of steering or crawl, the bends that cost most speed, the flights, the
-frames that came late, how evenly the frames came, how the keys and the
+margins to the rivals in each race, the frames that came late, how evenly the frames came, how the keys and the
 stick steered (what was done with them, how soon the bike answered, how the
 bends were ridden with each), and each moment the player marked (B, or the right
 stick pressed in) with how the bike was ridden and what was going on in the
@@ -211,6 +211,82 @@ def show_frames(paces):
               f"{sum(s['hitches'] for s in paces):.0f} hitches in {count:.0f}")
 
 
+def went(pack):
+    """Each bike's race from its `pack` lines: how far it had gone when, when
+    it finished (or None) and how many times it fell."""
+    bikes = {}
+    for said in pack:
+        for one in str(said["bikes"]).split(","):
+            rider, _, rest = one.partition(":")
+            rest, _, done = rest.partition("@")
+            down = rest.endswith("!")
+            bike = bikes.setdefault(int(rider), {"at": [], "done": None, "falls": 0, "down": False})
+            bike["falls"] += down and not bike["down"]
+            bike["down"] = down
+            if bike["done"] is None:  # past the line it only rolls on
+                bike["at"].append((said["t"], float(rest.rstrip("!"))))
+                bike["done"] = float(done) if done else None
+    return bikes
+
+
+def when(bike, far):
+    """When `bike` had gone `far` m (s), or None if it had not yet."""
+    for (t0, d0), (t1, d1) in zip(bike["at"], bike["at"][1:]):
+        if d0 <= far <= d1 and d1 > d0:
+            return t0 + (t1 - t0) * (far - d0) / (d1 - d0)
+    return None
+
+
+def lead(me, other, t):
+    """How far ahead of `other` (s) `me` is at `t`: how long ago it went by
+    where the other one is, or, behind it, less how long ago the other did."""
+    here = dict(me["at"]).get(t)
+    there = dict(other["at"]).get(t)
+    if here is None or there is None:
+        return None
+    if here >= there:
+        since = when(me, there)
+        return t - since if since is not None else None
+    since = when(other, here)
+    return since - t if since is not None else None
+
+
+def show_race(ride, every=15.0):
+    """The player's place and margins in a race, as it went and at its end."""
+    pack = [said for kind, said in ride["lines"] if kind == "pack"]
+    if not pack:
+        return  # a log of before, or no rivals
+    heading, bikes = ride["ride"], went(pack)
+    me = bikes.get(int(heading["bike"]))
+    rivals = {rider: bike for rider, bike in bikes.items() if bike is not me}
+    if me is None or not rivals:
+        return
+    print(f"  race ({ride['log']}): {heading['difficulty']}, {len(rivals)} rivals, "
+          f"{heading['laps']:.0f} laps; the player fell {me['falls']} times")
+    print("     time  place  the best rival (s, + the player ahead)  the nearest one behind")
+    due = 0.0
+    for t, far in me["at"]:
+        last = t == me["at"][-1][0]
+        if t < due and not last:
+            continue
+        due = t + every
+        place = 1 + sum(dict(bike["at"]).get(t, float("inf")) > far for bike in rivals.values())
+        leads = [found for found in (lead(me, bike, t) for bike in rivals.values())
+                 if found is not None]
+        behind = [found for found in leads if found >= 0]
+        print(f"    {t:5.0f}  {place:5d}  {f'{min(leads):+.1f}' if leads else '?':>38}  "
+              f"{f'{min(behind):.1f}' if behind else '-':>22}")
+    done = sorted((bike["done"], rider) for rider, bike in bikes.items() if bike["done"])
+    if me["done"]:
+        said = ", ".join(f"{'player' if bikes[rider] is me else f'rival {rider}'} "
+                         f"{time:.1f} s ({time - me['done']:+.1f})" for time, rider in done)
+        print(f"    over the line: {said}")
+    else:
+        print("    the player did not finish it")
+    print("    falls of the rivals: " + ", ".join(
+        f"{rider}: {bike['falls']}" for rider, bike in sorted(rivals.items())))
+
+
 def report(track, rides):
     heading = rides[-1]["ride"]
     lap, top = heading["lap"], heading["top"]
@@ -233,6 +309,8 @@ def report(track, rides):
               f"longest with nothing to do {share('idle'):.1f} s")
     if any(ride["ride"].get("build") == "debug" for ride in rides):
         print("  (some with a debug build: its frames are not the game's)")
+    for ride in rides:
+        show_race(ride)
     show_frames(of("frames"))
     show_controls(rides, of("bend"))
     show_spots("falls", [

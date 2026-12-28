@@ -212,10 +212,18 @@ const BOOST_FADES: f32 = 8.0;
 /// What a motocross bike does best, against a road one (see
 /// [`BikeTuning::motocross`]): how fast it goes flat out (m/s, 180 km/h:
 /// faster than a real one, for its narrow tracks to go by as fast as the
-/// road ones do), and how hard it grips across on beaten earth (m/s²): as
-/// tight a bend at as big a share of its top speed as a road bike.
+/// road ones do), and how hard it grips across on beaten earth (m/s²): it
+/// turns as fast (rad/s) flat out as a road bike does, so that the bends of
+/// a stadium, 20 m round, are ridden through with hardly any braking.
 pub const MOTOCROSS_TOP_SPEED: f32 = 50.0;
-const MOTOCROSS_GRIP: f32 = 27.0;
+const MOTOCROSS_GRIP: f32 = 37.0;
+/// How much harder than on a road bike a knock with another bike, and a
+/// wall, has to be to bring a motocross rider down: they race elbow to elbow
+/// on a narrow track. And the share of the shove they are left with, ridden
+/// out: whole, it would send them into the wall instead.
+const MOTOCROSS_KNOCKS: f32 = 1.6;
+const MOTOCROSS_WALLS: f32 = 1.15;
+const MOTOCROSS_SHOVE: f32 = 0.5;
 /// On a motocross track a bike flies as long as a jump deserves: nearer to
 /// how things fall than on a road, whose crests must not hold a race up
 /// (see [`RISE_GRAVITY`]).
@@ -796,6 +804,11 @@ pub struct BikeTuning {
     /// How much the riders are helped to land their tricks, as the race's
     /// difficulty says (see [`stunts`]).
     pub stunt_help: stunts::Help,
+    /// How fast the rivals go on it against how fast they would of
+    /// themselves (1): by the circuit (see
+    /// [`crate::circuits::Circuit::rivals`]) and how long the race is (see
+    /// [`crate::settings::Difficulty::rival_pace`]).
+    pub rival_pace: f32,
 }
 
 impl Default for BikeTuning {
@@ -823,6 +836,7 @@ impl Default for BikeTuning {
             rise_gravity: RISE_GRAVITY,
             fall_gravity: FALL_GRAVITY,
             air_steering: AIR_STEERING,
+            rival_pace: 1.0,
             stunt_help: stunts::Help::None,
         }
     }
@@ -891,11 +905,15 @@ impl BikeTuning {
     /// The bikes of `circuit`: what it says they are (see
     /// [`crate::circuits::Circuit::machines`]).
     pub fn on(circuit: &crate::circuits::Circuit) -> Self {
-        match circuit.machines() {
+        let bikes = match circuit.machines() {
             Machines::Road => Self::default(),
             Machines::Hover if circuit.layout.jumps.is_empty() => Self::hovering(),
             Machines::Hover => Self::hovering_over_jumps(),
             Machines::Motocross => Self::motocross(),
+        };
+        Self {
+            rival_pace: circuit.rivals,
+            ..bikes
         }
     }
 
@@ -905,6 +923,41 @@ impl BikeTuning {
             (true, _) => Machines::Hover,
             (_, true) => Machines::Motocross,
             _ => Machines::Road,
+        }
+    }
+
+    /// The same bikes as the rivals ride them: a little quicker or slower in
+    /// all, so that a lap takes them that much less or more.
+    pub fn for_rivals(&self) -> Self {
+        let pace = self.rival_pace;
+        Self {
+            max_speed: self.max_speed * pace,
+            engine_accel: self.engine_accel * pace * pace,
+            brake_decel: self.brake_decel * pace * pace,
+            max_lateral_accel: self.max_lateral_accel * pace * pace,
+            ..*self
+        }
+    }
+
+    /// How much harder than on a road bike a knock with another bike has to
+    /// be to bring a rider down, and going into a wall.
+    pub fn knock_tolerance(&self) -> f32 {
+        if self.motocross {
+            MOTOCROSS_KNOCKS
+        } else {
+            1.0
+        }
+    }
+
+    pub fn wall_tolerance(&self) -> f32 {
+        if self.motocross { MOTOCROSS_WALLS } else { 1.0 }
+    }
+
+    /// What is left of the shove of a knock that is ridden out.
+    pub fn steady(&self, knock: &mut Knock) {
+        if self.motocross {
+            knock.velocity *= MOTOCROSS_SHOVE;
+            knock.yaw_rate *= MOTOCROSS_SHOVE;
         }
     }
 
@@ -949,6 +1002,27 @@ impl BikeTuning {
             smoothstep(25.0, 60.0, self.geared(speed.abs())),
         );
         1.0 + extra_grip * smoothstep(CORNER_GRIP_FROM, 1.0, steer.abs())
+    }
+
+    /// The steering (-1 to 1) that turns the bike `asked` times as much as
+    /// the most it does with its usual grip at `speed` (m/s): the other way
+    /// round of [`Self::turn_given`].
+    fn steer_for(&self, asked: f32, speed: f32) -> f32 {
+        let turn = asked.abs();
+        if turn <= CORNER_GRIP_FROM {
+            return asked;
+        }
+        // (It turns more the more it is steered.)
+        let (mut less, mut more) = (CORNER_GRIP_FROM, 1.0);
+        for _ in 0..10 {
+            let middle = 0.5 * (less + more);
+            if self.turn_given(middle, speed) < turn {
+                less = middle;
+            } else {
+                more = middle;
+            }
+        }
+        (0.5 * (less + more)).copysign(asked)
     }
 
     /// How much the bike turns with the steering at `steer` (0 to 1), as a
@@ -1001,18 +1075,29 @@ fn follow_gears(settings: Res<Settings>, mut tuning: ResMut<BikeTuning>) {
 fn follow_circuit(
     circuits: Option<Res<Circuits>>,
     current: Option<Res<CurrentCircuit>>,
+    race: (Option<Res<crate::race::Rules>>, Option<Res<Settings>>),
     mut tuning: ResMut<BikeTuning>,
 ) {
     let (Some(circuits), Some(current)) = (circuits, current) else {
         return;
     };
     let circuit = circuits.get(*current);
+    let by_length = match race {
+        (Some(rules), Some(settings)) => {
+            (settings.difficulty).rival_pace(rules.mode.laps(rules.laps), circuit.machines())
+        }
+        _ => 1.0,
+    };
+    let pace = circuit.rivals * by_length;
     if tuning.machines() != circuit.machines() {
         *tuning = BikeTuning {
             gears: tuning.gears,
             stunt_help: tuning.stunt_help,
             ..BikeTuning::on(circuit)
         };
+    }
+    if tuning.rival_pace != pace {
+        tuning.rival_pace = pace;
     }
 }
 
@@ -2982,6 +3067,7 @@ fn simulate_bikes(
         Option<&mut ai::Line>,
         Option<&mut CollisionImpact>,
         Has<Retired>,
+        Has<Rival>,
     )>,
 ) {
     let dt = time.delta_secs();
@@ -2991,9 +3077,21 @@ fn simulate_bikes(
         .collect();
     let idle = BikeInput::default();
     let liquid = sinking::Liquid::of(circuit.0.as_deref(), circuit.1.as_deref());
-    for (entity, input, mut state, mut previous, mut knock, mut crash, line, impact, retired) in
-        &mut bikes
+    let theirs = tuning.for_rivals();
+    for (
+        entity,
+        input,
+        mut state,
+        mut previous,
+        mut knock,
+        mut crash,
+        line,
+        impact,
+        retired,
+        rival,
+    ) in &mut bikes
     {
+        let tuning = if rival { &theirs } else { &*tuning };
         // Out of the race, a player's bike rolls to a stop.
         let input = if retired { &idle } else { input };
         previous.0 = *state;
@@ -3004,7 +3102,7 @@ fn simulate_bikes(
         if let Some(ride) = state.ride.filter(|_| !crash.is_down()) {
             let outcome;
             let looped = &track.loops()[ride.index];
-            (*state, outcome) = loop_ride::ride(&state, input, looped, &tuning, dt);
+            (*state, outcome) = loop_ride::ride(&state, input, looped, tuning, dt);
             match outcome {
                 loop_ride::Outcome::Fell(velocity) => {
                     *crash = crash::fall_off(&mut state, &mut knock, velocity, &track);
@@ -3026,7 +3124,7 @@ fn simulate_bikes(
         if !crash.is_down() {
             let wall;
             let landed = state.stunt.last.count;
-            (*state, wall) = advance_hitting_walls(&state, input, &track, &tuning, dt);
+            (*state, wall) = advance_hitting_walls(&state, input, &track, tuning, dt);
             // Landed the wrong way up, or off the bike.
             if state.stunt.last.count != landed && state.stunt.last.landing == stunts::Landing::Fall
             {
@@ -3043,7 +3141,7 @@ fn simulate_bikes(
                     true => fall_tolerance(settings.as_deref()),
                     false => 1.0,
                 };
-                let falls = crash::wall_knocks_down(&hit, tolerance);
+                let falls = crash::wall_knocks_down(&hit, tolerance * tuning.wall_tolerance());
                 if falls {
                     *crash = crash::fall_against_wall(&mut state, &mut knock, &hit);
                 }
@@ -3075,7 +3173,7 @@ fn simulate_bikes(
             // Without a different previous state, interpolation draws no trip.
             previous.0 = *state;
             *knock = Knock::default();
-            *crash = CrashState::default();
+            *crash = CrashState::rejoined();
             if let Some(mut line) = line {
                 line.0 = lateral;
             }
@@ -3091,7 +3189,8 @@ fn fall_tolerance(settings: Option<&crate::settings::Settings>) -> f32 {
 }
 
 /// Resolves the contacts between bikes (see [`crash`]): they push each other,
-/// and the riders that cannot ride the hit out go down. A bike pushed into a
+/// and the riders that cannot ride the hit out go down. Through one that is
+/// down or recovering they ride ([`CrashState::is_spared`]). A bike pushed into a
 /// wall stays out of it. Where the players ride through the others (see
 /// [`live_controls`]), theirs are only noted.
 #[allow(clippy::type_complexity)]
@@ -3099,6 +3198,7 @@ fn separate_bikes(
     time: Res<Time>,
     track: Res<Track>,
     settings: Option<Res<crate::settings::Settings>>,
+    tuning: Option<Res<BikeTuning>>,
     mut live: Option<ResMut<LiveControls>>,
     mut bikes: Query<(
         Entity,
@@ -3119,6 +3219,19 @@ fn separate_bikes(
         }
     }
 
+    let at: Vec<(Entity, Vec3)> = (bikes.iter())
+        .map(|(bike, state, ..)| (bike, state.position.extend(state.elevation)))
+        .collect();
+    for (bike, state, _, mut crash, _) in &mut bikes {
+        if crash.recovering > 0.0 {
+            let here = state.position.extend(state.elevation);
+            let near = (at.iter().filter(|(other, _)| *other != bike))
+                .map(|(_, there)| there.distance(here))
+                .fold(f32::INFINITY, f32::min);
+            crash.recover(near, dt);
+        }
+    }
+
     let mut pairs = bikes.iter_combinations_mut();
     while let Some(
         [
@@ -3127,11 +3240,10 @@ fn separate_bikes(
         ],
     ) = pairs.fetch_next()
     {
-        // A bike on a loop is clear of the others, and one that has sunk,
-        // under them.
-        let clear = |state: &BikeState, crash: &CrashState| {
-            state.ride.is_some() || crash.is_down() && crash.is_gone()
-        };
+        // A bike on a loop is clear of the others; and through one that is
+        // down, or getting going again after it, they ride.
+        let clear =
+            |state: &BikeState, crash: &CrashState| state.ride.is_some() || crash.is_spared();
         if clear(&state_a, &crash_a) || clear(&state_b, &crash_b) {
             continue;
         }
@@ -3139,9 +3251,13 @@ fn separate_bikes(
         let (from_a, from_b) = (state_a.position, state_b.position);
         // The players (who feel the hits) ride more of them out on an easier
         // race.
-        let tolerance = |player: bool| match player {
-            true => fall_tolerance(settings.as_deref()),
-            false => 1.0,
+        let bikes = tuning.as_deref();
+        let tolerance = |player: bool| {
+            let by_bike = bikes.map_or(1.0, BikeTuning::knock_tolerance);
+            match player {
+                true => by_bike * fall_tolerance(settings.as_deref()),
+                false => by_bike,
+            }
         };
         if through && (impact_a.is_some() || impact_b.is_some()) {
             // The hit there would have been, worked out on copies.
@@ -3205,9 +3321,13 @@ fn separate_bikes(
         };
         if contact.a.falls {
             *crash_a = crash::fall(&mut state_a, &mut knock_a, &contact.a);
+        } else if let Some(bikes) = bikes {
+            bikes.steady(&mut knock_a);
         }
         if contact.b.falls {
             *crash_b = crash::fall(&mut state_b, &mut knock_b, &contact.b);
+        } else if let Some(bikes) = bikes {
+            bikes.steady(&mut knock_b);
         }
         let severity = contact.severity();
         for (impact, falls) in [(impact_a, contact.a.falls), (impact_b, contact.b.falls)] {
@@ -5681,6 +5801,88 @@ pub mod tests {
     }
 
     #[test]
+    fn a_motocross_rider_rides_out_what_brings_a_road_one_down() {
+        let track = Track::default();
+        let (position, heading) = track.pose_at(50);
+        let ahead = BikeState {
+            position,
+            heading,
+            speed: 25.0,
+            elevation: track.road_height(position),
+            ..parked()
+        };
+        // Into its back, 9 m/s faster.
+        let behind = BikeState {
+            position: position - forward(heading) * 1.8,
+            speed: 34.0,
+            ..ahead
+        };
+        for (tuning, falls) in [
+            (BikeTuning::default(), true),
+            (BikeTuning::motocross(), false),
+        ] {
+            let mut world = World::new();
+            world.insert_resource(Time::<()>::default());
+            world.insert_resource(Track::default());
+            world.insert_resource(tuning);
+            let still = (Knock::default(), CrashState::default());
+            world.spawn((ahead, still));
+            let rider = world.spawn((behind, still)).id();
+            world.run_system_once(separate_bikes).unwrap();
+            let down = world.get::<CrashState>(rider).unwrap().is_down();
+            assert_eq!(down, falls, "motocross: {}", tuning.motocross);
+        }
+    }
+
+    #[test]
+    fn a_motocross_bike_holds_a_stadium_bend_short_of_the_stop() {
+        // 20 m round on a berm gripping 1.7 times as hard, at 160 km/h, with
+        // the steering at 0.88.
+        let (tuning, speed, steer) = (BikeTuning::motocross(), 160.0 / 3.6, 0.88);
+        let grip = 1.7 * tuning.corner_grip(steer, speed);
+        let round = speed / (steer * tuning.max_yaw_rate_with_grip(speed, grip));
+        assert!(round < 21.0, "{round} m round");
+    }
+
+    #[test]
+    fn the_others_ride_through_a_bike_that_is_down_or_getting_going_again() {
+        let track = Track::default();
+        let (position, heading) = track.pose_at(50);
+        let stopped = BikeState {
+            position,
+            heading,
+            elevation: track.road_height(position),
+            ..parked()
+        };
+        let behind = BikeState {
+            position: position - forward(heading) * 0.5,
+            speed: 60.0,
+            ..stopped
+        };
+        let lying = CrashState {
+            down: true,
+            ..default()
+        };
+        let cases = [
+            (CrashState::default(), true),
+            (lying, false),
+            (CrashState::rejoined(), false),
+        ];
+        for (crash, hits) in cases {
+            let mut world = World::new();
+            world.insert_resource(Time::<()>::default());
+            world.insert_resource(Track::default());
+            let still = Knock::default();
+            let ahead = world.spawn((stopped, still, crash)).id();
+            let rider = world.spawn((behind, still, CrashState::default())).id();
+            world.run_system_once(separate_bikes).unwrap();
+            let falls = world.get::<CrashState>(rider).unwrap().is_down();
+            let moved = *world.get::<BikeState>(ahead).unwrap() != stopped;
+            assert_eq!((falls, moved), (hits, hits), "{crash:?}");
+        }
+    }
+
+    #[test]
     fn earth_rising_before_the_wall_stops_the_bike() {
         let (mut track, mut state) = against_left_wall(FRAC_PI_2);
         // Earth 2 m before the left wall around the 50th point.
@@ -5709,6 +5911,22 @@ pub mod tests {
         let (track, mut state) = against_left_wall(0.1);
         hit_walls(&mut state, &track);
         assert!(state.speed > 35.0);
+    }
+
+    #[test]
+    fn the_steering_for_a_turn_is_the_one_that_gives_it() {
+        let tuning = BikeTuning::default();
+        for speed in [15.0, 40.0, 80.0] {
+            for steer in [0.0, 0.3, 0.7, 0.85, 0.97] {
+                for side in [-1.0, 1.0] {
+                    let asked = side * tuning.turn_given(steer, speed);
+                    let found = tuning.steer_for(asked, speed);
+                    assert!((found - side * steer).abs() < 0.01, "{found} for {steer}");
+                }
+            }
+            // No more than all of it.
+            assert!((0.999..=1.0).contains(&tuning.steer_for(50.0, speed)));
+        }
     }
 
     #[test]

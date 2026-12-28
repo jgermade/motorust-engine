@@ -34,6 +34,11 @@ use super::Song;
 use crate::world::scenery::{Coast, Span, span};
 use crate::world::waters::{Islet, Lake, River, Shore, Waters};
 
+/// What a share is when a file does not say it: all of it.
+pub(super) fn one() -> f32 {
+    1.0
+}
+
 /// What a file, `name` (for the messages), holding `text` says: a circuit,
 /// say (`'static`, as what it has of texts is, see [`Circuit::name`]).
 pub fn parse<T: Deserialize<'static>>(name: &str, text: &'static str) -> Result<T, String> {

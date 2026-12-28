@@ -3121,9 +3121,11 @@ pub mod tests {
     pub fn start_faces_down_the_main_straight_on(circuits: &'static crate::circuits::Circuits) {
         for (name, track) in every_track(circuits) {
             let (position, heading) = track.grid_pose(0, 0.0);
-            assert!(position.x.abs() < 1.0, "{name}");
+            // On the line's own straight, wherever that is on the map.
+            let line = track.offset_point(0, 0.0);
+            assert!((position.x - line.x).abs() < 1.0, "{name}");
             assert!(
-                position.y > 0.0,
+                position.y > line.y,
                 "la salida está por detrás de la meta en {name}"
             );
             assert!(heading.abs() < 0.05, "la recta va hacia -Z en {name}");

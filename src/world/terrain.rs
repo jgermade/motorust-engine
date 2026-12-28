@@ -87,6 +87,8 @@ const FLOOR_TILE: f32 = 12.8;
 pub const CLIFF_NORMAL_Y: f32 = 0.8;
 /// Por debajo de esta altura, cerca del mar, hay arena.
 const BEACH_HEIGHT: f32 = SEA_LEVEL + 1.6;
+/// How far under the water the grass of a bank goes (m, see [`Turf::banks`]).
+const BANK_UNDER: f32 = 0.4;
 /// How high the green of a desert's river begins, lower than elsewhere (m).
 const GREEN_BANK: f32 = SEA_LEVEL + 0.6;
 /// Above this height (m), on the tallest mountains, there is snow, its line
@@ -1869,7 +1871,15 @@ pub fn ground_look(
 /// The ground at `point` (x, height, z), where it faces `normal`.
 fn classify(point: Vec3, normal: Vec3) -> Ground {
     let (snow_line, tree_line) = lines(point, 0.0);
-    ground_of(point.y, snow_line, tree_line, normal, 0.0, None)
+    ground_of(
+        point.y,
+        snow_line,
+        tree_line,
+        normal,
+        0.0,
+        None,
+        BEACH_HEIGHT,
+    )
 }
 
 /// The snow line and the tree line over `point` (m), reaching up and down
@@ -1978,6 +1988,9 @@ struct Site {
     /// Whether it is turf, grass steeper than elsewhere: how steep (see
     /// [`Turf::steepest`]).
     turf: Option<f32>,
+    /// Under how high the ground is sand: a beach's height, or, on turf that
+    /// goes down to the water (see [`Turf::banks`]), just under it.
+    beach: f32,
     /// How much its ground faces up (the upward part of its normal,
     /// smoothed over the grid), a little more or less here and there, so
     /// the rock of the steep faces does not end along a contour.
@@ -2005,16 +2018,21 @@ fn site(
 ) -> Site {
     let (snow_line, tree_line) = lines(p, hollow);
     let ground = Vec2::new(p.x, p.z);
+    let turf = turf
+        .iter()
+        .find(|turf| ground.distance(turf.center) < turf.radius);
     Site {
         height: p.y,
         snow_line,
         tree_line,
         flowers,
         mountain,
-        turf: turf
-            .iter()
-            .find(|turf| ground.distance(turf.center) < turf.radius)
-            .map(|turf| turf.steepest),
+        turf: turf.map(|turf| turf.steepest),
+        beach: if turf.is_some_and(|turf| turf.banks) {
+            SEA_LEVEL - BANK_UNDER
+        } else {
+            BEACH_HEIGHT
+        },
         up: up + CLIFF_RAGGED * 2.0 * (fbm(ground / 13.0 + Vec2::splat(5.0), 2) - 0.5),
         lunar: soil == Soil::Lunar && !is_earth_realm(ground),
         painted,
@@ -2076,6 +2094,7 @@ fn look(site: &Site, style: Option<Realm>) -> Look {
         Vec3::Y * site.up,
         site.mountain,
         site.turf,
+        site.beach,
     );
     let lunar = style.map_or(site.lunar, |style| style == Realm::Moon);
     if lunar && ground != Ground::Rock {
@@ -2108,7 +2127,7 @@ fn inside(point: Vec2, [p, q, r]: [Vec2; 3]) -> f32 {
 /// where it faces `normal`; on a mountain across the sea (`mountain` over
 /// a half), by the lines alone, but for sheer faces: snow however steep,
 /// and forest up to the tree line; on `turf`, grass up to as steep as it
-/// says (see [`Turf::steepest`]).
+/// says (see [`Turf::steepest`]); sand under `beach`.
 fn ground_of(
     height: f32,
     snow_line: f32,
@@ -2116,6 +2135,7 @@ fn ground_of(
     normal: Vec3,
     mountain: f32,
     turf: Option<f32>,
+    beach: f32,
 ) -> Ground {
     let (snow_normal, cliff_normal) = if mountain > 0.5 {
         (0.0, MOUNTAIN_CLIFF_NORMAL_Y)
@@ -2128,7 +2148,7 @@ fn ground_of(
         Ground::Snow
     } else if normal.y < cliff_normal || height > tree_line {
         Ground::Rock
-    } else if height < BEACH_HEIGHT {
+    } else if height < beach {
         Ground::Sand
     } else {
         Ground::Grass
@@ -4559,7 +4579,15 @@ pub mod tests {
     fn turf_is_grass_up_to_as_steep_as_it_says() {
         let facing = |up: f32| Vec3::new((1.0 - up * up).sqrt(), up, 0.0);
         let ground = |up: f32, turf: Option<f32>| {
-            ground_of(20.0, SNOW_LINE, TREE_LINE, facing(up), 0.0, turf)
+            ground_of(
+                20.0,
+                SNOW_LINE,
+                TREE_LINE,
+                facing(up),
+                0.0,
+                turf,
+                BEACH_HEIGHT,
+            )
         };
         // Elsewhere, rock wherever it is steeper than a cliff.
         assert_eq!(ground(0.9, None), Ground::Grass);
@@ -4569,6 +4597,28 @@ pub mod tests {
         assert_eq!(ground(0.5, Some(0.6)), Ground::Rock);
         assert_eq!(ground(0.5, Some(0.45)), Ground::Grass);
         assert_eq!(ground(0.3, Some(0.45)), Ground::Rock);
+    }
+
+    #[test]
+    fn the_grass_of_a_bank_goes_down_to_the_water_where_a_beach_would_be() {
+        let turf = |banks| {
+            [Turf {
+                center: Vec2::ZERO,
+                radius: 50.0,
+                steepest: 0.45,
+                banks,
+            }]
+        };
+        let ground = |x: f32, up: f32, banks: bool| {
+            let p = Vec3::new(x, SEA_LEVEL + up, 0.0);
+            let turf = turf(banks);
+            look(&site(p, Soil::Rock, None, &turf, 0.0, 0.0, 1.0, None), None).0
+        };
+        assert_eq!(ground(10.0, 0.5, false), Ground::Sand);
+        assert_eq!(ground(10.0, 0.5, true), Ground::Grass);
+        // Under the water, and off it, as anywhere.
+        assert_eq!(ground(10.0, -2.0, true), Ground::Sand);
+        assert_eq!(ground(60.0, 0.5, true), Ground::Sand);
     }
 
     #[test]

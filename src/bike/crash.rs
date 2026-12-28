@@ -189,6 +189,11 @@ const REST_TIME: f32 = 0.5;
 const MAX_DOWN_TIME: f32 = 4.0;
 /// The same for a bike that sinks: into lava it takes its time.
 const MAX_SINKING_TIME: f32 = 4.6;
+/// Back on the track, the others still ride through a bike for this long
+/// (s), while it gets up to speed again; and then for as long as one is
+/// this near it (m), so that it never turns solid with another inside it.
+const RECOVERY_TIME: f32 = 5.0;
+const RECOVERY_ROOM: f32 = REACH + 0.5;
 /// Distance from the edge of the asphalt at which a bike rejoins (m), the
 /// room it needs and the steps in which it looks for it to the sides (m).
 const REJOIN_MARGIN: f32 = 1.0;
@@ -557,9 +562,37 @@ pub struct CrashState {
     pub sinking_bike: Sunk,
     pub sinking_rider: Sunk,
     pub liquid: Liquid,
+    /// Back in the race, for how long yet the others ride through it (s,
+    /// see [`Self::is_spared`]).
+    pub recovering: f32,
 }
 
 impl CrashState {
+    /// A bike just back on the track after a fall.
+    pub fn rejoined() -> Self {
+        Self {
+            recovering: RECOVERY_TIME,
+            ..Self::default()
+        }
+    }
+
+    /// Whether the others ride through it: from its fall until it is up to
+    /// speed again. Those that come behind neither run it over nor bring it
+    /// down once more.
+    pub fn is_spared(&self) -> bool {
+        self.down || self.recovering > 0.0
+    }
+
+    /// `dt` more of its recovery. `near`: how far the nearest of the others
+    /// is (m).
+    pub fn recover(&mut self, near: f32, dt: f32) {
+        if self.recovering > 0.0 {
+            let left = self.recovering - dt;
+            // Over, but with another bike inside it: it waits.
+            let waits = left <= 0.0 && near < RECOVERY_ROOM;
+            self.recovering = if waits { dt } else { left.max(0.0) };
+        }
+    }
     pub fn is_down(&self) -> bool {
         self.down
     }
@@ -875,6 +908,7 @@ pub fn fall(state: &mut BikeState, knock: &mut Knock, hit: &Hit) -> CrashState {
         sinking_bike: Sunk::default(),
         sinking_rider: Sunk::default(),
         liquid: Liquid::default(),
+        recovering: 0.0,
     }
 }
 
@@ -960,6 +994,7 @@ pub fn fall_off(
         sinking_bike: Sunk::default(),
         sinking_rider: Sunk::default(),
         liquid: Liquid::default(),
+        recovering: 0.0,
     }
 }
 
@@ -1351,6 +1386,31 @@ pub mod tests {
         let contact = hit(&mut follower, &mut kf, &mut leader, &mut kl).expect("they touch");
         assert!(contact.a.falls, "the one that hits with its front wheel");
         assert!(!contact.b.falls, "the one hit from behind is pushed on");
+    }
+
+    #[test]
+    fn a_bike_is_spared_from_its_fall_until_it_is_clear_and_up_to_speed() {
+        let dt = 1.0 / 120.0;
+        let after = |crash: CrashState, near: f32, seconds: f32| {
+            (0..(seconds / dt) as usize).fold(crash, |mut crash, _| {
+                crash.recover(near, dt);
+                crash
+            })
+        };
+        assert!(!CrashState::default().is_spared());
+        let down = CrashState {
+            down: true,
+            ..default()
+        };
+        assert!(down.is_spared());
+        let back = CrashState::rejoined();
+        assert!(!back.is_down() && back.is_spared());
+        assert!(after(back, 50.0, RECOVERY_TIME - 0.2).is_spared());
+        assert!(!after(back, 50.0, RECOVERY_TIME + 0.2).is_spared());
+        // Not with another inside it, however long that is, but once clear.
+        let inside = after(back, 0.5, RECOVERY_TIME + 3.0);
+        assert!(inside.is_spared());
+        assert!(!after(inside, 50.0, 0.1).is_spared());
     }
 
     #[test]
