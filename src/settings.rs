@@ -308,8 +308,9 @@ impl Difficulty {
             + match self {
                 Difficulty::Easy if hover => -0.095,
                 Difficulty::Easy => -0.01,
-                Difficulty::Medium if hover => -0.04,
-                Difficulty::Medium => 0.045,
+                Difficulty::Medium if hover => -0.032,
+                Difficulty::Medium if machines == Machines::Motocross => 0.045,
+                Difficulty::Medium => 0.053,
                 Difficulty::Hard if hover => 0.022,
                 Difficulty::Hard => 0.1,
                 Difficulty::VeryHard if hover => 0.033,

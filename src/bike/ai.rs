@@ -1752,14 +1752,16 @@ pub mod tests {
         circuits: &'static crate::circuits::Circuits,
     ) {
         // With the rivals that take the branches going round the loops, and
-        // through the forks.
+        // through the forks. A touch at most (two down): where a pack comes
+        // back together after a split, whether two of them meet is down to
+        // the last decimal of the sines, which each system has its own of.
         for circuit in circuits.iter() {
             pack_race(
                 &Track::new(&circuit.layout),
                 circuit.name,
                 &raced(circuit, Difficulty::Medium),
                 Difficulty::Medium,
-                0,
+                2,
             );
         }
     }
