@@ -133,7 +133,7 @@
             (span: Span(1040.0, 1220.0), side: Left, style: Concrete),
         ],
         gantries: [
-            (along: 0.0, color: (0.8, 0.08, 0.06), text: Some("BAHIA GP")),
+            (along: 0.0, color: (0.8, 0.08, 0.06), text: Some("BAHÍA GP")),
             (along: 780.0, color: (0.8, 0.08, 0.06), text: Some("CHECKPOINT")),
         ],
         billboards: [

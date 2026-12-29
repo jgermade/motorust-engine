@@ -11,7 +11,7 @@ use super::textures::generate_mipmaps;
 
 /// Letras de 5 × 7 píxeles: una fila por byte, el bit 4 a la izquierda.
 pub(super) fn glyph(letter: char) -> [u8; 7] {
-    match letter.to_ascii_uppercase() {
+    match upper(letter) {
         'A' => [14, 17, 17, 31, 17, 17, 17],
         'B' => [30, 17, 17, 30, 17, 17, 30],
         'C' => [14, 17, 16, 16, 16, 17, 14],
@@ -53,8 +53,31 @@ pub(super) fn glyph(letter: char) -> [u8; 7] {
         '-' => [0, 0, 0, 31, 0, 0, 0],
         '<' => [3, 6, 12, 24, 12, 6, 3],
         '>' => [24, 12, 6, 3, 6, 12, 24],
+        // Under an accent (see [`over`]), shorter letters.
+        'Á' => [4, 0, 14, 17, 31, 17, 17],
+        'É' => [4, 0, 31, 16, 30, 16, 31],
+        'Í' => [4, 0, 14, 4, 4, 4, 14],
+        'Ó' => [4, 0, 14, 17, 17, 17, 14],
+        'Ú' => [4, 0, 17, 17, 17, 17, 14],
+        'Ü' => [10, 0, 17, 17, 17, 17, 14],
+        'Ñ' => [18, 0, 17, 25, 21, 19, 17],
         _ => [0; 7],
     }
+}
+
+/// What of a letter's accent stands over its seven rows, in the margin of the
+/// sign: the end of an acute one, the crest of an Ñ's.
+fn over(letter: char) -> u8 {
+    match upper(letter) {
+        'Á' | 'É' | 'Í' | 'Ó' | 'Ú' => 2,
+        'Ñ' => 13,
+        _ => 0,
+    }
+}
+
+/// `letter` as a capital, with its accent if it has one.
+fn upper(letter: char) -> char {
+    letter.to_uppercase().next().unwrap_or(letter)
 }
 
 /// Píxeles de imagen por cada píxel de letra.
@@ -118,14 +141,19 @@ fn draw_sign(
         {
             return border;
         }
-        let (Some(column), Some(row)) = (x.checked_sub(left), y.checked_sub(PADDING)) else {
+        // (The row over the letters, for the accents.)
+        let (Some(column), Some(row)) = (x.checked_sub(left), y.checked_sub(PADDING - 1)) else {
             return paper;
         };
         let (letter, column) = (column / 6, column % 6);
-        if row >= 7 || column >= 5 || letter >= letters {
+        if row > 7 || column >= 5 || letter >= letters {
             return paper;
         }
-        let bits = glyph(text.chars().nth(letter as usize).unwrap_or(' '))[row as usize];
+        let written = text.chars().nth(letter as usize).unwrap_or(' ');
+        let bits = match row {
+            0 => over(written),
+            _ => glyph(written)[row as usize - 1],
+        };
         if bits & (1 << (4 - column)) != 0 {
             match accent {
                 Some((from, color)) if letter >= from => color,
@@ -155,8 +183,47 @@ fn draw_sign(
 }
 
 #[cfg(any(test, feature = "testing"))]
-mod tests {
+pub mod tests {
     use super::*;
+
+    /// Every letter on the arches and the billboards of `circuits` is drawn.
+    pub fn every_sign_has_all_its_letters_on(circuits: &'static crate::circuits::Circuits) {
+        for circuit in circuits.iter() {
+            let gantries = circuit.scenery.gantries.iter().filter_map(|g| g.text);
+            let billboards = circuit.scenery.billboards.iter().map(|b| b.text);
+            for text in gantries.chain(billboards) {
+                for letter in text.chars().filter(|letter| !letter.is_whitespace()) {
+                    assert_ne!(
+                        glyph(letter),
+                        [0; 7],
+                        "{}: {letter} of {text}",
+                        circuit.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_sign_has_all_its_letters() {
+        every_sign_has_all_its_letters_on(&crate::testing::DEMO);
+    }
+
+    #[test]
+    fn accented_letters_have_their_accents() {
+        for (accented, plain) in "ÁÉÍÓÚÜÑ".chars().zip("AEIOUUN".chars()) {
+            assert_ne!(glyph(accented), [0; 7], "{accented}");
+            assert_ne!(glyph(accented), glyph(plain), "{accented}");
+            assert_eq!(over(plain), 0, "{plain}");
+        }
+        assert_eq!(glyph('ó'), glyph('Ó'));
+        assert_eq!(over('ñ'), over('Ñ'));
+        // The end of the accent, in the margin over the letter.
+        let image = sign_image("Á", Color::BLACK, None, Color::WHITE, None, 0.0);
+        let data = image.data.as_ref().unwrap();
+        let (x, y) = ((PADDING + 3) * SCALE, (PADDING - 1) * SCALE);
+        assert_eq!(data[((y * image.width() + x) * 4) as usize], 0);
+    }
 
     #[test]
     fn letters_are_drawn_in_ink_on_paper() {
