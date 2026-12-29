@@ -3593,7 +3593,7 @@ dependencies = [
 
 [[package]]
 name = "motorust-engine"
-version = "0.0.37"
+version = "0.0.38"
 dependencies = [
  "bevy",
  "erased-serde",
