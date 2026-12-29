@@ -294,10 +294,11 @@ pub mod tests {
     /// Every circuit read from a file reads, so a mistake in one fails
     /// here and not in the game.
     pub fn every_circuit_file_reads_on(circuits: &'static crate::circuits::Circuits) {
-        for (name, text) in super::super::files().unwrap() {
-            parse::<Circuit>(&name, text).unwrap_or_else(|error| panic!("{error}"));
+        let files = super::super::files().unwrap();
+        for (name, text) in &files {
+            parse::<Circuit>(name, text).unwrap_or_else(|error| panic!("{error}"));
         }
-        assert_eq!(circuits[0].name, "Bahía GP");
+        assert_eq!(circuits.len(), files.len());
     }
 
     #[test]
